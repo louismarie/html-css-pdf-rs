@@ -1,0 +1,11 @@
+{
+  "page_size": "A4",
+  "expected_pages": 1,
+  "html": "<!doctype html><html><head><style>@page { size: A4; margin: 20mm; } body { font-family: sans-serif; font-size: 11pt; } table { width: 100%; border-collapse: collapse; } th, td { border: 1px solid #333; padding: 6px; }</style></head><body><h1>Facture #2026-001</h1><p>Client: Acme SAS</p><table><thead><tr><th>SKU</th><th>Description</th><th>Qty</th><th>Total</th></tr></thead><tbody><tr><td>A-100</td><td>Widget Precision</td><td>3</td><td>300.00 EUR</td></tr></tbody></table><p><strong>Total TTC: 360.00 EUR</strong></p></body></html>",
+  "expected_text_snippets": [
+    "Facture #2026-001",
+    "Acme SAS",
+    "A-100",
+    "360.00 EUR"
+  ]
+}

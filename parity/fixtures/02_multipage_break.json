@@ -1,0 +1,11 @@
+{
+  "page_size": "A4",
+  "expected_pages": 2,
+  "html": "<!doctype html><html><head><style>@page { size: A4; margin: 15mm; } .pb { page-break-before: always; }</style></head><body><h1>Page One</h1><p>Summary block</p><div class=\"pb\"><h1>Page Two</h1><p>Appendix details</p></div></body></html>",
+  "expected_text_snippets": [
+    "Page One",
+    "Summary block",
+    "Page Two",
+    "Appendix details"
+  ]
+}

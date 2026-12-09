@@ -1,0 +1,17 @@
+{
+  "repo": "html-css-pdf-rs",
+  "upstream": "Chromium/Gotenberg & WeasyPrint (HTML/CSS Paged Media -> PDF)",
+  "oracle_cmd": "chromium --headless --print-to-pdf=out.pdf input.html",
+  "cases": [
+    {
+      "id": "01_a4_invoice_table",
+      "description": "A4 page, header, line-item table, totals box, UTF-8 accents",
+      "fixture": "fixtures/01_a4_invoice_table.json"
+    },
+    {
+      "id": "02_multipage_break",
+      "description": "Multi-page document with explicit page-break-before and running content",
+      "fixture": "fixtures/02_multipage_break.json"
+    }
+  ]
+}

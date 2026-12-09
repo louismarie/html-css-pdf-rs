@@ -1,0 +1,24 @@
+{
+  "repo": "html-css-pdf-rs",
+  "upstream": "Chromium/Gotenberg & WeasyPrint (HTML/CSS Paged Media -> PDF)",
+  "passed": 2,
+  "total": 2,
+  "pass_rate_pct": 100.0,
+  "live_oracle": false,
+  "cases": [
+    {
+      "id": "01_a4_invoice_table",
+      "description": "A4 page, header, line-item table, totals box, UTF-8 accents",
+      "passed": true,
+      "elapsed_us": 69,
+      "detail": "791 bytes, 1 page(s)"
+    },
+    {
+      "id": "02_multipage_break",
+      "description": "Multi-page document with explicit page-break-before and running content",
+      "passed": true,
+      "elapsed_us": 36,
+      "detail": "923 bytes, 2 page(s)"
+    }
+  ]
+}
