@@ -1,0 +1,40 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expect_vector_ops": true,
+  "expected_min_links": 7,
+  "expected_min_internal_links": 5,
+  "expected_min_outlines": 4,
+  "expected_pdf_strings": [
+    "/S /URI /URI (https://docs.example.org/handbook)",
+    "/S /URI /URI (mailto:docs@example.org)",
+    "/Dest [",
+    "/Type /Metadata /Subtype /XML",
+    "<dc:title>",
+    "/Type /Outlines"
+  ],
+  "forbidden_pdf_strings": [
+    "javascript:",
+    "vbscript:",
+    "data:text/html"
+  ],
+  "expected_pdfinfo_snippets": [
+    "Title:",
+    "Distributed Systems Print Handbook",
+    "Author:",
+    "Platform Architecture Group",
+    "Subject:",
+    "Interactive PDF Navigation and Metadata Reference",
+    "Keywords:",
+    "pdf, links, outlines, metadata"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n<title>Distributed Systems Print Handbook</title>\n<meta name=\"author\" content=\"Platform Architecture Group\">\n<meta name=\"subject\" content=\"Interactive PDF Navigation and Metadata Reference\">\n<meta name=\"keywords\" content=\"pdf, links, outlines, metadata\">\n<style>\n@page { size: A4; margin: 18mm; @bottom-right { content: \"Page \" counter(page) \" / \" counter(pages); font-size: 8.5pt; color: #475569; } }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; line-height: 1.45; }\nh1 { font-size: 18pt; color: #1e3a8a; margin: 0 0 8pt 0; border-bottom: 2px solid #2563eb; padding-bottom: 5pt; }\nh2 { font-size: 13.5pt; color: #1e40af; margin: 12pt 0 6pt 0; }\n.toc { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5pt; padding: 12pt 16pt; margin: 12pt 0; }\n.toc ul { margin: 6pt 0 0 0; padding-left: 18pt; }\n.toc li { margin: 4pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\n.sec { page-break-before: always; }\n.callout { background: #eff6ff; border-left: 3pt solid #2563eb; padding: 8pt 12pt; margin: 10pt 0; }\n</style></head><body>\n<h1 id=\"toc-top\">Distributed Systems Print Handbook</h1>\n<p>Online reference: <a href=\"https://docs.example.org/handbook\">https://docs.example.org/handbook</a> · Contact: <a href=\"mailto:docs@example.org\">docs@example.org</a></p>\n<div class=\"toc\">\n  <h2 style=\"margin-top:0;\">Table of Contents</h2>\n  <ul>\n    <li><a href=\"#ch-storage\">Chapter 1 — Consensus &amp; Storage Engine</a></li>\n    <li><a href=\"#ch-observability\">Chapter 2 — Telemetry &amp; Glossary</a></li>\n    <li><a href=\"#glossary-quorum\">Direct Inline Anchor — Quorum Definition</a></li>\n  </ul>\n</div>\n<div class=\"callout\">\n  <strong>Security Verification (Sanitized Unsafe Schemes):</strong>\n  <a href=\"javascript:alert(1)\">Blocked JS</a> ·\n  <a href=\"vbscript:msgbox(1)\">Blocked VBS</a> ·\n  <a href=\"data:text/html,<h1>xss</h1>\">Blocked Data URI</a>\n</div>\n<div class=\"sec\" id=\"ch-storage\">\n  <h2>Chapter 1 — Consensus &amp; Storage Engine</h2>\n  <p>Write-ahead logs replicate deterministically across availability zones using Raft consensus. All state transitions are idempotent and verifiable from immutable snapshots.</p>\n  <p>Navigate back to <a href=\"#toc-top\">Table of Contents</a> or continue to <a href=\"#ch-observability\">Chapter 2</a>.</p>\n</div>\n<div class=\"sec\" id=\"ch-observability\">\n  <h2>Chapter 2 — Telemetry &amp; Glossary</h2>\n  <p>Structured metrics track p50/p95/p99 latency budgets per tenant without unbounded label cardinality.</p>\n  <p><span id=\"glossary-quorum\"><strong>Quorum:</strong></span> The minimum majority of voting replicas required to commit a log entry safely across partitions.</p>\n  <p>Return to <a href=\"#toc-top\">Top of Handbook</a>.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Distributed Systems Print Handbook",
+    "Chapter 1",
+    "Chapter 2",
+    "Quorum:"
+  ]
+}

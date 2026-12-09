@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n<title>Engine Release Notes v2.6.0</title>\n<style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; line-height: 1.45; }\nh1 { font-size: 16pt; margin: 0 0 8pt 0; border-bottom: 2px solid #2563eb; padding-bottom: 5pt; }\n.badge { display: inline-block; white-space: nowrap; background: #dbeafe; color: #1e40af; font-weight: bold; font-size: 8pt; padding: 2pt 6pt; border-radius: 3pt; margin-right: 4pt; }\n.notes { white-space: pre-line; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5pt; padding: 10pt 12pt; margin: 10pt 0; }\n.code { white-space: pre; font-family: monospace; font-size: 8.5pt; background: #0f172a; color: #e2e8f0; border-radius: 5pt; padding: 10pt 12pt; margin: 10pt 0; }\ntable { width: 100%; border-collapse: collapse; margin-top: 10pt; }\nth, td { border: 1px solid #cbd5e1; padding: 5pt 7pt; text-align: left; }\nth { background: #f1f5f9; }\n.nw { white-space: nowrap; font-weight: bold; }\n.trunc { width: 170pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n</style></head><body>\n<h1>Release v2.6.0 — CSS Paged Media &amp; Print Engine</h1>\n<div><span class=\"badge\">STABLE RELEASE</span><span class=\"badge\">ZERO UNSAFE</span><span class=\"badge\">PDF 1.7 + XMP</span></div>\n<div class=\"notes\">Highlights in this release:\n  - Added full CSS custom property cascade with cycle detection.\n  - Added inset &amp; multi-layer box-shadows with border-radius clipping.\n  - Added interactive /Link URI &amp; internal /Dest /XYZ annotations.</div>\n<div class=\"code\">fn render(html: &amp;str) -&gt; Result&lt;Vec&lt;u8&gt;, Error&gt; {\n    let opts = RenderOptions::default();\n    Ok(render_html_to_pdf(html, &amp;opts)?.bytes)\n}</div>\n<table>\n  <thead><tr><th>Commit</th><th>Component</th><th>Summary (Ellipsis Guard)</th></tr></thead>\n  <tbody>\n    <tr><td class=\"nw\">a1b2c3d</td><td class=\"nw\">style::var()</td><td><div class=\"trunc\">Element-level computed custom property inheritance with guaranteed-invalid cycle breaking</div></td></tr>\n    <tr><td class=\"nw\">e4f5a6b</td><td class=\"nw\">layout::z-index</td><td><div class=\"trunc\">Hierarchical stacking-context paint ordering across relative, absolute, and fixed boxes</div></td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Release v2.6.0",
+    "STABLE RELEASE",
+    "Highlights in this release:",
+    "a1b2c3d"
+  ]
+}

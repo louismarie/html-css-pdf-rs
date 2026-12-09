@@ -332,6 +332,86 @@
       "id": "66_manufacturing_work_order_svg_diagram_and_bom",
       "description": "Shop-floor manufacturing work order with inline SVG CAD blueprint (elliptical arc fillets, dashed centerlines, bolt holes), Code128 barcode, and BOM",
       "fixture": "fixtures/66_manufacturing_work_order_svg_diagram_and_bom.json"
+    },
+    {
+      "id": "67_css_vars_tailwind_design_tokens_dashboard",
+      "description": "Tailwind/design-token SaaS dashboard using :root custom properties, var() inside calc(), nested fallbacks, scoped overrides, inline --vars, and cycle detection",
+      "fixture": "fixtures/67_css_vars_tailwind_design_tokens_dashboard.json"
+    },
+    {
+      "id": "68_modern_product_catalog_shadows_object_fit_zindex",
+      "description": "Modern marketing/product catalog with layered & inset box-shadows, object-fit cover/contain/fill clipped images, aspect-ratio frames, and z-index badges",
+      "fixture": "fixtures/68_modern_product_catalog_shadows_object_fit_zindex.json"
+    },
+    {
+      "id": "69_interactive_handbook_links_toc_outlines_metadata",
+      "description": "3-page interactive technical handbook with clickable external https:// & mailto: links, internal #id /Dest /XYZ links, blocked javascript:/vbscript:/data: URIs, PDF /Outlines, and /Info + XMP metadata verified via pdfinfo",
+      "fixture": "fixtures/69_interactive_handbook_links_toc_outlines_metadata.json"
+    },
+    {
+      "id": "70_at_font_face_data_uri_embedded_ttf",
+      "description": "Custom @font-face data:font/ttf;base64,... inline TTF embedding with fallback url() list and automatic glyph subsetting",
+      "fixture": "fixtures/70_at_font_face_data_uri_embedded_ttf.json"
+    },
+    {
+      "id": "71_multipage_saas_billing_statement_vars_and_links",
+      "description": "3-page SaaS cloud billing statement combining CSS custom property tokens, repeating thead/tfoot, clickable payment links, and @page counters",
+      "fixture": "fixtures/71_multipage_saas_billing_statement_vars_and_links.json"
+    },
+    {
+      "id": "72_executive_resume_cv_two_column_grid",
+      "description": "Modern two-column CSS Grid executive resume/CV with CSS custom properties, circular border-radius: 50% object-fit: cover avatar, skill bars, and clickable links",
+      "fixture": "fixtures/72_executive_resume_cv_two_column_grid.json"
+    },
+    {
+      "id": "73_legal_sla_contract_multipage_counters_anchors",
+      "description": "Multi-page Enterprise Legal SLA Contract with CSS counters, break-after: avoid headings, internal #exhibit-a cross-reference links, PDF /Outlines, and signature block",
+      "fixture": "fixtures/73_legal_sla_contract_multipage_counters_anchors.json"
+    },
+    {
+      "id": "74_multi_chart_board_deck_landscape",
+      "description": "3-slide A4 landscape executive board deck with CSS variable slide themes, multi-chart SVG suite (bar, line, donut), and box-shadow KPI cards",
+      "fixture": "fixtures/74_multi_chart_board_deck_landscape.json"
+    },
+    {
+      "id": "75_whitespace_nowrap_pre_line_code_changelog",
+      "description": "Release notes & API changelog exercising white-space: nowrap badges/columns, white-space: pre-line preserved linebreaks, white-space: pre snippets, and text-overflow: ellipsis",
+      "fixture": "fixtures/75_whitespace_nowrap_pre_line_code_changelog.json"
+    },
+    {
+      "id": "76_z_index_stacking_layers_and_inset_shadows",
+      "description": "Architectural stacking test verifying negative/zero/positive z-index paint order across relative and absolute layers plus inset and layered box-shadows",
+      "fixture": "fixtures/76_z_index_stacking_layers_and_inset_shadows.json"
+    },
+    {
+      "id": "77_aspect_ratio_gallery_and_object_fit_modes",
+      "description": "Media layout matrix testing aspect-ratio (16/9, 4/3, 1/1) with object-fit cover, contain, fill, none, and scale-down plus rounded image clipping",
+      "fixture": "fixtures/77_aspect_ratio_gallery_and_object_fit_modes.json"
+    },
+    {
+      "id": "78_insurance_policy_schedule_multipage_tables",
+      "description": "2-page commercial insurance policy schedule with CSS variable theming, rowspan/colspan summary, repeating thead, and break-inside: avoid deductible cards",
+      "fixture": "fixtures/78_insurance_policy_schedule_multipage_tables.json"
+    },
+    {
+      "id": "79_academic_research_paper_two_column_footnotes",
+      "description": "Two-column academic computer science paper with column-span: all title/abstract, inline SVG system diagram, and internal #ref citation links",
+      "fixture": "fixtures/79_academic_research_paper_two_column_footnotes.json"
+    },
+    {
+      "id": "80_restaurant_tasting_menu_elegant_serif_borders",
+      "description": "Print-ready fine-dining tasting menu with CSS custom property palette, double & dashed decorative borders, serif/italic typography, flexbox pricing, and box-shadow wine pairing card",
+      "fixture": "fixtures/80_restaurant_tasting_menu_elegant_serif_borders.json"
+    },
+    {
+      "id": "81_devops_incident_postmortem_timeline_report",
+      "description": "SRE incident postmortem report with white-space: pre-line timeline, nowrap severity pills, SVG latency spike chart, clickable runbook links, and PDF metadata",
+      "fixture": "fixtures/81_devops_incident_postmortem_timeline_report.json"
+    },
+    {
+      "id": "82_quarterly_investor_newsletter_mixed_portrait_landscape",
+      "description": "2-page mixed-orientation quarterly investor update (A4 portrait narrative + named @page wide A4 landscape financial appendix) with CSS vars, internal anchor jump, and SVG sparklines",
+      "fixture": "fixtures/82_quarterly_investor_newsletter_mixed_portrait_landscape.json"
     }
   ]
 }

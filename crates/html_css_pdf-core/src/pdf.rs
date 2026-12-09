@@ -666,46 +666,65 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// Build an ISO 19005-3 (PDF/A-3b) compliant XMP metadata packet including Dublin Core,
-/// `pdfaid:part=3`, `pdfaid:conformance=B`, and the Factur-X / ZUGFeRD PDF/A extension schema.
-fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment]) -> String {
-    let title = xml_escape(meta.title.as_deref().unwrap_or("Document"));
-    let author = xml_escape(meta.author.as_deref().unwrap_or("html-css-pdf-rs"));
+/// Build an XMP metadata packet containing Dublin Core (`dc:title`, `dc:creator`,
+/// `dc:description`), `pdf:Producer`, `pdf:Keywords`, and `xmp:CreatorTool`.
+/// When `pdfa3` is `true`, also includes ISO 19005-3 (`pdfaid:part=3`, `pdfaid:conformance=B`)
+/// and the Factur-X / ZUGFeRD PDF/A extension schema.
+fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment], pdfa3: bool) -> String {
+    let title = xml_escape(
+        meta.title
+            .as_deref()
+            .unwrap_or(if pdfa3 { "Document" } else { "" }),
+    );
+    let author =
+        xml_escape(
+            meta.author
+                .as_deref()
+                .unwrap_or(if pdfa3 { "html-css-pdf-rs" } else { "" }),
+        );
     let subject = xml_escape(meta.subject.as_deref().unwrap_or(""));
     let keywords = xml_escape(meta.keywords.as_deref().unwrap_or(""));
     let xml_att = attachments
         .iter()
         .find(|a| a.mime_type.to_ascii_lowercase().contains("xml"));
 
-    let mut xmp = String::with_capacity(2048);
+    let mut xmp = String::with_capacity(if pdfa3 { 2048 } else { 1024 });
     xmp.push_str("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
     xmp.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
     xmp.push_str("  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
-    xmp.push_str(
-        "    <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n",
-    );
-    xmp.push_str("      <pdfaid:part>3</pdfaid:part>\n");
-    xmp.push_str("      <pdfaid:conformance>B</pdfaid:conformance>\n");
-    xmp.push_str("    </rdf:Description>\n");
-
-    xmp.push_str(
-        "    <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
-    );
-    let _ = writeln!(
-        xmp,
-        "      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{title}</rdf:li></rdf:Alt></dc:title>"
-    );
-    let _ = writeln!(
-        xmp,
-        "      <dc:creator><rdf:Seq><rdf:li>{author}</rdf:li></rdf:Seq></dc:creator>"
-    );
-    if !subject.is_empty() {
-        let _ = writeln!(
-            xmp,
-            "      <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{subject}</rdf:li></rdf:Alt></dc:description>"
+    if pdfa3 {
+        xmp.push_str(
+            "    <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n",
         );
+        xmp.push_str("      <pdfaid:part>3</pdfaid:part>\n");
+        xmp.push_str("      <pdfaid:conformance>B</pdfaid:conformance>\n");
+        xmp.push_str("    </rdf:Description>\n");
     }
-    xmp.push_str("    </rdf:Description>\n");
+
+    if !title.is_empty() || !author.is_empty() || !subject.is_empty() {
+        xmp.push_str(
+            "    <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
+        );
+        if !title.is_empty() {
+            let _ = writeln!(
+                xmp,
+                "      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{title}</rdf:li></rdf:Alt></dc:title>"
+            );
+        }
+        if !author.is_empty() {
+            let _ = writeln!(
+                xmp,
+                "      <dc:creator><rdf:Seq><rdf:li>{author}</rdf:li></rdf:Seq></dc:creator>"
+            );
+        }
+        if !subject.is_empty() {
+            let _ = writeln!(
+                xmp,
+                "      <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{subject}</rdf:li></rdf:Alt></dc:description>"
+            );
+        }
+        xmp.push_str("    </rdf:Description>\n");
+    }
 
     xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n");
     xmp.push_str("      <pdf:Producer>html-css-pdf-rs 0.1.0</pdf:Producer>\n");
@@ -715,66 +734,70 @@ fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment]) -> String
     xmp.push_str("      <xmp:CreatorTool>html-css-pdf-rs</xmp:CreatorTool>\n");
     xmp.push_str("    </rdf:Description>\n");
 
-    // PDF/A-3 Extension Schema for Factur-X / ZUGFeRD associated XML attachments.
-    xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n");
-    xmp.push_str("      <pdfaExtension:schemas>\n");
-    xmp.push_str("        <rdf:Bag>\n");
-    xmp.push_str("          <rdf:li rdf:parseType=\"Resource\">\n");
-    xmp.push_str(
-        "            <pdfaSchema:schema>Factur-X PDFA Extension Schema</pdfaSchema:schema>\n",
-    );
-    xmp.push_str("            <pdfaSchema:namespaceURI>urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#</pdfaSchema:namespaceURI>\n");
-    xmp.push_str("            <pdfaSchema:prefix>fx</pdfaSchema:prefix>\n");
-    xmp.push_str("            <pdfaSchema:property>\n");
-    xmp.push_str("              <rdf:Seq>\n");
-    for (name, vtype, desc) in [
-        (
-            "DocumentFileName",
-            "Text",
-            "The name of the embedded XML document",
-        ),
-        ("DocumentType", "Text", "The type of the hybrid document"),
-        ("Version", "Text", "The version of the Factur-X standard"),
-        (
-            "ConformanceLevel",
-            "Text",
-            "The conformance level of the embedded XML",
-        ),
-    ] {
-        xmp.push_str("                <rdf:li rdf:parseType=\"Resource\">\n");
-        let _ = writeln!(
-            xmp,
-            "                  <pdfaProperty:name>{name}</pdfaProperty:name>"
+    if pdfa3 {
+        // PDF/A-3 Extension Schema for Factur-X / ZUGFeRD associated XML attachments.
+        xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n");
+        xmp.push_str("      <pdfaExtension:schemas>\n");
+        xmp.push_str("        <rdf:Bag>\n");
+        xmp.push_str("          <rdf:li rdf:parseType=\"Resource\">\n");
+        xmp.push_str(
+            "            <pdfaSchema:schema>Factur-X PDFA Extension Schema</pdfaSchema:schema>\n",
         );
-        let _ = writeln!(
-            xmp,
-            "                  <pdfaProperty:valueType>{vtype}</pdfaProperty:valueType>"
-        );
-        xmp.push_str("                  <pdfaProperty:category>external</pdfaProperty:category>\n");
-        let _ = writeln!(
-            xmp,
-            "                  <pdfaProperty:description>{desc}</pdfaProperty:description>"
-        );
-        xmp.push_str("                </rdf:li>\n");
-    }
-    xmp.push_str("              </rdf:Seq>\n");
-    xmp.push_str("            </pdfaSchema:property>\n");
-    xmp.push_str("          </rdf:li>\n");
-    xmp.push_str("        </rdf:Bag>\n");
-    xmp.push_str("      </pdfaExtension:schemas>\n");
-    xmp.push_str("    </rdf:Description>\n");
-
-    if let Some(att) = xml_att {
-        let fname = xml_escape(&att.filename);
-        xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n");
-        xmp.push_str("      <fx:DocumentType>INVOICE</fx:DocumentType>\n");
-        let _ = writeln!(
-            xmp,
-            "      <fx:DocumentFileName>{fname}</fx:DocumentFileName>"
-        );
-        xmp.push_str("      <fx:Version>1.0</fx:Version>\n");
-        xmp.push_str("      <fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>\n");
+        xmp.push_str("            <pdfaSchema:namespaceURI>urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#</pdfaSchema:namespaceURI>\n");
+        xmp.push_str("            <pdfaSchema:prefix>fx</pdfaSchema:prefix>\n");
+        xmp.push_str("            <pdfaSchema:property>\n");
+        xmp.push_str("              <rdf:Seq>\n");
+        for (name, vtype, desc) in [
+            (
+                "DocumentFileName",
+                "Text",
+                "The name of the embedded XML document",
+            ),
+            ("DocumentType", "Text", "The type of the hybrid document"),
+            ("Version", "Text", "The version of the Factur-X standard"),
+            (
+                "ConformanceLevel",
+                "Text",
+                "The conformance level of the embedded XML",
+            ),
+        ] {
+            xmp.push_str("                <rdf:li rdf:parseType=\"Resource\">\n");
+            let _ = writeln!(
+                xmp,
+                "                  <pdfaProperty:name>{name}</pdfaProperty:name>"
+            );
+            let _ = writeln!(
+                xmp,
+                "                  <pdfaProperty:valueType>{vtype}</pdfaProperty:valueType>"
+            );
+            xmp.push_str(
+                "                  <pdfaProperty:category>external</pdfaProperty:category>\n",
+            );
+            let _ = writeln!(
+                xmp,
+                "                  <pdfaProperty:description>{desc}</pdfaProperty:description>"
+            );
+            xmp.push_str("                </rdf:li>\n");
+        }
+        xmp.push_str("              </rdf:Seq>\n");
+        xmp.push_str("            </pdfaSchema:property>\n");
+        xmp.push_str("          </rdf:li>\n");
+        xmp.push_str("        </rdf:Bag>\n");
+        xmp.push_str("      </pdfaExtension:schemas>\n");
         xmp.push_str("    </rdf:Description>\n");
+
+        if let Some(att) = xml_att {
+            let fname = xml_escape(&att.filename);
+            xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n");
+            xmp.push_str("      <fx:DocumentType>INVOICE</fx:DocumentType>\n");
+            let _ = writeln!(
+                xmp,
+                "      <fx:DocumentFileName>{fname}</fx:DocumentFileName>"
+            );
+            xmp.push_str("      <fx:Version>1.0</fx:Version>\n");
+            xmp.push_str("      <fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>\n");
+            xmp.push_str("    </rdf:Description>\n");
+        }
     }
 
     xmp.push_str("  </rdf:RDF>\n");
@@ -1174,7 +1197,45 @@ fn render_item(
             r,
             shadow,
         } => {
-            if *w <= 0.0 || *h <= 0.0 || shadow.inset {
+            if *w <= 0.0 || *h <= 0.0 {
+                return;
+            }
+            if shadow.inset {
+                // Inset shadow: clip to inner padding box and fill between an outer bounding box
+                // and each blurred/spread inner cutout using the even-odd rule (`f*`).
+                stream.push_str("q\n");
+                push_round_rect_path(stream, tx(*x), ty(*y + *h), *w, *h, *r);
+                stream.push_str("W n\n");
+                let pad = 4.0;
+                for (exp, layer_alpha) in shadow_layers(shadow, cur_alpha) {
+                    if layer_alpha <= 0.001 {
+                        continue;
+                    }
+                    let inset_d = shadow.spread + exp;
+                    let cx = *x + shadow.offset_x + inset_d;
+                    let cy = *y + shadow.offset_y + inset_d;
+                    let cw = (*w - 2.0 * inset_d).max(0.0);
+                    let ch = (*h - 2.0 * inset_d).max(0.0);
+                    let cr = (*r - inset_d).max(0.0);
+                    let ak = alpha_key(layer_alpha);
+                    if let Some(&gs_idx) = gs_map.get(&(ak, ak)) {
+                        let _ = writeln!(stream, "q /GS{gs_idx} gs {} rg", fmt_color(shadow.color));
+                        let _ = writeln!(
+                            stream,
+                            "{} {} {} {} re",
+                            fmt_num(tx(*x - pad)),
+                            fmt_num(ty(*y + *h + pad)),
+                            fmt_num(*w + 2.0 * pad),
+                            fmt_num(*h + 2.0 * pad)
+                        );
+                        if cw > 0.0 && ch > 0.0 {
+                            push_round_rect_path(stream, tx(cx), ty(cy + ch), cw, ch, cr);
+                        }
+                        stream.push_str("f* Q\n");
+                        *vector_ops += 1;
+                    }
+                }
+                stream.push_str("Q\n");
                 return;
             }
             let base_x = *x + shadow.offset_x - shadow.spread;
@@ -1186,6 +1247,24 @@ fn render_item(
             } else {
                 0.0
             };
+            // Clip OUT the element's border box via even-odd rule (`W* n`) so outer shadows
+            // never bleed through transparent or semi-transparent backgrounds.
+            let pad = shadow.offset_x.abs()
+                + shadow.offset_y.abs()
+                + shadow.spread.abs()
+                + shadow.blur * 2.0
+                + 4.0;
+            stream.push_str("q\n");
+            let _ = writeln!(
+                stream,
+                "{} {} {} {} re",
+                fmt_num(tx(*x - pad)),
+                fmt_num(ty(*y + *h + pad)),
+                fmt_num(*w + 2.0 * pad),
+                fmt_num(*h + 2.0 * pad)
+            );
+            push_round_rect_path(stream, tx(*x), ty(*y + *h), *w, *h, *r);
+            stream.push_str("W* n\n");
             for (exp, layer_alpha) in shadow_layers(shadow, cur_alpha) {
                 let lw = (base_w + 2.0 * exp).max(0.0);
                 let lh = (base_h + 2.0 * exp).max(0.0);
@@ -1207,6 +1286,7 @@ fn render_item(
                     *vector_ops += 1;
                 }
             }
+            stream.push_str("Q\n");
         }
         Item::PushState { opacity, transform } => {
             let eff_alpha = (cur_alpha * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -1381,7 +1461,7 @@ pub fn write_pdf_per_page(
     let mut used_images: BTreeSet<usize> = BTreeSet::new();
     let mut used_alphas: BTreeSet<(u16, u16)> = BTreeSet::new();
     let mut shading_dicts: Vec<String> = Vec::new();
-    let mut anchors: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    let mut anchors: BTreeMap<String, (usize, f64, f64)> = BTreeMap::new();
     let mut raw_bookmarks: Vec<(u8, String, usize, f64)> = Vec::new();
 
     for i in 0..page_count {
@@ -1490,9 +1570,7 @@ pub fn write_pdf_per_page(
                             }
                         }
                     }
-                    Item::BoxShadow { w, h, shadow, .. }
-                        if *w > 0.0 && *h > 0.0 && !shadow.inset =>
-                    {
+                    Item::BoxShadow { w, h, shadow, .. } if *w > 0.0 && *h > 0.0 => {
                         for (_, layer_alpha) in shadow_layers(shadow, cur_alpha) {
                             if layer_alpha > 0.001 {
                                 let ak = alpha_key(layer_alpha);
@@ -1514,9 +1592,10 @@ pub fn write_pdf_per_page(
                     Item::PopState => {
                         alpha_stack.pop();
                     }
-                    Item::Anchor { id, y } => {
+                    Item::Anchor { id, x, y } => {
+                        let pdf_x = (ox + *x * sc).clamp(0.0, pg.width_pt);
                         let pdf_y = (oy - *y * sc).clamp(0.0, pg.height_pt);
-                        anchors.entry(id.clone()).or_insert((i, pdf_y));
+                        anchors.entry(id.clone()).or_insert((i, pdf_x, pdf_y));
                     }
                     Item::Bookmark { level, title, y } if emit_bookmarks && !title.is_empty() => {
                         let pdf_y = (oy - *y * sc).clamp(0.0, pg.height_pt);
@@ -1719,13 +1798,23 @@ pub fn write_pdf_per_page(
         (Some(nid), Some(tid), list)
     };
 
-    let (metadata_id, icc_profile_id) = if pdfa3 {
+    let has_doc_meta = meta.title.as_deref().is_some_and(|s| !s.is_empty())
+        || meta.author.as_deref().is_some_and(|s| !s.is_empty())
+        || meta.subject.as_deref().is_some_and(|s| !s.is_empty())
+        || meta.keywords.as_deref().is_some_and(|s| !s.is_empty());
+    let metadata_id = if pdfa3 || has_doc_meta {
         let mid = next_id;
-        let icc = next_id + 1;
-        next_id += 2;
-        (Some(mid), Some(icc))
+        next_id += 1;
+        Some(mid)
     } else {
-        (None, None)
+        None
+    };
+    let icc_profile_id = if pdfa3 {
+        let icc = next_id;
+        next_id += 1;
+        Some(icc)
+    } else {
+        None
     };
 
     // Build hierarchical `/Outlines` bookmark tree from `<h1>`–`<h3>` entries.
@@ -1863,10 +1952,13 @@ pub fn write_pdf_per_page(
         }
         let _ = write!(catalog_dict, " /Names {nid} 0 R /AF [ {af} ]");
     }
-    if let (Some(mid), Some(icc_id)) = (metadata_id, icc_profile_id) {
+    if let Some(mid) = metadata_id {
+        let _ = write!(catalog_dict, " /Metadata {mid} 0 R");
+    }
+    if let Some(icc_id) = icc_profile_id {
         let _ = write!(
             catalog_dict,
-            " /Metadata {mid} 0 R /MarkInfo << /Marked true >> /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >> ]"
+            " /MarkInfo << /Marked true >> /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >> ]"
         );
     }
     if let Some(oid) = outlines_root_id {
@@ -2169,17 +2261,20 @@ pub fn write_pdf_per_page(
                         )
                     }
                     LinkTarget::Internal(anchor_id) => {
-                        let (target_page_idx, target_y) =
-                            anchors.get(anchor_id).copied().unwrap_or((0, pg.height_pt));
+                        let (target_page_idx, target_x, target_y) = anchors
+                            .get(anchor_id)
+                            .copied()
+                            .unwrap_or((0, 0.0, pg.height_pt));
                         let target_page_obj = page_objs
                             .get(target_page_idx)
                             .map_or(po.page_id, |p| p.page_id);
                         format!(
-                            "<< /Type /Annot /Subtype /Link /F 4 /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /Dest [ {target_page_obj} 0 R /XYZ 0 {} null ] >>",
+                            "<< /Type /Annot /Subtype /Link /F 4 /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /Dest [ {target_page_obj} 0 R /XYZ {} {} null ] >>",
                             fmt_num(rect[0]),
                             fmt_num(rect[1]),
                             fmt_num(rect[2]),
                             fmt_num(rect[3]),
+                            fmt_num(target_x),
                             fmt_num(target_y)
                         )
                     }
@@ -2259,9 +2354,9 @@ pub fn write_pdf_per_page(
         }
     }
 
-    // PDF/A-3b XMP Metadata (uncompressed XML per ISO 19005-3) + sRGB ICC v2.1 OutputIntent profile
-    if let (Some(mid), Some(icc_id)) = (metadata_id, icc_profile_id) {
-        let xmp = build_xmp_metadata(meta, &sorted_attachments);
+    // XMP Metadata stream (uncompressed XML per ISO 19005-3 / PDF 1.7)
+    if let Some(mid) = metadata_id {
+        let xmp = build_xmp_metadata(meta, &sorted_attachments, pdfa3);
         let xmp_bytes = xmp.as_bytes();
         let mut xmp_obj = Vec::with_capacity(xmp_bytes.len() + 96);
         xmp_obj.extend_from_slice(
@@ -2274,7 +2369,10 @@ pub fn write_pdf_per_page(
         xmp_obj.extend_from_slice(xmp_bytes);
         xmp_obj.extend_from_slice(b"endstream");
         write_obj(mid, &xmp_obj);
+    }
 
+    // PDF/A-3b sRGB ICC v2.1 OutputIntent profile
+    if let Some(icc_id) = icc_profile_id {
         let icc_raw = build_srgb_icc_profile();
         let icc_compressed = ttf::zlib_compress(&icc_raw).unwrap_or(icc_raw);
         let mut icc_obj = Vec::with_capacity(icc_compressed.len() + 128);

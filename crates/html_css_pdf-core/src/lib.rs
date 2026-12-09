@@ -440,12 +440,16 @@ fn apply_margin_box_decls(
     slot: &str,
     decls: &[Declaration],
     custom_families: &BTreeMap<String, u16>,
+    root_vars: &BTreeMap<String, String>,
+    inherited_family: Family,
     boxes: &mut BTreeMap<String, Option<MarginBoxSpec>>,
 ) {
     let mut explicit_none = false;
     let mut content: Option<String> = None;
     let existing = boxes.get(slot).and_then(|o| o.clone());
-    let mut family = existing.as_ref().map_or(Family::Sans, |m| m.font.family);
+    let mut family = existing
+        .as_ref()
+        .map_or(inherited_family, |m| m.font.family);
     let mut bold = existing.as_ref().is_some_and(|m| m.font.bold);
     let mut italic = existing.as_ref().is_some_and(|m| m.font.italic);
     let mut size = existing.as_ref().map_or(9.0, |m| m.size);
@@ -460,9 +464,18 @@ fn apply_margin_box_decls(
     let mut lowercase = existing.as_ref().is_some_and(|m| m.lowercase);
 
     for d in decls {
+        let resolved = if style::contains_var_fn(&d.value) {
+            let Some(v) = style::substitute_vars(&d.value, root_vars, 0) else {
+                continue;
+            };
+            std::borrow::Cow::Owned(v)
+        } else {
+            std::borrow::Cow::Borrowed(d.value.as_str())
+        };
+        let val = resolved.as_ref();
         match d.name.as_str() {
             "content" => {
-                let v = d.value.trim();
+                let v = val.trim();
                 if v.eq_ignore_ascii_case("none")
                     || v.eq_ignore_ascii_case("normal")
                     || v == "\"\""
@@ -475,45 +488,45 @@ fn apply_margin_box_decls(
                     content = Some(v.to_string());
                 }
             }
-            "font-family" => family = fonts::resolve_family_with_custom(&d.value, custom_families),
+            "font-family" => family = fonts::resolve_family_with_custom(val, custom_families),
             "font-size" => {
-                if let Some(Len::Pt(pt)) = parse_length(&d.value, 9.0, 12.0) {
+                if let Some(Len::Pt(pt)) = parse_length(val, 9.0, 12.0) {
                     if pt > 0.0 {
                         size = pt;
                     }
                 }
             }
             "font-weight" => {
-                let l = d.value.trim().to_ascii_lowercase();
+                let l = val.trim().to_ascii_lowercase();
                 bold = l == "bold" || l == "bolder" || l.parse::<f64>().is_ok_and(|w| w >= 600.0);
             }
             "font-style" => {
-                let l = d.value.trim().to_ascii_lowercase();
+                let l = val.trim().to_ascii_lowercase();
                 italic = l == "italic" || l == "oblique";
             }
             "color" => {
-                if let Some(Some(c)) = parse_color(&d.value, color) {
+                if let Some(Some(c)) = parse_color(val, color) {
                     color = c;
                 }
             }
             "background" | "background-color" => {
-                if let Some(c) = parse_color(&d.value, color) {
+                if let Some(c) = parse_color(val, color) {
                     background = c;
                 }
             }
             "border-top" => {
-                border_top = parse_simple_border_line(&d.value, color);
+                border_top = parse_simple_border_line(val, color);
             }
             "border-bottom" => {
-                border_bottom = parse_simple_border_line(&d.value, color);
+                border_bottom = parse_simple_border_line(val, color);
             }
             "letter-spacing" => {
-                if let Some(Len::Pt(pt)) = parse_length(&d.value, size, 12.0) {
+                if let Some(Len::Pt(pt)) = parse_length(val, size, 12.0) {
                     letter_spacing = pt;
                 }
             }
             "text-transform" => {
-                let l = d.value.trim().to_ascii_lowercase();
+                let l = val.trim().to_ascii_lowercase();
                 uppercase = l == "uppercase";
                 lowercase = l == "lowercase";
             }
@@ -682,6 +695,8 @@ fn resolve_page_for(
     sheet: &Stylesheet,
     opts: &RenderOptions,
     custom_families: &BTreeMap<String, u16>,
+    root_vars: &BTreeMap<String, String>,
+    root_family: Family,
     page_num: usize,
     page_name: Option<&str>,
 ) -> (PageGeometry, Vec<MarginBoxSpec>, BTreeMap<String, usize>) {
@@ -714,11 +729,33 @@ fn resolve_page_for(
     matching.sort_by_key(|&(spec, idx, _)| (spec, idx));
 
     let allow_css_size = !opts.override_page_size || opts.prefer_css_page_size;
+    let mut page_family = root_family;
     for (_, _, rule) in matching {
+        for decl in &rule.declarations {
+            if decl.name == "font-family" {
+                let val = if style::contains_var_fn(&decl.value) {
+                    let Some(v) = style::substitute_vars(&decl.value, root_vars, 0) else {
+                        continue;
+                    };
+                    std::borrow::Cow::Owned(v)
+                } else {
+                    std::borrow::Cow::Borrowed(decl.value.as_str())
+                };
+                page_family = fonts::resolve_family_with_custom(&val, custom_families);
+            }
+        }
         if allow_css_size {
             for decl in &rule.declarations {
                 if decl.name == "size" {
-                    if let Some((w, h)) = parse_page_size_decl(&decl.value, width, height) {
+                    let val = if style::contains_var_fn(&decl.value) {
+                        let Some(v) = style::substitute_vars(&decl.value, root_vars, 0) else {
+                            continue;
+                        };
+                        std::borrow::Cow::Owned(v)
+                    } else {
+                        std::borrow::Cow::Borrowed(decl.value.as_str())
+                    };
+                    if let Some((w, h)) = parse_page_size_decl(&val, width, height) {
                         width = w;
                         height = h;
                         css_set_size = true;
@@ -728,7 +765,18 @@ fn resolve_page_for(
         }
         if !opts.override_margins {
             for decl in &rule.declarations {
-                apply_page_margin_decl(decl, &mut margins, width, height);
+                if style::contains_var_fn(&decl.value) {
+                    if let Some(v) = style::substitute_vars(&decl.value, root_vars, 0) {
+                        let tmp = Declaration {
+                            name: decl.name.clone(),
+                            value: v,
+                            important: decl.important,
+                        };
+                        apply_page_margin_decl(&tmp, &mut margins, width, height);
+                    }
+                } else {
+                    apply_page_margin_decl(decl, &mut margins, width, height);
+                }
             }
         }
         for decl in &rule.declarations {
@@ -751,7 +799,14 @@ fn resolve_page_for(
             }
         }
         for (slot, decls) in &rule.margin_boxes {
-            apply_margin_box_decls(slot, decls, custom_families, &mut margin_boxes);
+            apply_margin_box_decls(
+                slot,
+                decls,
+                custom_families,
+                root_vars,
+                page_family,
+                &mut margin_boxes,
+            );
         }
     }
 
@@ -777,6 +832,8 @@ fn collect_named_page_dims(
     sheet: &Stylesheet,
     opts: &RenderOptions,
     custom_families: &BTreeMap<String, u16>,
+    root_vars: &BTreeMap<String, String>,
+    root_family: Family,
     eff_scale: f64,
 ) -> (BTreeMap<String, (f64, f64)>, Option<f64>) {
     let mut named_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -793,7 +850,15 @@ fn collect_named_page_dims(
     }
     let mut named_dims = BTreeMap::new();
     for name in named_names {
-        let (g, _, _) = resolve_page_for(sheet, opts, custom_families, 2, Some(&name));
+        let (g, _, _) = resolve_page_for(
+            sheet,
+            opts,
+            custom_families,
+            root_vars,
+            root_family,
+            2,
+            Some(&name),
+        );
         named_dims.insert(
             name,
             (
@@ -803,7 +868,15 @@ fn collect_named_page_dims(
         );
     }
     let first_page_h = if has_first_rule {
-        let (g1, _, _) = resolve_page_for(sheet, opts, custom_families, 1, None);
+        let (g1, _, _) = resolve_page_for(
+            sheet,
+            opts,
+            custom_families,
+            root_vars,
+            root_family,
+            1,
+            None,
+        );
         Some(g1.content_height() / eff_scale)
     } else {
         None
@@ -1079,6 +1152,54 @@ fn collect_extracted_text(pages: &[Vec<Item>], margin_items: &[Vec<Item>]) -> St
     lines.join("\n")
 }
 
+/// Decode an inline `data:font/ttf;base64,...` (or compatible TrueType/OpenType) data URI.
+/// Enforces `max_bytes` and returns a deterministic content-addressed [`resources::ResourceKey`]
+/// so repeated renders reuse [`FontCache`].
+fn decode_data_uri_font(src: &str, max_bytes: u64) -> Option<(resources::ResourceKey, Vec<u8>)> {
+    let trimmed = src.trim();
+    if trimmed.len() < 5 || !trimmed.get(..5)?.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let rest = trimmed.get(5..)?;
+    let (meta, payload) = rest.split_once(',')?;
+    let meta_low = meta.to_ascii_lowercase();
+    if !meta_low.contains(";base64") {
+        return None;
+    }
+    let mime = meta_low.split(';').next().unwrap_or("").trim();
+    let allowed_mime = mime.is_empty()
+        || matches!(
+            mime,
+            "font/ttf"
+                | "font/truetype"
+                | "font/otf"
+                | "font/sfnt"
+                | "application/font-sfnt"
+                | "application/x-font-ttf"
+                | "application/x-font-truetype"
+                | "application/octet-stream"
+        );
+    if !allowed_mime {
+        return None;
+    }
+    if (payload.len() as u64).saturating_mul(3) / 4 > max_bytes.saturating_add(16) {
+        return None;
+    }
+    let bytes = images::decode_base64(payload)?;
+    if bytes.is_empty() || (bytes.len() as u64) > max_bytes {
+        return None;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some((
+        resources::ResourceKey::Asset(format!("data-font:{hash:016x}:{}", bytes.len())),
+        bytes,
+    ))
+}
+
 /// Render an HTML/CSS document into a deterministic PDF 1.7 [`PdfArtifact`],
 /// reusing a shared process-level [`FontCache`].
 pub fn render_html_to_pdf(html: &str, opts: &RenderOptions) -> Result<PdfArtifact, RenderError> {
@@ -1112,18 +1233,34 @@ pub fn render_html_to_pdf_with_cache(
         Some(&opts.assets),
     );
 
-    // Load any `@font-face` TTF faces (in-memory assets or policy-allowed local files)
-    // via the shared `FontCache`.
+    // Load any `@font-face` TTF faces (`data:` URIs, in-memory assets, or policy-allowed
+    // local files) via the shared `FontCache`, trying fallback `url(...)` entries in order.
     let mut custom_families: BTreeMap<String, u16> = BTreeMap::new();
     for ff in &sheet.font_faces {
-        let Some((key, bytes)) = resources.fetch(&ff.src, resources::MAX_FONT_FILE_BYTES) else {
-            continue;
+        let candidates: Vec<&str> = if ff.srcs.is_empty() {
+            vec![ff.src.as_str()]
+        } else {
+            ff.srcs.iter().map(String::as_str).collect()
         };
-        if let Some(loaded) = cache.load_font_bytes(key, &bytes, &ff.family) {
-            let key = ff.family.to_ascii_lowercase();
-            let next_id = custom_families.len() as u16;
-            let fam_id = *custom_families.entry(key).or_insert(next_id);
-            fonts.register_custom_face(fam_id, ff.bold, ff.italic, loaded);
+        for src in candidates {
+            let fetched: Option<(resources::ResourceKey, std::borrow::Cow<'_, [u8]>)> =
+                if let Some((key, bytes)) =
+                    decode_data_uri_font(src, resources::MAX_FONT_FILE_BYTES)
+                {
+                    Some((key, std::borrow::Cow::Owned(bytes)))
+                } else {
+                    resources.fetch(src, resources::MAX_FONT_FILE_BYTES)
+                };
+            let Some((key, bytes)) = fetched else {
+                continue;
+            };
+            if let Some(loaded) = cache.load_font_bytes(key, &bytes, &ff.family) {
+                let fam_key = ff.family.to_ascii_lowercase();
+                let next_id = custom_families.len() as u16;
+                let fam_id = *custom_families.entry(fam_key).or_insert(next_id);
+                fonts.register_custom_face(fam_id, ff.bold, ff.italic, loaded);
+                break;
+            }
         }
     }
 
@@ -1132,10 +1269,29 @@ pub fn render_html_to_pdf_with_cache(
     } else {
         1.0
     };
-    let (default_geom, _, _) = resolve_page_for(&sheet, opts, &custom_families, 2, None);
-    let (named_dims, first_page_h) =
-        collect_named_page_dims(&sheet, opts, &custom_families, eff_scale);
     let styles = style::compute_all_with_fonts(&doc, &sheet, &custom_families);
+    let empty_vars = BTreeMap::new();
+    let root_vars: &BTreeMap<String, String> = styles
+        .get(doc.html)
+        .map_or(&empty_vars, |s| s.vars.as_ref());
+    let root_family = styles.get(doc.html).map_or(Family::Serif, |s| s.family);
+    let (default_geom, _, _) = resolve_page_for(
+        &sheet,
+        opts,
+        &custom_families,
+        root_vars,
+        root_family,
+        2,
+        None,
+    );
+    let (named_dims, first_page_h) = collect_named_page_dims(
+        &sheet,
+        opts,
+        &custom_families,
+        root_vars,
+        root_family,
+        eff_scale,
+    );
     let pseudos = style::compute_pseudo_and_counters(&doc, &sheet, &styles, &custom_families);
 
     let mut engine =
@@ -1160,8 +1316,15 @@ pub fn render_html_to_pdf_with_cache(
     for idx in 0..page_count {
         let page_num = idx + 1;
         let pname = paged.page_names.get(idx).and_then(|o| o.as_deref());
-        let (pgeom, pspecs, pcounters) =
-            resolve_page_for(&sheet, opts, &custom_families, page_num, pname);
+        let (pgeom, pspecs, pcounters) = resolve_page_for(
+            &sheet,
+            opts,
+            &custom_families,
+            root_vars,
+            root_family,
+            page_num,
+            pname,
+        );
         page_geoms.push(pgeom);
         let pstrings = paged.page_strings.get(idx).unwrap_or(&empty_strings);
         let mut mitems = build_margin_box_items_for_page(
@@ -2609,6 +2772,207 @@ mod tests {
             cy > ly + 15.0,
             "clear: both element must appear below the floated header ({cy} vs {ly})"
         );
+    }
+
+    #[test]
+    fn z_index_paint_order_inset_shadow_and_aspect_ratio() {
+        let html = r#"<!doctype html><html><head><style>
+            @page { size: A4; margin: 16mm; }
+            body { margin: 0; font-family: sans-serif; font-size: 10pt; }
+            .stage { position: relative; width: 200pt; aspect-ratio: 2 / 1; box-shadow: inset 0 2pt 4pt rgba(0,0,0,0.2), 0 3pt 6pt rgba(0,0,0,0.15); }
+            .top { position: absolute; top: 10pt; left: 10pt; z-index: 50; background: #1d4ed8; color: #fff; }
+            .low { position: absolute; top: 10pt; left: 10pt; z-index: 5; background: #f59e0b; color: #000; }
+        </style></head><body>
+            <div class="stage">
+                <div class="top">HIGH_Z_FIRST_IN_DOM</div>
+                <div class="low">LOW_Z_SECOND_IN_DOM</div>
+            </div>
+        </body></html>"#;
+        let doc = dom::parse(html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let custom = BTreeMap::new();
+        let styles = style::compute_all_with_fonts(&doc, &sheet, &custom);
+        let fonts = FontRegistry::default();
+        let mut eng = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let slices = eng.layout_root_sized(500.0, 750.0);
+        let paged = eng.paginate(&slices, 750.0);
+        let items = paged.pages.first().map(Vec::as_slice).unwrap_or(&[]);
+        let pos_high = items.iter().position(
+            |it| matches!(it, Item::Text { text, .. } if text.contains("HIGH_Z_FIRST_IN_DOM")),
+        );
+        let pos_low = items.iter().position(
+            |it| matches!(it, Item::Text { text, .. } if text.contains("LOW_Z_SECOND_IN_DOM")),
+        );
+        assert!(
+            matches!((pos_low, pos_high), (Some(l), Some(h)) if h > l),
+            "z-index: 50 must paint AFTER z-index: 5 even when declared earlier in DOM ({pos_low:?} vs {pos_high:?})"
+        );
+        // Verify outer cutout clipping (`W* n`) and inset shadow (`f*`) both emit valid PDF 1.7.
+        let art = must_render(html, &RenderOptions::default());
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            lossy.contains("W* n"),
+            "expected outer box-shadow cutout clip"
+        );
+        assert!(
+            lossy.contains("f* Q"),
+            "expected inset box-shadow even-odd fill"
+        );
+    }
+
+    #[test]
+    fn data_uri_links_blocked_and_xmp_and_inline_anchors_emitted() {
+        let html = r##"<!doctype html><html><head>
+            <title>Security &amp; Navigation Spec</title>
+            <meta name="author" content="QA Team">
+            <meta name="subject" content="Link Security">
+            <meta name="keywords" content="security, xmp, dest">
+        </head><body>
+            <p><a href="https://safe.example.org/doc">Safe</a></p>
+            <p><a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;">BadData1</a></p>
+            <p><a href=" d&#9;ata:text/html,xss">BadData2</a></p>
+            <p><a href="javascript:void(0)">BadJS</a></p>
+            <p><a href="vbscript:msgbox(1)">BadVBS</a></p>
+            <p><a href="#inline-anchor">JumpInline</a></p>
+            <p style="margin-left: 80pt;">Prefix <span id="inline-anchor">Target</span></p>
+        </body></html>"##;
+        let art = must_render(html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("inspect failed");
+        };
+        assert_eq!(
+            info.link_count, 2,
+            "only https:// and #inline-anchor should produce /Link"
+        );
+        assert_eq!(info.internal_link_count, 1);
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("/S /URI /URI (https://safe.example.org/doc)"));
+        assert!(!lossy.contains("data:text/html"));
+        assert!(!lossy.contains("javascript:"));
+        assert!(!lossy.contains("vbscript:"));
+        assert!(lossy.contains("/Type /Metadata /Subtype /XML"));
+        assert!(lossy.contains("<dc:title>"));
+        assert!(lossy.contains("Security &amp; Navigation Spec"));
+        assert!(lossy.contains("/Author (QA Team)"));
+        assert!(lossy.contains("/Subject (Link Security)"));
+        assert!(lossy.contains("/Keywords (security, xmp, dest)"));
+        // Verify /Dest has non-zero left coordinate for indented inline anchor.
+        assert!(lossy.contains("/Dest ["));
+        assert!(!lossy.contains("/XYZ 0 "));
+    }
+
+    #[test]
+    fn at_font_face_data_uri_loads_even_under_file_access_deny_while_fs_blocked() {
+        let Some(ttf_path) = [
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        ]
+        .iter()
+        .find(|p| Path::new(p).is_file()) else {
+            return;
+        };
+        let Ok(raw_ttf) = std::fs::read(ttf_path) else {
+            return;
+        };
+        // Minimal base64 encoder for test payload
+        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::with_capacity(raw_ttf.len() * 4 / 3 + 4);
+        for chunk in raw_ttf.chunks(3) {
+            let b0 = u32::from(chunk.first().copied().unwrap_or(0));
+            let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+            let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(char::from(TBL[((n >> 18) & 63) as usize]));
+            b64.push(char::from(TBL[((n >> 12) & 63) as usize]));
+            if chunk.len() > 1 {
+                b64.push(char::from(TBL[((n >> 6) & 63) as usize]));
+            } else {
+                b64.push('=');
+            }
+            if chunk.len() > 2 {
+                b64.push(char::from(TBL[(n & 63) as usize]));
+            } else {
+                b64.push('=');
+            }
+        }
+        let html_data = format!(
+            r#"<!doctype html><html><head><style>
+                @font-face {{ font-family: 'InlineDataFont'; src: url("data:font/ttf;base64,{b64}"); }}
+                body {{ font-family: 'InlineDataFont', sans-serif; }}
+            </style></head><body><p>DataURI Font Works Under Deny</p></body></html>"#
+        );
+        let deny_opts = RenderOptions {
+            file_access: FileAccess::Deny,
+            ..RenderOptions::default()
+        };
+        let art = must_render(&html_data, &deny_opts);
+        assert!(art.extracted_text.contains("DataURI Font Works Under Deny"));
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            lossy.contains("/FontFile2"),
+            "expected embedded subsetted TTF"
+        );
+
+        // Under FileAccess::Deny, a filesystem @font-face url() must be rejected (no LFI).
+        let html_fs = format!(
+            r#"<!doctype html><html><head><style>
+                @font-face {{ font-family: 'BlockedFsFont'; src: url("file://{ttf_path}"); }}
+                body {{ font-family: 'BlockedFsFont'; }}
+            </style></head><body><p>Fallback Only</p></body></html>"#
+        );
+        let art_fs = must_render(&html_fs, &deny_opts);
+        assert!(art_fs.extracted_text.contains("Fallback Only"));
+        // Must NOT embed LiberationMono via BlockedFsFont when FileAccess::Deny is active
+        let lossy_fs = String::from_utf8_lossy(&art_fs.bytes);
+        assert!(!lossy_fs.contains("LiberationMono"));
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_pass6_vars_zindex_shadows_aspect_ratio_and_font_face_never_panic(
+            v1 in "[a-z0-9#(), :.-]{0,40}",
+            z1 in -100i32..100i32,
+            z2 in -100i32..100i32,
+            ar in prop_oneof!["16 / 9", "4 / 3", "1", "0 / 0", "auto", "-2 / 3", "invalid"],
+            fit in prop_oneof!["cover", "contain", "fill", "none", "scale-down", "bogus"],
+            href in prop_oneof![
+                "https://example.org/a",
+                "javascript:alert(1)",
+                "vbscript:foo",
+                "data:text/html,<b>x</b>",
+                "d\tata:text/html,x",
+                "#sec1",
+                ""
+            ],
+            b64_noise in "[A-Za-z0-9+/=]{0,40}",
+        ) {
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                    :root {{ --x: var(--y, {v1}); --y: var(--x); --z: var(--z, 8pt); }}
+                    @font-face {{ font-family: 'F'; src: url("data:font/ttf;base64,{b64_noise}"); }}
+                    .b {{ position: relative; aspect-ratio: {ar}; box-shadow: inset 1pt 2pt 3pt rgba(0,0,0,0.2), 2pt 2pt 4pt #333; border-radius: 50%; }}
+                    .p1 {{ position: absolute; z-index: {z1}; }}
+                    .p2 {{ position: absolute; z-index: {z2}; }}
+                    img {{ object-fit: {fit}; width: 40pt; }}
+                </style></head><body>
+                    <div class="b" id="sec1"><div class="p1"><a href="{href}">L</a></div><div class="p2">B</div></div>
+                </body></html>"#
+            );
+            let res = render_html_to_pdf(
+                &html,
+                &RenderOptions {
+                    file_access: FileAccess::Deny,
+                    ..RenderOptions::default()
+                },
+            );
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                let lossy = String::from_utf8_lossy(&art.bytes);
+                prop_assert!(!lossy.contains("javascript:"));
+                prop_assert!(!lossy.contains("vbscript:"));
+                prop_assert!(!lossy.contains("data:text/html"));
+            }
+        }
     }
 
     proptest! {

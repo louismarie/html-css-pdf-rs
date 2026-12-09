@@ -106,6 +106,10 @@ struct Fixture {
     #[serde(default)]
     expected_pdf_strings: Vec<String>,
     #[serde(default)]
+    forbidden_pdf_strings: Vec<String>,
+    #[serde(default)]
+    expected_pdfinfo_snippets: Vec<String>,
+    #[serde(default)]
     attachments: Vec<FixtureAttachment>,
 }
 
@@ -636,11 +640,16 @@ fn eval_fixture(
             ));
         }
     }
-    if !fixture.expected_pdf_strings.is_empty() {
+    if !fixture.expected_pdf_strings.is_empty() || !fixture.forbidden_pdf_strings.is_empty() {
         let lossy = String::from_utf8_lossy(&art.bytes);
         for pat in &fixture.expected_pdf_strings {
             if !lossy.contains(pat.as_str()) {
                 failures.push(format!("PDF missing expected token: '{pat}'"));
+            }
+        }
+        for pat in &fixture.forbidden_pdf_strings {
+            if lossy.contains(pat.as_str()) {
+                failures.push(format!("PDF contained forbidden token: '{pat}'"));
             }
         }
     }
@@ -684,6 +693,12 @@ fn eval_fixture(
             let err = String::from_utf8_lossy(&out.stderr);
             if !out.status.success() || !err.trim().is_empty() {
                 failures.push(format!("pdfinfo(rust.pdf) stderr: {}", err.trim()));
+            }
+            let info_out = String::from_utf8_lossy(&out.stdout);
+            for pat in &fixture.expected_pdfinfo_snippets {
+                if !info_out.contains(pat.as_str()) {
+                    failures.push(format!("pdfinfo(rust.pdf) missing snippet: '{pat}'"));
+                }
             }
         }
         let text_recall_pct = if fixture.skip_oracle_margin_box_text {
@@ -762,6 +777,15 @@ fn eval_fixture(
         fs::write(&rust_pdf, &art.bytes)?;
         if let Err(msg) = validate_poppler_zero_stderr(&rust_pdf, &work_dir) {
             failures.push(format!("Poppler validation failed: {msg}"));
+        }
+        if !fixture.expected_pdfinfo_snippets.is_empty() && has_tool("pdfinfo") {
+            let out = SysCommand::new("pdfinfo").arg(&rust_pdf).output()?;
+            let info_out = String::from_utf8_lossy(&out.stdout);
+            for pat in &fixture.expected_pdfinfo_snippets {
+                if !info_out.contains(pat.as_str()) {
+                    failures.push(format!("pdfinfo(rust.pdf) missing snippet: '{pat}'"));
+                }
+            }
         }
         let _ = fs::remove_dir_all(&work_dir);
     }

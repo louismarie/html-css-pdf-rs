@@ -90,6 +90,8 @@ pub struct PageRule {
 pub struct FontFaceRule {
     pub family: String,
     pub src: String,
+    /// All `url(...)` candidates from `src:` in declaration order (fallback list).
+    pub srcs: Vec<String>,
     pub bold: bool,
     pub italic: bool,
 }
@@ -615,11 +617,39 @@ fn media_applies(query: &str) -> bool {
     })
 }
 
-pub fn extract_first_url(val: &str) -> Option<String> {
+/// Extract all `url(...)` targets from a CSS value (quote-aware so `data:` URIs
+/// containing special characters are preserved intact).
+pub fn extract_all_urls(val: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let mut rest = val;
     while let Some(pos) = rest.to_ascii_lowercase().find("url(") {
         let after = rest.get(pos + 4..).unwrap_or("");
-        let Some(close) = after.find(')') else {
+        let mut close = None;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        for (i, ch) in after.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if let Some(q) = quote {
+                if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => quote = Some(ch),
+                ')' => {
+                    close = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
             break;
         };
         let raw = after
@@ -629,17 +659,21 @@ pub fn extract_first_url(val: &str) -> Option<String> {
             .trim_matches(|c| c == '"' || c == '\'')
             .trim();
         if !raw.is_empty() {
-            return Some(raw.to_string());
+            out.push(raw.to_string());
         }
         rest = after.get(close + 1..).unwrap_or("");
     }
-    None
+    out
+}
+
+pub fn extract_first_url(val: &str) -> Option<String> {
+    extract_all_urls(val).into_iter().next()
 }
 
 fn parse_font_face_block(body: &str, sheet: &mut Stylesheet) {
     let decls = parse_declarations(body);
     let mut family = String::new();
-    let mut src = String::new();
+    let mut srcs: Vec<String> = Vec::new();
     let mut bold = false;
     let mut italic = false;
     for d in &decls {
@@ -653,8 +687,9 @@ fn parse_font_face_block(body: &str, sheet: &mut Stylesheet) {
                     .to_string();
             }
             "src" => {
-                if let Some(u) = extract_first_url(&d.value) {
-                    src = u;
+                let urls = extract_all_urls(&d.value);
+                if !urls.is_empty() {
+                    srcs = urls;
                 }
             }
             "font-weight" => {
@@ -668,13 +703,16 @@ fn parse_font_face_block(body: &str, sheet: &mut Stylesheet) {
             _ => {}
         }
     }
-    if !family.is_empty() && !src.is_empty() {
-        sheet.font_faces.push(FontFaceRule {
-            family,
-            src,
-            bold,
-            italic,
-        });
+    if let Some(first_src) = srcs.first().cloned() {
+        if !family.is_empty() {
+            sheet.font_faces.push(FontFaceRule {
+                family,
+                src: first_src,
+                srcs,
+                bold,
+                italic,
+            });
+        }
     }
 }
 

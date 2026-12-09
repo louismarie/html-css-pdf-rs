@@ -927,6 +927,17 @@ impl FontRegistry {
         self.get(PdfFontRef::Primary(key)).is_some()
     }
 
+    /// Kerning adjustment in pt between two adjacent characters in the primary face.
+    pub fn kern_pair(&self, key: FontKey, left: char, right: char, size_pt: f64) -> f64 {
+        let Some(primary) = self.get(PdfFontRef::Primary(key)) else {
+            return 0.0;
+        };
+        let (Some(lg), Some(rg)) = (primary.glyph_id(left), primary.glyph_id(right)) else {
+            return 0.0;
+        };
+        primary.kern_1000(lg, rg) * size_pt / 1000.0
+    }
+
     /// Measure a Unicode string at `size_pt`, using exact TTF metrics when
     /// available (including Unicode fallback glyphs) and WinAnsi metrics otherwise.
     pub fn text_width(&self, key: FontKey, text: &str, size_pt: f64) -> f64 {

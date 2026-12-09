@@ -189,7 +189,7 @@ pub enum Item {
         target: LinkTarget,
     },
     /// Non-painting anchor destination marker for internal `#id` links.
-    Anchor { id: String, y: f64 },
+    Anchor { id: String, x: f64, y: f64 },
     /// Non-painting heading bookmark marker for PDF `/Outlines` (`level`: 1..=3).
     Bookmark { level: u8, title: String, y: f64 },
     /// Save PDF graphics state (`q`), optionally apply opacity (`/ExtGState`) and CSS affine `cm`.
@@ -224,7 +224,11 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
-            Item::Anchor { y, .. } | Item::Bookmark { y, .. } => {
+            Item::Anchor { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Item::Bookmark { y, .. } => {
                 *y += dy;
             }
             Item::PushState {
@@ -309,7 +313,10 @@ pub enum Slice {
     HeightGap(f64),
     BoxStart(usize),
     BoxEnd(usize),
-    Anchor(String),
+    Anchor {
+        id: String,
+        x: f64,
+    },
     Bookmark {
         level: u8,
         title: String,
@@ -334,6 +341,7 @@ pub struct AbsOverlay {
     pub height: f64,
     pub top: Len,
     pub bottom: Len,
+    pub z_index: Option<i32>,
 }
 
 /// An overlay of `position: fixed` items repeated on every output page.
@@ -343,6 +351,7 @@ pub struct FixedOverlay {
     pub height: f64,
     pub top: Len,
     pub bottom: Len,
+    pub z_index: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -366,11 +375,14 @@ pub struct Deco {
     pub colors: [Color; 4],
     pub styles: [BorderStyle; 4],
     pub radius: f64,
+    pub radius_pct: Option<f64>,
     pub opacity: f64,
     pub transform: Vec<TransformOp>,
     pub transform_origin: TransformOrigin,
     pub overflow_hidden: bool,
     pub is_root: bool,
+    pub is_positioned: bool,
+    pub z_index: Option<i32>,
     pub rel_dy: f64,
     pub overlays: Vec<AbsOverlay>,
 }
@@ -691,6 +703,25 @@ pub struct PagedOutput {
     pub page_strings: Vec<BTreeMap<String, String>>,
 }
 
+/// Hierarchical stacking-context sort key implementing CSS 2.1 Appendix E paint order.
+/// Each layer entry is `(z_index, pos_tier, open_seq, phase)`:
+/// - `phase 0`: box `PushState` / `PushClip` / outer shadow / background / borders
+/// - `phase 2`: box children & positioned overlays
+/// - `phase 3`: box `PopState` / clipped borders
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PaintKey {
+    layers: Vec<(i32, u8, u64, u8)>,
+    seq: u64,
+}
+
+struct OpenBox {
+    page0: usize,
+    y0: f64,
+    open_seq: u64,
+    layer_prefix: Vec<(i32, u8, u64, u8)>,
+    box_layer: Option<(i32, u8, u64)>,
+}
+
 struct Pager<'a> {
     default_page_h: f64,
     named_page_h: Option<&'a BTreeMap<String, f64>>,
@@ -706,13 +737,14 @@ struct Pager<'a> {
     headers: &'a BTreeMap<usize, Vec<Slice>>,
     footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
     fixed_overlays: &'a [FixedOverlay],
-    pages: Vec<Vec<(u64, Item)>>,
+    pages: Vec<Vec<(PaintKey, Item)>>,
     y: f64,
     placed: bool,
     after_forced: bool,
     seq: u64,
-    open: BTreeMap<usize, (usize, f64, u64)>,
-    pending_anchors: Vec<String>,
+    open: BTreeMap<usize, OpenBox>,
+    layer_stack: Vec<(usize, (i32, u8, u64, u8))>,
+    pending_anchors: Vec<(String, f64)>,
     pending_bookmarks: Vec<(u8, String)>,
 }
 
@@ -762,9 +794,21 @@ impl<'a> Pager<'a> {
             after_forced: false,
             seq: 0,
             open: BTreeMap::new(),
+            layer_stack: Vec::new(),
             pending_anchors: Vec::new(),
             pending_bookmarks: Vec::new(),
         }
+    }
+
+    fn current_layers(&self) -> Vec<(i32, u8, u64, u8)> {
+        self.layer_stack.iter().map(|&(_, l)| l).collect()
+    }
+
+    fn leaf_key(&mut self) -> PaintKey {
+        let s = self.next_seq();
+        let mut layers = self.current_layers();
+        layers.push((0, 0, s, 0));
+        PaintKey { layers, seq: s }
     }
 
     fn height_for(&self, page_idx: usize, name: Option<&str>) -> f64 {
@@ -812,18 +856,18 @@ impl<'a> Pager<'a> {
     fn flush_pending_anchors(&mut self) {
         let y = self.y;
         if !self.pending_anchors.is_empty() {
-            for id in std::mem::take(&mut self.pending_anchors) {
-                let s = self.next_seq();
+            for (id, x) in std::mem::take(&mut self.pending_anchors) {
+                let key = self.leaf_key();
                 if let Some(p) = self.pages.last_mut() {
-                    p.push((s, Item::Anchor { id, y }));
+                    p.push((key, Item::Anchor { id, x, y }));
                 }
             }
         }
         if !self.pending_bookmarks.is_empty() {
             for (level, title) in std::mem::take(&mut self.pending_bookmarks) {
-                let s = self.next_seq();
+                let key = self.leaf_key();
                 if let Some(p) = self.pages.last_mut() {
-                    p.push((s, Item::Bookmark { level, title, y }));
+                    p.push((key, Item::Bookmark { level, title, y }));
                 }
             }
         }
@@ -859,12 +903,21 @@ impl<'a> Pager<'a> {
 
     fn place_items(&mut self, items: &[Item]) {
         let y = self.y;
+        let base_seq = self.next_seq();
+        let mut base_layers = self.current_layers();
+        base_layers.push((0, 0, base_seq, 0));
         for it in items {
             let mut it = it.clone();
             it.translate(0.0, y);
             let s = self.next_seq();
             if let Some(p) = self.pages.last_mut() {
-                p.push((s, it));
+                p.push((
+                    PaintKey {
+                        layers: base_layers.clone(),
+                        seq: s,
+                    },
+                    it,
+                ));
             }
         }
     }
@@ -923,12 +976,18 @@ impl<'a> Pager<'a> {
     }
 
     fn close_box(&mut self, d: usize) {
-        let Some((p0, y0, seq)) = self.open.remove(&d) else {
+        let Some(ob) = self.open.remove(&d) else {
             return;
         };
+        if let Some(pos) = self.layer_stack.iter().rposition(|&(id, _)| id == d) {
+            self.layer_stack.remove(pos);
+        }
         let Some(deco) = self.decos.get(d) else {
             return;
         };
+        let p0 = ob.page0;
+        let y0 = ob.y0;
+        let open_seq = ob.open_seq;
         let p1 = self.page();
         let y1 = self.y;
         let has_opacity = deco.opacity < 1.0 - 1e-4;
@@ -936,8 +995,12 @@ impl<'a> Pager<'a> {
         let needs_state = has_opacity || has_transform;
         let needs_clip = deco.overflow_hidden && !deco.is_root && deco.w > 0.0;
 
-        // Paint any `position: absolute` overlays anchored to this containing block BEFORE end_seq
-        // so they participate in this box's opacity, transform, and overflow clipping.
+        let mut child_prefix = ob.layer_prefix.clone();
+        if let Some((bz, btier, bseq)) = ob.box_layer {
+            child_prefix.push((bz, btier, bseq, 2));
+        }
+
+        // Paint any `position: absolute` overlays anchored to this containing block, sorted by CSS `z-index`.
         if !deco.overlays.is_empty() {
             let bt = deco.widths[0];
             let bb = deco.widths[2];
@@ -966,18 +1029,44 @@ impl<'a> Pager<'a> {
                         base_y += self.page_h;
                     }
                 }
+                let ov_z = ov.z_index.unwrap_or(0);
+                let ov_tier = if ov_z < 0 { 0u8 } else { 1u8 };
+                let ov_group_seq = self.next_seq();
+                let mut ov_layers = child_prefix.clone();
+                ov_layers.push((ov_z, ov_tier, ov_group_seq, 0));
                 for it in &ov.items {
                     let mut it = it.clone();
                     it.translate(0.0, base_y);
                     let ov_seq = self.next_seq();
                     if let Some(page) = self.pages.get_mut(target_page) {
-                        page.push((ov_seq, it));
+                        page.push((
+                            PaintKey {
+                                layers: ov_layers.clone(),
+                                seq: ov_seq,
+                            },
+                            it,
+                        ));
                     }
                 }
             }
         }
 
-        let end_seq = self.next_seq();
+        let start_layers = match ob.box_layer {
+            Some((bz, btier, bseq)) => {
+                let mut v = ob.layer_prefix.clone();
+                v.push((bz, btier, bseq, 0));
+                v
+            }
+            None => vec![(i32::MIN, 0, open_seq, 0)],
+        };
+        let end_layers = match ob.box_layer {
+            Some((bz, btier, bseq)) => {
+                let mut v = ob.layer_prefix.clone();
+                v.push((bz, btier, bseq, 3));
+                v
+            }
+            None => vec![(i32::MAX, 2, self.next_seq(), 3)],
+        };
 
         for p in p0..=p1 {
             let ph = self.page_heights.get(p).copied().unwrap_or(self.page_h);
@@ -986,7 +1075,16 @@ impl<'a> Pager<'a> {
             let top = raw_top + deco.rel_dy;
             let bottom = raw_bottom + deco.rel_dy;
             let h = (bottom - top).max(0.0);
-            let r = if p0 == p1 { deco.radius } else { 0.0 };
+            let r = if p0 == p1 {
+                match deco.radius_pct {
+                    Some(pct) => (deco.w.min(h) * pct / 100.0)
+                        .min(deco.w.min(h) * 0.5)
+                        .max(0.0),
+                    None => deco.radius.min(deco.w.min(h) * 0.5).max(0.0),
+                }
+            } else {
+                0.0
+            };
             let mut start_items = Vec::new();
             let mut end_items = Vec::new();
 
@@ -1010,8 +1108,9 @@ impl<'a> Pager<'a> {
                 });
             }
 
+            // Outer box-shadows paint in reverse CSS order (first shadow on top).
             if h > 0.0 && deco.w > 0.0 {
-                for shadow in &deco.box_shadows {
+                for shadow in deco.box_shadows.iter().rev() {
                     if !shadow.inset {
                         start_items.push(Item::BoxShadow {
                             x: deco.x,
@@ -1106,6 +1205,31 @@ impl<'a> Pager<'a> {
                 }
             }
 
+            // Inset box-shadows paint over the background inside the padding box.
+            if h > 0.0 && deco.w > 0.0 {
+                let bt = if p == p0 { deco.widths[0] } else { 0.0 };
+                let bb = if p == p1 { deco.widths[2] } else { 0.0 };
+                let bl = deco.widths[3];
+                let br = deco.widths[1];
+                let pw = (deco.w - bl - br).max(0.0);
+                let ph_in = (h - bt - bb).max(0.0);
+                let pr = (r - bt.max(bl)).max(0.0);
+                if pw > 0.0 && ph_in > 0.0 {
+                    for shadow in deco.box_shadows.iter().rev() {
+                        if shadow.inset {
+                            start_items.push(Item::BoxShadow {
+                                x: deco.x + bl,
+                                y: top + bt,
+                                w: pw,
+                                h: ph_in,
+                                r: pr,
+                                shadow: shadow.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+
             let clip_active = needs_clip && h > 0.0;
             if clip_active {
                 let bt = if p == p0 { deco.widths[0] } else { 0.0 };
@@ -1157,12 +1281,28 @@ impl<'a> Pager<'a> {
             }
             let _ = needs_state;
 
-            if let Some(page) = self.pages.get_mut(p) {
-                for it in start_items {
-                    page.push((seq, it));
+            for it in start_items {
+                let s = self.next_seq();
+                if let Some(page) = self.pages.get_mut(p) {
+                    page.push((
+                        PaintKey {
+                            layers: start_layers.clone(),
+                            seq: s,
+                        },
+                        it,
+                    ));
                 }
-                for it in end_items {
-                    page.push((end_seq, it));
+            }
+            for it in end_items {
+                let s = self.next_seq();
+                if let Some(page) = self.pages.get_mut(p) {
+                    page.push((
+                        PaintKey {
+                            layers: end_layers.clone(),
+                            seq: s,
+                        },
+                        it,
+                    ));
                 }
             }
         }
@@ -1277,7 +1417,8 @@ impl<'a> Pager<'a> {
                     }
                 }
                 Slice::BoxStart(d) => {
-                    let is_root = self.decos.get(*d).is_some_and(|deco| deco.is_root);
+                    let deco_opt = self.decos.get(*d);
+                    let is_root = deco_opt.is_some_and(|deco| deco.is_root);
                     if !is_root {
                         self.ensure_page_name();
                     }
@@ -1285,12 +1426,35 @@ impl<'a> Pager<'a> {
                     if self.placed && self.y + g > self.page_h + EPS && g <= self.page_h {
                         self.new_page();
                     }
-                    let seq = self.next_seq();
-                    let page = self.page();
-                    self.open.insert(*d, (page, self.y, seq));
+                    let open_seq = self.next_seq();
+                    let page0 = self.page();
+                    let layer_prefix = self.current_layers();
+                    let box_layer = if is_root {
+                        None
+                    } else {
+                        let is_pos = deco_opt.is_some_and(|deco| deco.is_positioned);
+                        let z = if is_pos {
+                            deco_opt.and_then(|deco| deco.z_index).unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let tier = if !is_pos || z < 0 { 0u8 } else { 1u8 };
+                        self.layer_stack.push((*d, (z, tier, open_seq, 2)));
+                        Some((z, tier, open_seq))
+                    };
+                    self.open.insert(
+                        *d,
+                        OpenBox {
+                            page0,
+                            y0: self.y,
+                            open_seq,
+                            layer_prefix,
+                            box_layer,
+                        },
+                    );
                 }
                 Slice::BoxEnd(d) => self.close_box(*d),
-                Slice::Anchor(id) => self.pending_anchors.push(id.clone()),
+                Slice::Anchor { id, x } => self.pending_anchors.push((id.clone(), *x)),
                 Slice::Bookmark { level, title } => {
                     self.pending_bookmarks.push((*level, title.clone()));
                 }
@@ -1336,7 +1500,7 @@ impl<'a> Pager<'a> {
         for d in open {
             self.close_box(d);
         }
-        // Paint any `position: fixed` overlays on EVERY output page.
+        // Paint any `position: fixed` overlays on EVERY output page, ordered by CSS `z-index`.
         if !self.fixed_overlays.is_empty() && self.default_page_h.is_finite() {
             let page_count = self.pages.len();
             for p in 0..page_count {
@@ -1351,12 +1515,22 @@ impl<'a> Pager<'a> {
                         (None, Some(b)) => (ph - b - ov.height).max(0.0),
                         (None, None) => 0.0,
                     };
+                    let ov_z = ov.z_index.unwrap_or(0);
+                    let ov_tier = if ov_z < 0 { 0u8 } else { 2u8 };
+                    let ov_group_seq = self.next_seq();
+                    let ov_layers = vec![(ov_z, ov_tier, ov_group_seq, 0)];
                     for it in &ov.items {
                         let mut it = it.clone();
                         it.translate(0.0, base_y);
                         let ov_seq = self.next_seq();
                         if let Some(page) = self.pages.get_mut(p) {
-                            page.push((ov_seq, it));
+                            page.push((
+                                PaintKey {
+                                    layers: ov_layers.clone(),
+                                    seq: ov_seq,
+                                },
+                                it,
+                            ));
                         }
                     }
                 }
@@ -1367,7 +1541,7 @@ impl<'a> Pager<'a> {
             .pages
             .into_iter()
             .map(|mut p| {
-                p.sort_by_key(|(s, _)| *s);
+                p.sort_by(|(a, _), (b, _)| a.cmp(b));
                 p.into_iter().map(|(_, it)| it).collect()
             })
             .collect();
@@ -1540,6 +1714,34 @@ impl Inline {
         let font = rs.font;
         let size = rs.size;
         let ls = rs.letter_spacing;
+        // Include inter-word space kerning when two words in the same run style will be
+        // coalesced into one shaped PDF text run (matches HarfBuzz/Skia advance width).
+        if let Some(first_ch) = word.chars().next() {
+            let plen = self.pieces.len();
+            if plen >= 2 {
+                let prev_last = match self.pieces.get(plen - 2) {
+                    Some(Piece::Word {
+                        text, st: prev_st, ..
+                    }) if *prev_st == st => text.chars().next_back(),
+                    _ => None,
+                };
+                if let Some(prev_ch) = prev_last {
+                    if let Some(Piece::Space {
+                        w,
+                        st: sp_st,
+                        collapsible: true,
+                        ..
+                    }) = self.pieces.last_mut()
+                    {
+                        if *sp_st == st {
+                            let adj = fonts.kern_pair(font, prev_ch, ' ', size)
+                                + fonts.kern_pair(font, ' ', first_ch, size);
+                            *w = (*w + adj).max(0.0);
+                        }
+                    }
+                }
+            }
+        }
         if !wraps {
             let w = fonts.text_width(font, word, size) + (word.chars().count() as f64) * ls;
             self.pieces.push(Piece::Word {
@@ -1922,6 +2124,8 @@ pub struct LayoutEngine<'a> {
     /// Remaining uncleared float overhang (pt) from non-BFC children, for sibling `clear: left|right|both`.
     uncleared_float_l: f64,
     uncleared_float_r: f64,
+    /// Definite content height (pt) of the immediate parent block (for percentage `height: 100%` children).
+    parent_content_h: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1988,6 +2192,7 @@ impl<'a> LayoutEngine<'a> {
             print_background: true,
             uncleared_float_l: 0.0,
             uncleared_float_r: 0.0,
+            parent_content_h: None,
         }
     }
 
@@ -2103,7 +2308,17 @@ impl<'a> LayoutEngine<'a> {
             } else {
                 h.max(0.0)
             }),
-            _ => None,
+            Len::Percent(_) | Len::Calc { .. } => self
+                .parent_content_h
+                .and_then(|ph| cs.height.resolve(ph))
+                .map(|h| {
+                    if cs.border_box {
+                        (h - frame_v).max(0.0)
+                    } else {
+                        h.max(0.0)
+                    }
+                }),
+            Len::Auto => None,
         };
         let attr_w = self.parse_html_dim_pt(node, "width");
         let attr_h = self.parse_html_dim_pt(node, "height");
@@ -2113,20 +2328,36 @@ impl<'a> LayoutEngine<'a> {
         let (mut w, mut h) = match (spec_w, spec_h) {
             (Some(w), Some(h)) => (w, h),
             (Some(w), None) => {
-                if intr_w > 0.0 && intr_h > 0.0 {
+                if let Some(ar) = cs.aspect_ratio {
+                    (w, w / ar)
+                } else if intr_w > 0.0 && intr_h > 0.0 {
                     (w, w * intr_h / intr_w)
                 } else {
                     (w, intr_h)
                 }
             }
             (None, Some(h)) => {
-                if intr_w > 0.0 && intr_h > 0.0 {
+                if let Some(ar) = cs.aspect_ratio {
+                    (h * ar, h)
+                } else if intr_w > 0.0 && intr_h > 0.0 {
                     (h * intr_w / intr_h, h)
                 } else {
                     (intr_w, h)
                 }
             }
-            (None, None) => (intr_w, intr_h),
+            (None, None) => {
+                if let Some(ar) = cs.aspect_ratio {
+                    if intr_w > 0.0 {
+                        (intr_w, intr_w / ar)
+                    } else if intr_h > 0.0 {
+                        (intr_h * ar, intr_h)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                } else {
+                    (intr_w, intr_h)
+                }
+            }
         };
 
         if let Some(mx) = cs.max_width.resolve(avail_w) {
@@ -2181,19 +2412,39 @@ impl<'a> LayoutEngine<'a> {
         } else if name == "img" {
             if let Some((image_id, iw, ih)) = self.load_image(node) {
                 let (dx, dy, dw, dh) = cs.object_fit.fit_rect(x, y, w, h, iw, ih);
-                let needs_clip = matches!(
-                    cs.object_fit,
-                    images::ObjectFit::Cover | images::ObjectFit::None
-                ) && (dw > w + EPS || dh > h + EPS);
-                let clip = if needs_clip { Some([x, y, w, h]) } else { None };
-                out.push(Item::Image {
-                    x: dx,
-                    y: dy,
-                    w: dw,
-                    h: dh,
-                    image_id,
-                    clip,
-                });
+                let img_r = cs.resolved_border_radius(w, h);
+                if img_r > 0.0 {
+                    out.push(Item::PushClip {
+                        x,
+                        y,
+                        w,
+                        h,
+                        r: img_r,
+                    });
+                    out.push(Item::Image {
+                        x: dx,
+                        y: dy,
+                        w: dw,
+                        h: dh,
+                        image_id,
+                        clip: None,
+                    });
+                    out.push(Item::PopState);
+                } else {
+                    let needs_clip = matches!(
+                        cs.object_fit,
+                        images::ObjectFit::Cover | images::ObjectFit::None
+                    ) && (dw > w + EPS || dh > h + EPS);
+                    let clip = if needs_clip { Some([x, y, w, h]) } else { None };
+                    out.push(Item::Image {
+                        x: dx,
+                        y: dy,
+                        w: dw,
+                        h: dh,
+                        image_id,
+                        clip,
+                    });
+                }
             }
         }
     }
@@ -2274,7 +2525,8 @@ impl<'a> LayoutEngine<'a> {
             || !s.box_shadows.is_empty()
             || !s.transform.is_empty()
             || s.opacity < 1.0 - 1e-4
-            || (s.overflow_hidden && !is_root);
+            || (s.overflow_hidden && !is_root)
+            || (s.position != Position::Static && s.z_index.is_some());
         if !force && ((eff_bg.is_none() && !has_border && !has_effects) || s.visibility_hidden) {
             return None;
         }
@@ -2294,11 +2546,14 @@ impl<'a> LayoutEngine<'a> {
             colors: s.border_color,
             styles: s.border_style,
             radius: s.border_radius,
+            radius_pct: s.border_radius_pct,
             opacity: s.opacity,
             transform: s.transform.clone(),
             transform_origin: s.transform_origin,
             overflow_hidden: s.overflow_hidden,
             is_root,
+            is_positioned: s.position != Position::Static,
+            z_index: s.z_index,
             rel_dy: self.rel_dy,
             overlays: Vec::new(),
         });
@@ -2391,6 +2646,7 @@ impl<'a> LayoutEngine<'a> {
             height: fixed_h,
             top: s.top,
             bottom: s.bottom,
+            z_index: s.z_index,
         });
     }
 
@@ -2476,6 +2732,7 @@ impl<'a> LayoutEngine<'a> {
                 height: abs_h,
                 top: s.top,
                 bottom: s.bottom,
+                z_index: s.z_index,
             });
         }
     }
@@ -3219,7 +3476,10 @@ impl<'a> LayoutEngine<'a> {
         self.emit_string_set(node, &s, flow);
         if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
             if !id_attr.is_empty() {
-                flow.slices.push(Slice::Anchor(id_attr.to_string()));
+                flow.slices.push(Slice::Anchor {
+                    id: id_attr.to_string(),
+                    x: box_x,
+                });
             }
         }
         if !s.visibility_hidden {
@@ -3244,7 +3504,7 @@ impl<'a> LayoutEngine<'a> {
             flow.flush();
             flow.slices.push(Slice::KeepStart);
         }
-        let explicit_h = forced
+        let mut explicit_h = forced
             .bh
             .or_else(|| match s.height {
                 Len::Pt(h) => Some(if s.border_box {
@@ -3252,7 +3512,17 @@ impl<'a> LayoutEngine<'a> {
                 } else {
                     h
                 }),
-                _ => None,
+                Len::Percent(_) | Len::Calc { .. } => self
+                    .parent_content_h
+                    .and_then(|ph| s.height.resolve(ph))
+                    .map(|h| {
+                        if s.border_box {
+                            (h - bt - bb - pt - pb).max(0.0)
+                        } else {
+                            h.max(0.0)
+                        }
+                    }),
+                Len::Auto => None,
             })
             .map(|h| {
                 if forced.bh.is_some() {
@@ -3261,7 +3531,7 @@ impl<'a> LayoutEngine<'a> {
                     h
                 }
             });
-        let min_h = match s.min_height {
+        let mut min_h = match s.min_height {
             Len::Pt(h) => Some(if s.border_box {
                 (h - bt - bb - pt - pb).max(0.0)
             } else {
@@ -3269,6 +3539,24 @@ impl<'a> LayoutEngine<'a> {
             }),
             _ => None,
         };
+        let mut ar_definite_h: Option<f64> = None;
+        if explicit_h.is_none() {
+            if let Some(ar) = s.aspect_ratio {
+                let ar_ch = if s.border_box {
+                    (box_w / ar - bt - bb - pt - pb).max(0.0)
+                } else {
+                    (content_w / ar).max(0.0)
+                };
+                if ar_ch > 0.0 {
+                    ar_definite_h = Some(ar_ch);
+                    if s.overflow_hidden {
+                        explicit_h = Some(ar_ch);
+                    } else {
+                        min_h = Some(min_h.map_or(ar_ch, |m| m.max(ar_ch)));
+                    }
+                }
+            }
+        }
         let separated_top =
             bt + pt > 0.0 || s.is_bfc_root() || explicit_h.is_some() || min_h.is_some();
         if separated_top {
@@ -3300,6 +3588,8 @@ impl<'a> LayoutEngine<'a> {
         } else {
             false
         };
+        let saved_parent_ch =
+            std::mem::replace(&mut self.parent_content_h, explicit_h.or(ar_definite_h));
         if s.display == Display::Flex {
             self.layout_flex(node, &s, content_x, content_w, flow);
         } else if s.display == Display::Grid {
@@ -3309,6 +3599,7 @@ impl<'a> LayoutEngine<'a> {
         } else {
             self.layout_children(node, content_x, content_w, flow);
         }
+        self.parent_content_h = saved_parent_ch;
         if pushed_cb {
             self.cb_stack.pop();
         }
@@ -3450,11 +3741,26 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         let bx = x + ml;
+        let eff_r = s.resolved_border_radius(box_w, box_h);
         let mut items = Vec::new();
         if !s.visibility_hidden {
+            if box_w > 0.0 && box_h > 0.0 {
+                for shadow in s.box_shadows.iter().rev() {
+                    if !shadow.inset {
+                        items.push(Item::BoxShadow {
+                            x: bx,
+                            y: 0.0,
+                            w: box_w,
+                            h: box_h,
+                            r: eff_r,
+                            shadow: shadow.clone(),
+                        });
+                    }
+                }
+            }
             if self.print_background {
                 if let Some(bg) = s.background {
-                    push_background(&mut items, bx, 0.0, box_w, box_h, s.border_radius, bg);
+                    push_background(&mut items, bx, 0.0, box_w, box_h, eff_r, bg);
                 }
             }
             push_borders(
@@ -3466,10 +3772,19 @@ impl<'a> LayoutEngine<'a> {
                 s.border_width,
                 s.border_color,
                 s.border_style,
-                s.border_radius,
+                eff_r,
                 [true; 4],
             );
             self.paint_replaced_content(node, s, bx + bl + pl, bt + pt, cw, ch, &mut items);
+            if let Some(uri) = self.enclosing_href(node) {
+                items.push(Item::Link {
+                    x: bx + bl + pl,
+                    y: bt + pt,
+                    w: cw,
+                    h: ch,
+                    target: LinkTarget::from_href(&uri),
+                });
+            }
         }
         flow.add_margin(mt);
         flow.content(box_h, items, None);
@@ -3552,7 +3867,8 @@ impl<'a> LayoutEngine<'a> {
                     let valid_uri = !trimmed.is_empty()
                         && !trimmed.starts_with('#')
                         && !low.starts_with("javascript:")
-                        && !low.starts_with("vbscript:");
+                        && !low.starts_with("vbscript:")
+                        && !low.starts_with("data:");
                     if valid_anchor || valid_uri {
                         return Some(trimmed.to_string());
                     }
@@ -3579,6 +3895,31 @@ impl<'a> LayoutEngine<'a> {
                 let cs = self.style(node);
                 if cs.display == Display::None {
                     return;
+                }
+                if let Some(anchor_id) = self
+                    .doc
+                    .attr(node, "id")
+                    .or_else(|| {
+                        if name == "a" {
+                            self.doc.attr(node, "name")
+                        } else {
+                            None
+                        }
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    inl.pieces.push(Piece::Atomic {
+                        items: vec![Item::Anchor {
+                            id: anchor_id.to_string(),
+                            x: 0.0,
+                            y: 0.0,
+                        }],
+                        w: 0.0,
+                        min_w: 0.0,
+                        h: 0.0,
+                        baseline: 0.0,
+                    });
                 }
                 if self.is_out_of_flow(node) {
                     self.layout_absolute(node);
@@ -3684,10 +4025,25 @@ impl<'a> LayoutEngine<'a> {
         let (cw, ch) = self.replaced_content_size(node, cs, (avail_w - ml - mr).max(0.0));
         let box_w = cw + bl + br + pl + pr;
         let box_h = ch + bt + bb + pt + pb;
+        let eff_r = cs.resolved_border_radius(box_w, box_h);
         let mut items = Vec::new();
         if !cs.visibility_hidden {
+            if box_w > 0.0 && box_h > 0.0 {
+                for shadow in cs.box_shadows.iter().rev() {
+                    if !shadow.inset {
+                        items.push(Item::BoxShadow {
+                            x: ml,
+                            y: mt,
+                            w: box_w,
+                            h: box_h,
+                            r: eff_r,
+                            shadow: shadow.clone(),
+                        });
+                    }
+                }
+            }
             if let Some(bg) = cs.background {
-                push_background(&mut items, ml, mt, box_w, box_h, cs.border_radius, bg);
+                push_background(&mut items, ml, mt, box_w, box_h, eff_r, bg);
             }
             push_borders(
                 &mut items,
@@ -3698,7 +4054,7 @@ impl<'a> LayoutEngine<'a> {
                 cs.border_width,
                 cs.border_color,
                 cs.border_style,
-                cs.border_radius,
+                eff_r,
                 [true; 4],
             );
             self.paint_replaced_content(node, cs, ml + bl + pl, mt + bt + pt, cw, ch, &mut items);
@@ -5803,15 +6159,16 @@ impl<'a> LayoutEngine<'a> {
                     continue;
                 }
                 let mut e = own;
-                // top
+                // top (CSS 2.1 §17.6.2.1: on equal width/style, the cell further up wins)
                 e[0] = Edge::win(e[0], Edge::of(&rs, 0));
                 if ri == 0 {
                     e[0] = Edge::win(e[0], Edge::of(ts, 0));
                 } else if let Some(&n) = owner_grid.get(&(ri - 1, cell.col)) {
-                    e[0] = Edge::win(e[0], Edge::of(&self.style(n), 2));
+                    let mut above = Edge::of(&self.style(n), 2);
                     if let Some(prow) = rows.get(ri - 1) {
-                        e[0] = Edge::win(e[0], Edge::of(&self.style(prow.node), 2));
+                        above = Edge::win(above, Edge::of(&self.style(prow.node), 2));
                     }
+                    e[0] = Edge::win(above, e[0]);
                 }
                 // bottom
                 let end_ri = (ri + cell.rowspan).min(rows.len());
@@ -5827,12 +6184,12 @@ impl<'a> LayoutEngine<'a> {
                         e[2] = Edge::win(e[2], Edge::of(&self.style(nrow.node), 0));
                     }
                 }
-                // left
+                // left (CSS 2.1 §17.6.2.1: on equal width/style, the cell further left wins)
                 if cell.col == 0 {
                     e[3] = Edge::win(e[3], Edge::of(ts, 3));
                     e[3] = Edge::win(e[3], Edge::of(&rs, 3));
                 } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
-                    e[3] = Edge::win(e[3], Edge::of(&self.style(n), 1));
+                    e[3] = Edge::win(Edge::of(&self.style(n), 1), e[3]);
                 }
                 // right
                 if cell.col + cell.span >= ncols {
@@ -6048,7 +6405,10 @@ impl<'a> LayoutEngine<'a> {
         }
         if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
             if !id_attr.is_empty() {
-                flow.slices.push(Slice::Anchor(id_attr.to_string()));
+                flow.slices.push(Slice::Anchor {
+                    id: id_attr.to_string(),
+                    x,
+                });
             }
         }
         let (rows, captions, col_lens) = self.table_rows(node);

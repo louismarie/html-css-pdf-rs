@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_extgstates": 2,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n<title>Z-Index Stacking Contexts &amp; Box Shadows</title>\n<style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 12pt 0; }\n.stage {\n  position: relative;\n  height: 170pt;\n  background: #f8fafc;\n  border: 1px solid #cbd5e1;\n  border-radius: 6pt;\n  margin-bottom: 18pt;\n}\n.layer {\n  position: absolute;\n  width: 150pt;\n  height: 68pt;\n  border-radius: 5pt;\n  padding: 8pt 10pt;\n  font-weight: bold;\n  box-shadow: 0 3pt 8pt rgba(15, 23, 42, 0.18);\n}\n.l-high { top: 22pt; left: 26pt; z-index: 30; background: #1d4ed8; color: #ffffff; }\n.l-mid  { top: 52pt; left: 95pt; z-index: 20; background: #0d9488; color: #ffffff; }\n.l-low  { top: 82pt; left: 165pt; z-index: 10; background: #f59e0b; color: #0f172a; }\n.shadow-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14pt; }\n.sh-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8pt; padding: 14pt; }\n.sh-crisp { box-shadow: 4pt 4pt 0 #cbd5e1; }\n.sh-multi { box-shadow: 0 2pt 4pt rgba(37, 99, 235, 0.25), 0 6pt 12pt rgba(15, 23, 42, 0.14); }\n.sh-inset { background: #f1f5f9; box-shadow: inset 0 3pt 6pt rgba(15, 23, 42, 0.18); }\n</style></head><body>\n<h1>CSS z-index Paint Ordering &amp; Shadow Matrix</h1>\n<div class=\"stage\">\n  <div class=\"layer l-high\">Layer A (DOM #1, z-index: 30)</div>\n  <div class=\"layer l-mid\">Layer B (DOM #2, z-index: 20)</div>\n  <div class=\"layer l-low\">Layer C (DOM #3, z-index: 10)</div>\n</div>\n<div class=\"shadow-grid\">\n  <div class=\"sh-card sh-crisp\"><strong>Crisp Offset Shadow</strong><p style=\"margin:6pt 0 0 0;color:#475569;\">4pt 4pt 0 #cbd5e1</p></div>\n  <div class=\"sh-card sh-multi\"><strong>Layered Soft Shadow</strong><p style=\"margin:6pt 0 0 0;color:#475569;\">Dual comma-separated layers</p></div>\n  <div class=\"sh-card sh-inset\"><strong>Inset Recessed Shadow</strong><p style=\"margin:6pt 0 0 0;color:#475569;\">inset 0 3pt 6pt rgba(...)</p></div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Layer A (DOM #1, z-index: 30)",
+    "Layer B (DOM #2, z-index: 20)",
+    "Layer C (DOM #3, z-index: 10)",
+    "Inset Recessed Shadow"
+  ]
+}
