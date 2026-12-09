@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use crate::css::{self, Declaration, Specificity, Stylesheet};
+use crate::css::{self, Declaration, PseudoElement, Specificity, Stylesheet};
 use crate::dom::{Document, NodeId};
 use crate::fonts::{self, Family, FontKey};
 use crate::images::ObjectFit;
@@ -204,6 +204,23 @@ pub enum ListStyle {
     UpperRoman,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BackgroundSize {
+    #[default]
+    Auto,
+    Cover,
+    Contain,
+    Explicit(Len, Len),
+}
+
+/// Resolved `::before` and `::after` pseudo-element styles and generated text
+/// (including CSS counter evaluation).
+#[derive(Debug, Clone, Default)]
+pub struct PseudoStyles {
+    pub before: BTreeMap<NodeId, (ComputedStyle, String)>,
+    pub after: BTreeMap<NodeId, (ComputedStyle, String)>,
+}
+
 /// Fully computed style of one element. Lengths are in pt (or percentages
 /// that are resolved during layout).
 #[derive(Debug, Clone, PartialEq)]
@@ -212,6 +229,10 @@ pub struct ComputedStyle {
     pub color: Color,
     pub background: Option<Color>,
     pub background_gradient: Option<LinearGradient>,
+    pub background_image_url: Option<String>,
+    pub background_size: BackgroundSize,
+    pub background_position: (Len, Len),
+    pub background_repeat: bool,
     pub box_shadows: Vec<BoxShadow>,
     pub transform: Vec<TransformOp>,
     pub transform_origin: TransformOrigin,
@@ -219,6 +240,7 @@ pub struct ComputedStyle {
     pub table_layout_fixed: bool,
     pub family: Family,
     pub font_size: f64,
+    pub font_size_explicit: bool,
     pub bold: bool,
     pub italic: bool,
     pub line_height: LineHeight,
@@ -227,6 +249,10 @@ pub struct ComputedStyle {
     pub text_indent: Len,
     pub white_space: WhiteSpace,
     pub underline: bool,
+    pub line_through: bool,
+    pub overline: bool,
+    pub letter_spacing: f64,
+    pub text_overflow_ellipsis: bool,
     pub margin: [Len; 4],
     pub padding: [Len; 4],
     pub border_width: [f64; 4],
@@ -250,6 +276,12 @@ pub struct ComputedStyle {
     pub flex_basis: Len,
     pub row_gap: f64,
     pub column_gap: f64,
+    pub column_gap_specified: bool,
+    pub column_count: Option<usize>,
+    pub column_rule_width: f64,
+    pub column_rule_style: BorderStyle,
+    pub column_rule_color: Color,
+    pub column_span_all: bool,
     pub grid_template_columns: Vec<GridTrack>,
     pub grid_column_span: usize,
     pub position: Position,
@@ -268,6 +300,10 @@ pub struct ComputedStyle {
     pub visibility_hidden: bool,
     pub overflow_hidden: bool,
     pub flow_root: bool,
+    pub counter_reset: Vec<(String, i32)>,
+    pub counter_increment: Vec<(String, i32)>,
+    pub counter_set: Vec<(String, i32)>,
+    pub content: Option<String>,
     pub vars: Rc<BTreeMap<String, String>>,
 }
 
@@ -278,6 +314,10 @@ impl Default for ComputedStyle {
             color: Color::BLACK,
             background: None,
             background_gradient: None,
+            background_image_url: None,
+            background_size: BackgroundSize::Auto,
+            background_position: (Len::Percent(0.0), Len::Percent(0.0)),
+            background_repeat: true,
             box_shadows: Vec::new(),
             transform: Vec::new(),
             transform_origin: TransformOrigin::default(),
@@ -285,6 +325,7 @@ impl Default for ComputedStyle {
             table_layout_fixed: false,
             family: Family::Serif,
             font_size: 12.0,
+            font_size_explicit: false,
             bold: false,
             italic: false,
             line_height: LineHeight::Normal,
@@ -293,6 +334,10 @@ impl Default for ComputedStyle {
             text_indent: Len::Pt(0.0),
             white_space: WhiteSpace::Normal,
             underline: false,
+            line_through: false,
+            overline: false,
+            letter_spacing: 0.0,
+            text_overflow_ellipsis: false,
             margin: [Len::Pt(0.0); 4],
             padding: [Len::Pt(0.0); 4],
             border_width: [0.0; 4],
@@ -316,6 +361,12 @@ impl Default for ComputedStyle {
             flex_basis: Len::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            column_gap_specified: false,
+            column_count: None,
+            column_rule_width: 0.0,
+            column_rule_style: BorderStyle::None,
+            column_rule_color: Color::BLACK,
+            column_span_all: false,
             grid_template_columns: Vec::new(),
             grid_column_span: 1,
             position: Position::Static,
@@ -334,6 +385,10 @@ impl Default for ComputedStyle {
             visibility_hidden: false,
             overflow_hidden: false,
             flow_root: false,
+            counter_reset: Vec::new(),
+            counter_increment: Vec::new(),
+            counter_set: Vec::new(),
+            content: None,
             vars: Rc::new(BTreeMap::new()),
         }
     }
@@ -442,6 +497,7 @@ sub { vertical-align: sub; font-size: smaller }
 sup { vertical-align: super; font-size: smaller }
 a[href] { color: #0000ee; text-decoration: underline }
 u, ins { text-decoration: underline }
+s, strike, del { text-decoration: line-through }
 center { text-align: center }
 mark { background-color: yellow; color: black }
 "#;
@@ -480,6 +536,7 @@ const INHERITED: &[&str] = &[
     "border-collapse",
     "border-spacing",
     "text-decoration-line",
+    "letter-spacing",
 ];
 
 /// Expand a shorthand declaration into longhands (unknown properties pass
@@ -580,18 +637,112 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             }
             let mut color = "transparent".to_string();
             let mut image = "none".to_string();
+            let mut pos_parts: Vec<String> = Vec::new();
+            let mut size_parts: Vec<String> = Vec::new();
+            let mut repeat: Option<String> = None;
+            let mut after_slash = false;
             for comp in split_components(value) {
-                let cl = comp.trim().to_ascii_lowercase();
-                if cl.starts_with("linear-gradient(") && cl.ends_with(')') {
-                    image = comp;
-                } else if parse_color(&comp, Color::BLACK).is_some() {
-                    color = comp;
+                let trimmed = comp.trim();
+                let cl = trimmed.to_ascii_lowercase();
+                if cl == "/" {
+                    after_slash = true;
+                    continue;
+                }
+                if (cl.starts_with("linear-gradient(") || cl.starts_with("url("))
+                    && cl.ends_with(')')
+                {
+                    image = trimmed.to_string();
+                    after_slash = false;
+                    continue;
+                }
+                if matches!(
+                    cl.as_str(),
+                    "no-repeat" | "repeat" | "repeat-x" | "repeat-y"
+                ) {
+                    repeat = Some(cl);
+                    after_slash = false;
+                    continue;
+                }
+                if trimmed.contains('/') && !cl.starts_with("rgb") && !cl.starts_with("hsl") {
+                    if let Some((before, after)) = trimmed.split_once('/') {
+                        let b = before.trim();
+                        let a = after.trim();
+                        if !b.is_empty() {
+                            pos_parts.push(b.to_string());
+                        }
+                        if !a.is_empty() {
+                            size_parts.push(a.to_string());
+                        }
+                        after_slash = true;
+                        continue;
+                    }
+                }
+                if after_slash {
+                    if matches!(cl.as_str(), "cover" | "contain" | "auto")
+                        || parse_length(&cl, 12.0, 12.0).is_some()
+                    {
+                        size_parts.push(cl);
+                        continue;
+                    }
+                    after_slash = false;
+                }
+                if matches!(cl.as_str(), "center" | "left" | "right" | "top" | "bottom") {
+                    pos_parts.push(cl);
+                } else if matches!(cl.as_str(), "cover" | "contain") {
+                    size_parts.push(cl);
+                } else if parse_color(trimmed, Color::BLACK).is_some() {
+                    color = trimmed.to_string();
+                } else if parse_length(&cl, 12.0, 12.0).is_some() {
+                    pos_parts.push(cl);
+                }
+            }
+            let mut out = vec![
+                ("background-color".into(), color),
+                ("background-image".into(), image),
+            ];
+            if !pos_parts.is_empty() {
+                out.push(("background-position".into(), pos_parts.join(" ")));
+            }
+            if !size_parts.is_empty() {
+                out.push(("background-size".into(), size_parts.join(" ")));
+            }
+            if let Some(rep) = repeat {
+                out.push(("background-repeat".into(), rep));
+            }
+            out
+        }
+        "column-rule" => {
+            let (mut w, mut s, mut c) = (
+                "medium".to_string(),
+                "none".to_string(),
+                "currentcolor".to_string(),
+            );
+            for comp in split_components(value) {
+                let l = comp.to_ascii_lowercase();
+                if is_border_style(&l) {
+                    s = l;
+                } else if matches!(l.as_str(), "thin" | "medium" | "thick")
+                    || parse_length(&l, 12.0, 12.0).is_some()
+                {
+                    w = l;
+                } else {
+                    c = comp;
                 }
             }
             vec![
-                ("background-color".into(), color),
-                ("background-image".into(), image),
+                ("column-rule-width".into(), w),
+                ("column-rule-style".into(), s),
+                ("column-rule-color".into(), c),
             ]
+        }
+        "columns" => {
+            let mut out = Vec::new();
+            for comp in split_components(&lower) {
+                if comp.parse::<usize>().is_ok() {
+                    out.push(("column-count".into(), comp));
+                }
+            }
+            out
         }
         "flex" => {
             let parts = split_components(&lower);
@@ -875,7 +1026,7 @@ pub fn compute_all_with_fonts(
                 let best = rule
                     .selectors
                     .iter()
-                    .filter(|s| css::selector_matches(doc, id, s))
+                    .filter(|s| s.pseudo_element.is_none() && css::selector_matches(doc, id, s))
                     .map(|s| s.specificity.clone())
                     .max();
                 if let Some(spec) = best {
@@ -1401,6 +1552,7 @@ fn compute(
         color: parent.color,
         family: parent.family,
         font_size: parent.font_size,
+        font_size_explicit: parent.font_size_explicit,
         bold: parent.bold,
         italic: parent.italic,
         line_height: parent.line_height,
@@ -1409,6 +1561,9 @@ fn compute(
         text_indent: parent.text_indent,
         white_space: parent.white_space,
         underline: parent.underline,
+        line_through: parent.line_through,
+        overline: parent.overline,
+        letter_spacing: parent.letter_spacing,
         border_collapse: parent.border_collapse,
         border_spacing: parent.border_spacing,
         list_style: parent.list_style,
@@ -1436,24 +1591,31 @@ fn compute(
     // --- font-size (needed for em units) ---
     if let Some(v) = get("font-size") {
         let l = v.to_ascii_lowercase();
-        let size = match l.as_str() {
-            "inherit" => Some(parent.font_size),
-            "initial" => Some(12.0),
-            "smaller" => Some(parent.font_size / 1.2),
-            "larger" => Some(parent.font_size * 1.2),
-            k => font_size_keyword(k).or_else(|| {
-                match parse_length(k, parent.font_size, root_font) {
-                    Some(Len::Pt(p)) if p >= 0.0 => Some(p),
-                    Some(Len::Percent(p)) if p >= 0.0 => Some(parent.font_size * p / 100.0),
-                    _ => None,
+        let (size, explicit) = match l.as_str() {
+            "inherit" => (Some(parent.font_size), parent.font_size_explicit),
+            "initial" => (Some(12.0), false),
+            "smaller" => (Some(parent.font_size / 1.2), parent.font_size_explicit),
+            "larger" => (Some(parent.font_size * 1.2), parent.font_size_explicit),
+            k => {
+                if let Some(kw) = font_size_keyword(k) {
+                    (Some(kw), false)
+                } else {
+                    match parse_length(k, parent.font_size, root_font) {
+                        Some(Len::Pt(p)) if p >= 0.0 => (Some(p), true),
+                        Some(Len::Percent(p)) if p >= 0.0 => {
+                            (Some(parent.font_size * p / 100.0), true)
+                        }
+                        _ => (None, parent.font_size_explicit),
+                    }
                 }
-            }),
+            }
         };
         if let Some(s) = size {
             cs.font_size = s;
+            cs.font_size_explicit = explicit;
         }
     }
-    // font-family (with Blink's monospace default-size quirk).
+    // font-family (with Blink's monospace default-size quirk for UA medium size).
     let mut family_monospace_only = false;
     if let Some(v) = get("font-family") {
         match v.as_str() {
@@ -1469,7 +1631,7 @@ fn compute(
             }
         }
     }
-    if family_monospace_only && !sp.contains_key("font-size") {
+    if family_monospace_only && !sp.contains_key("font-size") && !parent.font_size_explicit {
         cs.font_size = parent.font_size * 13.0 / 16.0;
     }
     let em = cs.font_size;
@@ -1560,8 +1722,32 @@ fn compute(
     if let Some(v) = get("text-decoration-line") {
         let l = v.to_ascii_lowercase();
         if l != "inherit" {
-            cs.underline = l.contains("underline");
+            if l == "none" || l == "initial" {
+                cs.underline = false;
+                cs.line_through = false;
+                cs.overline = false;
+            } else {
+                cs.underline = l.contains("underline");
+                cs.line_through = l.contains("line-through");
+                cs.overline = l.contains("overline");
+            }
         }
+    }
+    if let Some(v) = get("letter-spacing") {
+        let l = v.to_ascii_lowercase();
+        match l.as_str() {
+            "inherit" => cs.letter_spacing = parent.letter_spacing,
+            "normal" | "initial" => cs.letter_spacing = 0.0,
+            _ => {
+                if let Some(Len::Pt(p)) = len(&l) {
+                    cs.letter_spacing = p;
+                }
+            }
+        }
+    }
+    if let Some(v) = get("text-overflow") {
+        let l = v.to_ascii_lowercase();
+        cs.text_overflow_ellipsis = l == "ellipsis";
     }
     if let Some(v) = get("visibility") {
         cs.visibility_hidden = matches!(v.to_ascii_lowercase().as_str(), "hidden" | "collapse");
@@ -1752,7 +1938,67 @@ fn compute(
         if let Some(v) = get(name) {
             if let Some(Len::Pt(p)) = len(&v) {
                 *slot = p.max(0.0);
+                if name == "column-gap" {
+                    cs.column_gap_specified = true;
+                }
             }
+        }
+    }
+    if let Some(v) = get("column-count") {
+        let l = v.to_ascii_lowercase();
+        if l == "auto" || l == "initial" {
+            cs.column_count = None;
+        } else if let Ok(n) = l.parse::<usize>() {
+            if n >= 1 {
+                cs.column_count = Some(n.min(12));
+            }
+        }
+    }
+    if let Some(v) = get("column-rule-style") {
+        if let Some(bs) = parse_border_style(&v) {
+            cs.column_rule_style = bs;
+        }
+    }
+    {
+        let mut crw = 3.0 * PX;
+        if let Some(v) = get("column-rule-width") {
+            if let Some(w) = border_width_value(&v, em, rem) {
+                crw = w;
+            }
+        }
+        cs.column_rule_width = if cs.column_rule_style == BorderStyle::None {
+            0.0
+        } else {
+            snap_border(crw)
+        };
+    }
+    cs.column_rule_color = cs.color;
+    if let Some(v) = get("column-rule-color") {
+        if let Some(c) = parse_color(&v, cs.color) {
+            match c {
+                Some(col) => cs.column_rule_color = col,
+                None => cs.column_rule_style = BorderStyle::Hidden,
+            }
+        }
+    }
+    if let Some(v) = get("column-span") {
+        cs.column_span_all = v.eq_ignore_ascii_case("all");
+    }
+    if let Some(v) = get("counter-reset") {
+        cs.counter_reset = parse_counter_ops(&v, 0);
+    }
+    if let Some(v) = get("counter-increment") {
+        cs.counter_increment = parse_counter_ops(&v, 1);
+    }
+    if let Some(v) = get("counter-set") {
+        cs.counter_set = parse_counter_ops(&v, 0);
+    }
+    if let Some(v) = get("content") {
+        let l = v.to_ascii_lowercase();
+        if l == "none" || l == "normal" {
+            cs.content = None;
+        } else {
+            cs.content = Some(v);
         }
     }
     if let Some(v) = get("grid-template-columns") {
@@ -1822,10 +2068,48 @@ fn compute(
         let low = v.to_ascii_lowercase();
         if low == "none" || low == "initial" {
             cs.background_gradient = None;
+            cs.background_image_url = None;
         } else if low == "inherit" {
             cs.background_gradient = parent.background_gradient.clone();
+            cs.background_image_url = parent.background_image_url.clone();
         } else if let Some(grad) = parse_linear_gradient(&v, cs.color) {
             cs.background_gradient = Some(grad);
+            cs.background_image_url = None;
+        } else if let Some(url) = css::extract_first_url(&v) {
+            cs.background_image_url = Some(url);
+            cs.background_gradient = None;
+        }
+    }
+    if let Some(v) = get("background-size") {
+        let low = v.to_ascii_lowercase();
+        match low.as_str() {
+            "cover" => cs.background_size = BackgroundSize::Cover,
+            "contain" => cs.background_size = BackgroundSize::Contain,
+            "auto" | "initial" => cs.background_size = BackgroundSize::Auto,
+            "inherit" => cs.background_size = parent.background_size,
+            _ => {
+                let parts = split_components(&low);
+                if let Some(first) = parts.first().and_then(|p| len(p)) {
+                    let second = parts.get(1).and_then(|p| len(p)).unwrap_or(Len::Auto);
+                    cs.background_size = BackgroundSize::Explicit(first, second);
+                }
+            }
+        }
+    }
+    if let Some(v) = get("background-position") {
+        let low = v.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.background_position = parent.background_position;
+        } else if let Some(pos) = parse_background_position(&low, em, rem) {
+            cs.background_position = pos;
+        }
+    }
+    if let Some(v) = get("background-repeat") {
+        let low = v.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.background_repeat = parent.background_repeat;
+        } else {
+            cs.background_repeat = !low.contains("no-repeat");
         }
     }
     if let Some(v) = get("box-shadow") {
@@ -1882,6 +2166,490 @@ fn compute(
         }
     }
     cs
+}
+
+fn parse_background_position(v: &str, em: f64, rem: f64) -> Option<(Len, Len)> {
+    let parts = split_components(v);
+    if parts.is_empty() {
+        return None;
+    }
+    let parse_axis = |tok: &str, is_x: bool| -> Option<Len> {
+        match tok.trim().to_ascii_lowercase().as_str() {
+            "left" if is_x => Some(Len::Percent(0.0)),
+            "right" if is_x => Some(Len::Percent(100.0)),
+            "top" if !is_x => Some(Len::Percent(0.0)),
+            "bottom" if !is_x => Some(Len::Percent(100.0)),
+            "center" => Some(Len::Percent(50.0)),
+            other => parse_length(other, em, rem),
+        }
+    };
+    let first = parts.first()?;
+    if parts.len() == 1 {
+        return match first.to_ascii_lowercase().as_str() {
+            "top" => Some((Len::Percent(50.0), Len::Percent(0.0))),
+            "bottom" => Some((Len::Percent(50.0), Len::Percent(100.0))),
+            _ => parse_axis(first, true).map(|x| (x, Len::Percent(50.0))),
+        };
+    }
+    let second = parts.get(1)?;
+    let x = parse_axis(first, true).unwrap_or(Len::Percent(0.0));
+    let y = parse_axis(second, false).unwrap_or(Len::Percent(0.0));
+    Some((x, y))
+}
+
+fn parse_counter_ops(v: &str, default_val: i32) -> Vec<(String, i32)> {
+    let trimmed = v.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let tokens = split_components(trimmed);
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(tok) = tokens.get(i) {
+        let name = tok.trim();
+        if name.is_empty() || name.parse::<i32>().is_ok() {
+            i += 1;
+            continue;
+        }
+        let val = match tokens.get(i + 1).and_then(|t| t.trim().parse::<i32>().ok()) {
+            Some(n) => {
+                i += 2;
+                n
+            }
+            None => {
+                i += 1;
+                default_val
+            }
+        };
+        out.push((name.to_string(), val));
+    }
+    out
+}
+
+fn format_counter_alpha(n: i32, upper: bool) -> String {
+    if n <= 0 {
+        return n.to_string();
+    }
+    let mut v = n as u64;
+    let mut chars = Vec::new();
+    while v > 0 {
+        v -= 1;
+        let rem = (v % 26) as u8;
+        let base = if upper { b'A' } else { b'a' };
+        chars.push(char::from(base + rem));
+        v /= 26;
+    }
+    chars.into_iter().rev().collect()
+}
+
+fn format_counter_roman(n: i32, upper: bool) -> String {
+    if n <= 0 || n >= 4000 {
+        return n.to_string();
+    }
+    const TABLE: &[(i32, &str)] = &[
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut rem = n;
+    let mut out = String::new();
+    for &(val, sym) in TABLE {
+        while rem >= val {
+            out.push_str(sym);
+            rem -= val;
+        }
+    }
+    if upper {
+        out.to_uppercase()
+    } else {
+        out
+    }
+}
+
+fn format_counter_value(val: i32, style: Option<&str>) -> String {
+    match style.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("decimal-leading-zero") => {
+            if (0..10).contains(&val) {
+                format!("0{val}")
+            } else {
+                val.to_string()
+            }
+        }
+        Some("lower-alpha" | "lower-latin") => format_counter_alpha(val, false),
+        Some("upper-alpha" | "upper-latin") => format_counter_alpha(val, true),
+        Some("lower-roman") => format_counter_roman(val, false),
+        Some("upper-roman") => format_counter_roman(val, true),
+        _ => val.to_string(),
+    }
+}
+
+fn unescape_css_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            None => break,
+            Some(h) if h.is_ascii_hexdigit() => {
+                let mut hex = String::new();
+                for _ in 0..6 {
+                    if let Some(&d) = chars.peek() {
+                        if d.is_ascii_hexdigit() {
+                            hex.push(d);
+                            chars.next();
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if chars.peek().is_some_and(|w| w.is_whitespace()) {
+                    chars.next();
+                }
+                if let Ok(cp) = u32::from_str_radix(&hex, 16) {
+                    if let Some(ch) = char::from_u32(cp) {
+                        out.push(ch);
+                    }
+                }
+            }
+            Some(esc) => {
+                chars.next();
+                out.push(esc);
+            }
+        }
+    }
+    out
+}
+
+fn counter_lookup(scopes: &[Vec<(String, i32)>], name: &str) -> i32 {
+    for frame in scopes.iter().rev() {
+        for (k, v) in frame.iter().rev() {
+            if k == name {
+                return *v;
+            }
+        }
+    }
+    0
+}
+
+fn counters_lookup_all(scopes: &[Vec<(String, i32)>], name: &str) -> Vec<i32> {
+    let mut vals = Vec::new();
+    for frame in scopes {
+        for (k, v) in frame {
+            if k == name {
+                vals.push(*v);
+            }
+        }
+    }
+    if vals.is_empty() {
+        vals.push(0);
+    }
+    vals
+}
+
+fn apply_counter_ops(
+    scopes: &mut [Vec<(String, i32)>],
+    resets: &[(String, i32)],
+    sets: &[(String, i32)],
+    increments: &[(String, i32)],
+) {
+    for (name, init) in resets {
+        if let Some(top) = scopes.last_mut() {
+            if let Some(existing) = top.iter_mut().rev().find(|(k, _)| k == name) {
+                existing.1 = *init;
+            } else {
+                top.push((name.clone(), *init));
+            }
+        }
+    }
+    for (name, val) in sets {
+        let mut found = false;
+        for frame in scopes.iter_mut().rev() {
+            if let Some(existing) = frame.iter_mut().rev().find(|(k, _)| k == name) {
+                existing.1 = *val;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            if let Some(top) = scopes.last_mut() {
+                top.push((name.clone(), *val));
+            }
+        }
+    }
+    for (name, delta) in increments {
+        let mut found = false;
+        for frame in scopes.iter_mut().rev() {
+            if let Some(existing) = frame.iter_mut().rev().find(|(k, _)| k == name) {
+                existing.1 = existing.1.saturating_add(*delta);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            if let Some(top) = scopes.last_mut() {
+                top.push((name.clone(), *delta));
+            }
+        }
+    }
+}
+
+fn eval_content_expr(
+    expr: &str,
+    scopes: &[Vec<(String, i32)>],
+    doc: &Document,
+    node: NodeId,
+) -> String {
+    let mut out = String::new();
+    for tok in split_components(expr) {
+        let t = tok.trim();
+        if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+            || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+        {
+            out.push_str(&unescape_css_string(t.get(1..t.len() - 1).unwrap_or("")));
+            continue;
+        }
+        let low = t.to_ascii_lowercase();
+        if low.starts_with("counters(") && t.ends_with(')') {
+            let inner = t.get(9..t.len().saturating_sub(1)).unwrap_or("");
+            let args = split_commas(inner);
+            let name = args.first().map(|s| s.trim()).unwrap_or("");
+            let sep_raw = args.get(1).map(|s| s.trim()).unwrap_or("");
+            let sep = if (sep_raw.starts_with('"') && sep_raw.ends_with('"') && sep_raw.len() >= 2)
+                || (sep_raw.starts_with('\'') && sep_raw.ends_with('\'') && sep_raw.len() >= 2)
+            {
+                unescape_css_string(sep_raw.get(1..sep_raw.len() - 1).unwrap_or(""))
+            } else {
+                sep_raw.to_string()
+            };
+            let style = args.get(2).map(|s| s.trim());
+            let vals = counters_lookup_all(scopes, name);
+            for (idx, v) in vals.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(&sep);
+                }
+                out.push_str(&format_counter_value(*v, style));
+            }
+        } else if low.starts_with("counter(") && t.ends_with(')') {
+            let inner = t.get(8..t.len().saturating_sub(1)).unwrap_or("");
+            let args = split_commas(inner);
+            let name = args.first().map(|s| s.trim()).unwrap_or("");
+            let style = args.get(1).map(|s| s.trim());
+            let v = counter_lookup(scopes, name);
+            out.push_str(&format_counter_value(v, style));
+        } else if low.starts_with("attr(") && t.ends_with(')') {
+            let attr_name = t
+                .get(5..t.len().saturating_sub(1))
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if let Some(val) = doc.attr(node, &attr_name) {
+                out.push_str(val);
+            }
+        }
+    }
+    out
+}
+
+fn compute_pseudo_style_for(
+    doc: &Document,
+    author: &Stylesheet,
+    id: NodeId,
+    pseudo: PseudoElement,
+    parent_style: &ComputedStyle,
+    root_font: f64,
+    custom_families: &BTreeMap<String, u16>,
+) -> Option<ComputedStyle> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut order = 0usize;
+    for rule in &author.rules {
+        let best = rule
+            .selectors
+            .iter()
+            .filter(|s| s.pseudo_element == Some(pseudo) && css::selector_matches(doc, id, s))
+            .map(|s| s.specificity.clone())
+            .max();
+        if let Some(spec) = best {
+            for d in &rule.declarations {
+                entries.push(Entry {
+                    important: d.important,
+                    origin: 1,
+                    spec: spec.clone(),
+                    order,
+                    decl: d,
+                });
+                order += 1;
+            }
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by(|a, b| {
+        (a.important, a.origin, &a.spec, a.order).cmp(&(b.important, b.origin, &b.spec, b.order))
+    });
+    let mut vars = parent_style.vars.clone();
+    for e in &entries {
+        if e.decl.name.starts_with("--") {
+            let m = Rc::make_mut(&mut vars);
+            m.insert(e.decl.name.clone(), e.decl.value.clone());
+        }
+    }
+    let mut specified: BTreeMap<String, String> = BTreeMap::new();
+    for e in &entries {
+        if e.decl.name.starts_with("--") {
+            continue;
+        }
+        if let Some(v) = substitute_vars(&e.decl.value, &vars, 0) {
+            for (k, val) in expand(&e.decl.name, &v) {
+                specified.insert(k, val);
+            }
+        }
+    }
+    let mut cs = compute(&specified, parent_style, root_font, false, custom_families);
+    cs.vars = vars;
+    if cs.content.is_some() && cs.display != Display::None {
+        Some(cs)
+    } else {
+        None
+    }
+}
+
+/// Compute `::before` and `::after` pseudo-element styles and evaluate CSS
+/// counters (`counter-reset`, `counter-increment`, `counter-set`, `counter()`,
+/// `counters()`) in document order.
+pub fn compute_pseudo_and_counters(
+    doc: &Document,
+    author: &Stylesheet,
+    styles: &[ComputedStyle],
+    custom_families: &BTreeMap<String, u16>,
+) -> PseudoStyles {
+    let has_pseudo_rules = author
+        .rules
+        .iter()
+        .any(|r| r.selectors.iter().any(|s| s.pseudo_element.is_some()));
+    if !has_pseudo_rules {
+        return PseudoStyles::default();
+    }
+    let root_font = styles.get(doc.html).map_or(12.0, |s| s.font_size);
+    let mut out = PseudoStyles::default();
+    let mut scopes: Vec<Vec<(String, i32)>> = vec![Vec::new()];
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        doc: &Document,
+        author: &Stylesheet,
+        styles: &[ComputedStyle],
+        custom_families: &BTreeMap<String, u16>,
+        root_font: f64,
+        id: NodeId,
+        scopes: &mut Vec<Vec<(String, i32)>>,
+        out: &mut PseudoStyles,
+        depth: usize,
+    ) {
+        if depth > 192 {
+            return;
+        }
+        let Some(st) = styles.get(id) else {
+            return;
+        };
+        if doc.element_name(id).is_some() {
+            if st.display == Display::None {
+                return;
+            }
+            apply_counter_ops(
+                scopes,
+                &st.counter_reset,
+                &st.counter_set,
+                &st.counter_increment,
+            );
+            // Push a new scope frame for this element's descendants and pseudo-elements.
+            scopes.push(Vec::new());
+            if let Some(before_st) = compute_pseudo_style_for(
+                doc,
+                author,
+                id,
+                PseudoElement::Before,
+                st,
+                root_font,
+                custom_families,
+            ) {
+                apply_counter_ops(
+                    scopes,
+                    &before_st.counter_reset,
+                    &before_st.counter_set,
+                    &before_st.counter_increment,
+                );
+                let text = before_st
+                    .content
+                    .as_deref()
+                    .map(|e| eval_content_expr(e, scopes, doc, id))
+                    .unwrap_or_default();
+                out.before.insert(id, (before_st, text));
+            }
+            for &child in doc.children(id) {
+                walk(
+                    doc,
+                    author,
+                    styles,
+                    custom_families,
+                    root_font,
+                    child,
+                    scopes,
+                    out,
+                    depth + 1,
+                );
+            }
+            if let Some(after_st) = compute_pseudo_style_for(
+                doc,
+                author,
+                id,
+                PseudoElement::After,
+                st,
+                root_font,
+                custom_families,
+            ) {
+                apply_counter_ops(
+                    scopes,
+                    &after_st.counter_reset,
+                    &after_st.counter_set,
+                    &after_st.counter_increment,
+                );
+                let text = after_st
+                    .content
+                    .as_deref()
+                    .map(|e| eval_content_expr(e, scopes, doc, id))
+                    .unwrap_or_default();
+                out.after.insert(id, (after_st, text));
+            }
+            scopes.pop();
+        }
+    }
+
+    walk(
+        doc,
+        author,
+        styles,
+        custom_families,
+        root_font,
+        doc.html,
+        &mut scopes,
+        &mut out,
+        0,
+    );
+    out
 }
 
 #[cfg(test)]

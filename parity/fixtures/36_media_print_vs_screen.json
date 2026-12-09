@@ -1,0 +1,20 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Print vs Screen Media Queries</title>\n<style media=\"screen\">\n.legacy-screen-banner { display: block; background: #ef4444; color: #fff; padding: 12pt; }\n</style>\n<style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.legacy-screen-banner { display: none; }\n.print-header { display: none; }\n.screen-nav { background: #1e293b; color: #ffffff; padding: 10pt; margin-bottom: 12pt; }\n.screen-actions { margin-top: 12pt; }\n@media screen {\n  .screen-nav { display: flex; justify-content: space-between; }\n  .print-header { display: none; }\n  .content-box { border: 2px solid #dc2626; background: #fee2e2; }\n}\n@media print {\n  .screen-nav, .screen-actions, .sidebar-widget { display: none; }\n  .print-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 8pt; margin-bottom: 14pt; }\n  .content-box { border: 1px solid #cbd5e1; background: #f8fafc; padding: 12pt; border-radius: 4pt; }\n}\n@media not screen {\n  .print-footer-note { color: #475569; font-size: 8.5pt; margin-top: 14pt; border-top: 1px solid #cbd5e1; padding-top: 6pt; }\n}\nh1 { font-size: 16pt; margin: 0; }\nh2 { font-size: 12pt; color: #1e3a8a; margin: 14pt 0 6pt 0; }\ntable { width: 100%; border-collapse: collapse; margin-top: 8pt; }\nth, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: left; }\nth { background: #e2e8f0; font-size: 9pt; }\n</style></head><body>\n<div class=\"legacy-screen-banner\">LEGACY_SCREEN_STYLE_HIDDEN</div>\n<nav class=\"screen-nav\"><span>SCREEN_NAVBAR_HIDDEN</span><span>Dashboard | Settings | Logout</span></nav>\n<header class=\"print-header\">\n  <div><h1>Quarterly Operations Brief — Print Edition</h1><div style=\"color:#475569;font-size:9pt;\">Document Ref: OPS-2026-Q4</div></div>\n  <div style=\"text-align:right;font-size:9pt;color:#334155;\"><strong>CONFIDENTIAL</strong><br>Issued: 2026-12-09</div>\n</header>\n<div class=\"content-box\">\n  <h2 style=\"margin-top:0;\">Executive Summary</h2>\n  <p>This report verifies CSS <code>@media print</code> rules overriding <code>@media screen</code> navigation chrome. Interactive screen toolbars and sidebars are stripped cleanly for print-to-PDF archival.</p>\n</div>\n<h2>Regional Performance Summary</h2>\n<table>\n  <thead><tr><th>Region</th><th>Deliveries</th><th>On-Time SLA</th><th>Status</th></tr></thead>\n  <tbody>\n    <tr><td>EMEA North</td><td>4,820</td><td>99.4%</td><td>On Target</td></tr>\n    <tr><td>EMEA South</td><td>3,915</td><td>98.9%</td><td>On Target</td></tr>\n    <tr><td>North America</td><td>6,140</td><td>99.6%</td><td>Exceeds</td></tr>\n  </tbody>\n</table>\n<aside class=\"sidebar-widget\">SIDEBAR_WIDGET_HIDDEN</aside>\n<div class=\"screen-actions\">ACTION_BUTTONS_HIDDEN</div>\n<div class=\"print-footer-note\">Verified print-only footer via @media not screen — Archive Copy.</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Quarterly Operations Brief — Print Edition",
+    "OPS-2026-Q4",
+    "EMEA North",
+    "Verified print-only footer via @media not screen"
+  ],
+  "forbidden_text_snippets": [
+    "SCREEN_NAVBAR_HIDDEN",
+    "SIDEBAR_WIDGET_HIDDEN",
+    "ACTION_BUTTONS_HIDDEN",
+    "LEGACY_SCREEN_STYLE_HIDDEN"
+  ]
+}

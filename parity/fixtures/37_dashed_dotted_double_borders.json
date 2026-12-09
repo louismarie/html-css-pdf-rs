@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "[4 3] 0 d",
+    "[1 2] 0 d"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Receipt &amp; Voucher Borders</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.receipt { width: 340pt; margin: 0 auto; border: 1.5px solid #334155; padding: 14pt; background: #ffffff; }\n.title { text-align: center; font-size: 14pt; font-weight: bold; margin: 0 0 4pt 0; }\n.sub { text-align: center; font-size: 9pt; color: #64748b; margin: 0 0 10pt 0; }\n.dotted-sep { border-top: 1px dotted #475569; margin: 8pt 0; }\n.dashed-cut { border-top: 1.5px dashed #1e293b; margin: 14pt 0; padding-top: 6pt; text-align: center; font-size: 8.5pt; color: #475569; }\n.line { display: flex; justify-content: space-between; margin: 4pt 0; }\n.totals { border-top: 4px double #0f172a; border-bottom: 4px double #0f172a; padding: 6pt 0; margin-top: 8pt; font-weight: bold; font-size: 11pt; }\n.voucher { margin-top: 16pt; border: 2px dashed #1d4ed8; border-radius: 6pt; background: #eff6ff; padding: 12pt; text-align: center; }\n.voucher-code { display: inline-block; border: 1px dotted #1e40af; padding: 4pt 10pt; font-family: monospace; font-size: 12pt; font-weight: bold; margin-top: 6pt; background: #ffffff; }\n</style></head><body>\n<div class=\"receipt\">\n  <div class=\"title\">ATELIER NORDIC ROASTERY</div>\n  <div class=\"sub\">Receipt #RN-2026-8821 — 2026-12-09</div>\n  <div class=\"dotted-sep\"></div>\n  <div class=\"line\"><span>Single Origin Ethiopia 500g</span><span>18.50 EUR</span></div>\n  <div class=\"line\"><span>V60 Paper Filters (100ct)</span><span>6.90 EUR</span></div>\n  <div class=\"line\"><span>Ceramic Dripper Matte White</span><span>24.00 EUR</span></div>\n  <div class=\"dotted-sep\"></div>\n  <div class=\"line\"><span>Subtotal</span><span>49.40 EUR</span></div>\n  <div class=\"line\"><span>VAT (10%)</span><span>4.94 EUR</span></div>\n  <div class=\"totals\"><div class=\"line\" style=\"margin:0;\"><span>TOTAL PAID</span><span>54.34 EUR</span></div></div>\n  <div class=\"dashed-cut\">--- CUT ALONG DASHED LINE FOR LOYALTY VOUCHER ---</div>\n  <div class=\"voucher\">\n    <div style=\"font-weight:bold;color:#1e3a8a;font-size:11pt;\">15% OFF NEXT ONLINE ORDER</div>\n    <div style=\"font-size:8.5pt;color:#475569;margin-top:3pt;\">Valid through 2027-03-31 on all whole-bean roasts</div>\n    <div class=\"voucher-code\">ROAST-2026-SAVE15</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "ATELIER NORDIC ROASTERY",
+    "54.34 EUR",
+    "ROAST-2026-SAVE15"
+  ]
+}

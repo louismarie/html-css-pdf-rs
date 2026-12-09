@@ -411,6 +411,7 @@ fn render_node(
                             size: font_size,
                             color,
                             text,
+                            letter_spacing: 0.0,
                         });
                     }
                 }

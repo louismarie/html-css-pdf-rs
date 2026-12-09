@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Pricing Plans — Separate Border Spacing</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; }\nh1 { font-size: 16pt; margin: 0 0 4pt 0; }\n.sub { color: #64748b; margin: 0 0 12pt 0; }\ntable.pricing { width: 100%; border-collapse: separate; border-spacing: 6px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6pt; padding: 4pt; }\ntable.pricing th { background: #1e293b; color: #ffffff; padding: 9pt 8pt; border-radius: 4pt; text-align: center; font-size: 9.5pt; }\ntable.pricing th.pro { background: #1d4ed8; }\ntable.pricing td { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt; text-align: center; }\ntable.pricing td.feat { text-align: left; font-weight: bold; background: #f8fafc; }\ntable.pricing td.pro-cell { border-color: #3b82f6; background: #eff6ff; font-weight: bold; color: #1e3a8a; }\n.price-row td { font-size: 12pt; font-weight: bold; }\n</style></head><body>\n<h1>Enterprise Document Engine — Annual Pricing Matrix</h1>\n<p class=\"sub\">Styled comparison table verifying CSS border-collapse: separate with border-spacing: 6px and rounded cells.</p>\n<table class=\"pricing\">\n  <thead>\n    <tr>\n      <th style=\"text-align:left;\">Capability</th>\n      <th>Starter</th>\n      <th class=\"pro\">Growth (Recommended)</th>\n      <th>Enterprise</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr class=\"price-row\">\n      <td class=\"feat\">Annual License</td>\n      <td>1,200 EUR/yr</td>\n      <td class=\"pro-cell\">3,600 EUR/yr</td>\n      <td>Custom SLA</td>\n    </tr>\n    <tr>\n      <td class=\"feat\">Throughput Capacity</td>\n      <td>100 PDFs/sec</td>\n      <td class=\"pro-cell\">1,000 PDFs/sec</td>\n      <td>Unlimited Cluster</td>\n    </tr>\n    <tr>\n      <td class=\"feat\">PDF/A-3b &amp; Factur-X</td>\n      <td>Included</td>\n      <td class=\"pro-cell\">Included</td>\n      <td>Included + Audit</td>\n    </tr>\n    <tr>\n      <td class=\"feat\">Custom @font-face TTF</td>\n      <td>Up to 4 faces</td>\n      <td class=\"pro-cell\">Unlimited</td>\n      <td>Unlimited</td>\n    </tr>\n    <tr>\n      <td class=\"feat\">Gotenberg HTTP Drop-in</td>\n      <td>Yes</td>\n      <td class=\"pro-cell\">Yes + Metrics</td>\n      <td>Yes + HA Proxy</td>\n    </tr>\n    <tr>\n      <td class=\"feat\">Support Response SLA</td>\n      <td>Next Business Day</td>\n      <td class=\"pro-cell\">4 Hours</td>\n      <td>30 Minutes 24/7</td>\n    </tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Enterprise Document Engine — Annual Pricing Matrix",
+    "3,600 EUR/yr",
+    "Unlimited Cluster",
+    "30 Minutes 24/7"
+  ]
+}

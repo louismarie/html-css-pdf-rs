@@ -1,0 +1,18 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "Tc "
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Promotional Pricing &amp; Typography</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.kicker { font-size: 8.5pt; font-weight: bold; text-transform: uppercase; letter-spacing: 2px; color: #2563eb; margin: 0 0 4pt 0; }\nh1 { font-size: 18pt; margin: 0 0 12pt 0; text-transform: uppercase; letter-spacing: 1px; }\n.cap-sub { text-transform: capitalize; font-size: 10.5pt; color: #475569; margin: 0 0 14pt 0; }\n.low-note { text-transform: lowercase; font-size: 8.5pt; color: #64748b; }\ntable { width: 100%; border-collapse: collapse; margin-top: 8pt; }\nth, td { border: 1px solid #cbd5e1; padding: 7pt 8pt; text-align: left; }\nth { background: #0f172a; color: #ffffff; font-size: 8.5pt; text-transform: uppercase; letter-spacing: 1.2px; }\n.old-price { text-decoration: line-through; color: #94a3b8; margin-right: 6pt; }\n.new-price { font-weight: bold; color: #15803d; }\n.link-u { text-decoration: underline; color: #1d4ed8; }\n</style></head><body>\n<div class=\"kicker\">seasonal hardware clearance</div>\n<h1>winter engineering catalog</h1>\n<div class=\"cap-sub\">precision instrumentation and industrial sensors</div>\n<table>\n  <thead><tr><th>sku</th><th>item</th><th>standard price</th><th>promo price</th></tr></thead>\n  <tbody>\n    <tr><td>OSC-400</td><td>4-Channel Digital Oscilloscope</td><td><del>1,290.00 EUR</del></td><td><span class=\"new-price\">990.00 EUR</span></td></tr>\n    <tr><td>PWR-305</td><td>Programmable Bench PSU 30V/5A</td><td><span class=\"old-price\">420.00 EUR</span></td><td><span class=\"new-price\">349.00 EUR</span></td></tr>\n    <tr><td>TRM-120</td><td>Thermal Imaging Camera Pro</td><td><span class=\"old-price\">850.00 EUR</span></td><td><span class=\"new-price\">699.00 EUR</span></td></tr>\n  </tbody>\n</table>\n<p style=\"margin-top:14pt;\">Full datasheets available at <a class=\"link-u\" href=\"https://catalog.example.com/winter\">https://catalog.example.com/winter</a>.</p>\n<p class=\"low-note\">ALL PRICES EXCLUDE LOCAL VAT AND EXPEDITED FREIGHT SURCHARGES.</p>\n</body></html>",
+  "expected_text_snippets": [
+    "SEASONAL HARDWARE CLEARANCE",
+    "WINTER ENGINEERING CATALOG",
+    "Precision Instrumentation And Industrial Sensors",
+    "990.00 EUR",
+    "all prices exclude local vat"
+  ]
+}

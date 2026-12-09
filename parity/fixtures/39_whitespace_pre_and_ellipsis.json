@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Whitespace Pre &amp; Ellipsis Truncation</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 10pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 14pt 0 6pt 0; }\npre.code { white-space: pre; font-family: monospace; font-size: 8.5pt; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4pt; padding: 10pt; line-height: 1.4; }\n.prewrap-box { white-space: pre-wrap; font-family: monospace; font-size: 8.5pt; background: #fffbeb; border: 1px solid #fcd34d; padding: 8pt; width: 320pt; }\n.sku-grid { display: flex; gap: 10pt; margin-top: 8pt; }\n.sku-card { width: 145pt; border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt; background: #ffffff; }\n.sku-title { font-weight: bold; font-size: 9.5pt; width: 129pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.sku-meta { font-size: 8.5pt; color: #64748b; margin-top: 3pt; }\n</style></head><body>\n<h1>Deployment Manifest &amp; SKU Truncation Verification</h1>\n<h2>1. Preformatted Configuration Block (white-space: pre)</h2>\n<pre class=\"code\">service: pdf-renderer\nworkers: 8\nlimits:\n    max_pages: 500\n    timeout_ms: 4000\n    deterministic: true</pre>\n<h2>2. Preserved Line Breaks with Wrapping (white-space: pre-wrap)</h2>\n<div class=\"prewrap-box\">Note 1:   Preserves internal spacing and explicit breaks.\nNote 2:   Long diagnostic lines automatically wrap inside fixed-width containers without overflowing the border.</div>\n<h2>3. Single-Line Truncated SKU Labels (nowrap + text-overflow: ellipsis)</h2>\n<div class=\"sku-grid\">\n  <div class=\"sku-card\">\n    <div class=\"sku-title\">IND-SERVO-400V-BRUSHLESS-HIGH-TORQUE-SERIES-X9</div>\n    <div class=\"sku-meta\">Stock: 42 units</div>\n  </div>\n  <div class=\"sku-card\">\n    <div class=\"sku-title\">SENSOR-OPTICAL-ENCODER-ABSOLUTE-24BIT-IP67</div>\n    <div class=\"sku-meta\">Stock: 118 units</div>\n  </div>\n  <div class=\"sku-card\">\n    <div class=\"sku-title\">SHORT-SKU-101</div>\n    <div class=\"sku-meta\">Stock: 9 units</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "service: pdf-renderer",
+    "max_pages: 500",
+    "SHORT-SKU-101",
+    "…"
+  ]
+}

@@ -100,6 +100,8 @@ struct Fixture {
     #[serde(default)]
     expected_min_extgstates: Option<usize>,
     #[serde(default)]
+    expected_min_outlines: Option<usize>,
+    #[serde(default)]
     expected_attachments: Option<usize>,
     #[serde(default)]
     expected_pdf_strings: Vec<String>,
@@ -543,6 +545,14 @@ fn eval_fixture(
             failures.push(format!(
                 "extgstate_count {} < expected_min_extgstates {}",
                 info.extgstate_count, min_gs
+            ));
+        }
+    }
+    if let Some(min_outlines) = fixture.expected_min_outlines {
+        if !info.has_outlines || info.outline_count < min_outlines {
+            failures.push(format!(
+                "outline_count {} (has_outlines={}) < expected_min_outlines {}",
+                info.outline_count, info.has_outlines, min_outlines
             ));
         }
     }

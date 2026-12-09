@@ -177,6 +177,71 @@
       "id": "35_stress_50page_catalog",
       "description": "50-page multi-table industrial product catalog stress benchmark",
       "fixture": "fixtures/35_stress_50page_catalog.json"
+    },
+    {
+      "id": "36_media_print_vs_screen",
+      "description": "CSS @media print vs @media screen (hiding navbars/sidebars, showing print-only header & @media not screen footer)",
+      "fixture": "fixtures/36_media_print_vs_screen.json"
+    },
+    {
+      "id": "37_dashed_dotted_double_borders",
+      "description": "Receipt and loyalty voucher with native PDF dashed cut-lines ([4 3] 0 d), dotted dividers ([1 2] 0 d), and double totals borders",
+      "fixture": "fixtures/37_dashed_dotted_double_borders.json"
+    },
+    {
+      "id": "38_text_decoration_transform_spacing",
+      "description": "Promotional catalog with line-through discounted prices, uppercase letter-spacing headers (Tc), capitalize labels, and underlined links",
+      "fixture": "fixtures/38_text_decoration_transform_spacing.json"
+    },
+    {
+      "id": "39_whitespace_pre_and_ellipsis",
+      "description": "Preformatted code block (white-space: pre & pre-wrap) and single-line truncated SKU cards (nowrap + text-overflow: ellipsis)",
+      "fixture": "fixtures/39_whitespace_pre_and_ellipsis.json"
+    },
+    {
+      "id": "40_flexbox_column_and_wrap",
+      "description": "Wrapping Flexbox pill grid (flex-wrap: wrap), vertical flex cards (flex-direction: column; justify-content: space-between; align-items: center), and align-self",
+      "fixture": "fixtures/40_flexbox_column_and_wrap.json"
+    },
+    {
+      "id": "41_multicolumn_terms_sheet",
+      "description": "2-column legal Terms & Conditions sheet with CSS multi-column balancing (column-count: 2, column-gap, column-rule)",
+      "fixture": "fixtures/41_multicolumn_terms_sheet.json"
+    },
+    {
+      "id": "42_css_counters_legal_contract",
+      "description": "Multi-page legal contract with automatic 1., 1.1., 2. CSS counters (counter-reset/increment + ::before) and hierarchical PDF /Outlines bookmarks",
+      "fixture": "fixtures/42_css_counters_legal_contract.json"
+    },
+    {
+      "id": "43_background_image_certificate",
+      "description": "Award certificate using embedded PNG background-image (background-size: cover & contain) and centered Flexbox typography",
+      "fixture": "fixtures/43_background_image_certificate.json"
+    },
+    {
+      "id": "44_separate_border_spacing_table",
+      "description": "Styled SaaS pricing comparison table with border-collapse: separate, border-spacing: 6px, and rounded cells",
+      "fixture": "fixtures/44_separate_border_spacing_table.json"
+    },
+    {
+      "id": "45_dense_b2b_french_quote",
+      "description": "Full French B2B commercial quote (Devis) with multi-rate TVA 5.5%/10%/20% table, IBAN/BIC payment box, signature block, and 2-column CGV page 2",
+      "fixture": "fixtures/45_dense_b2b_french_quote.json"
+    },
+    {
+      "id": "46_medical_lab_report",
+      "description": "Dense clinical hematology/biochemistry lab report with inline SVG reference-range highlight bars and colored status pills",
+      "fixture": "fixtures/46_medical_lab_report.json"
+    },
+    {
+      "id": "47_logistics_packing_manifest",
+      "description": "A4 landscape 40-item logistics pallet manifest with weight/carton totals, inline SVG barcode, and repeating <thead>",
+      "fixture": "fixtures/47_logistics_packing_manifest.json"
+    },
+    {
+      "id": "48_bookmarks_technical_manual",
+      "description": "6-page structured technical manual verifying hierarchical PDF /Outlines bookmark tree (h1/h2/h3) and clickable internal TOC links",
+      "fixture": "fixtures/48_bookmarks_technical_manual.json"
     }
   ]
 }

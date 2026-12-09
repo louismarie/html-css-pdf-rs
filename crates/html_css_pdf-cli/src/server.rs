@@ -502,6 +502,9 @@ fn handle_gotenberg_html(
             "pdfa3" => {
                 opts.pdfa3 = val.eq_ignore_ascii_case("true") || val == "1";
             }
+            "bookmarks" => {
+                opts.bookmarks = !(val.eq_ignore_ascii_case("false") || val == "0");
+            }
             "pdfa" => {
                 opts.pdfa3 = val.to_ascii_lowercase().contains("3b");
             }

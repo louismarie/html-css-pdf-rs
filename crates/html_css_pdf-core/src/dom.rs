@@ -703,7 +703,13 @@ pub fn parse(html: &str) -> Document {
                     let text = tok.raw_text(&lname);
                     let id = b.current();
                     match lname.as_str() {
-                        "style" => b.doc.styles.push(text),
+                        "style" => {
+                            let wrapped = match b.doc.attr(id, "media").map(str::trim) {
+                                Some(m) if !m.is_empty() => format!("@media {m} {{\n{text}\n}}"),
+                                _ => text,
+                            };
+                            b.doc.styles.push(wrapped);
+                        }
                         "title" => {
                             let t = entities::decode(&text);
                             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");

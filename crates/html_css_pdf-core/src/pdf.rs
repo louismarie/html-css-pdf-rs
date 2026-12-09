@@ -118,6 +118,10 @@ pub struct PdfInfo {
     pub shading_count: usize,
     #[serde(default)]
     pub extgstate_count: usize,
+    #[serde(default)]
+    pub has_outlines: bool,
+    #[serde(default)]
+    pub outline_count: usize,
 }
 
 fn fmt_num(v: f64) -> String {
@@ -818,11 +822,16 @@ fn render_item(
             r,
             width,
             color,
+            dash,
         } => {
             if *w <= 0.0 || *h <= 0.0 || *width <= 0.0 {
                 return;
             }
-            let _ = writeln!(stream, "q {} RG {} w", fmt_color(*color), fmt_num(*width));
+            let _ = write!(stream, "q {} RG {} w", fmt_color(*color), fmt_num(*width));
+            if let Some((d1, d2)) = dash {
+                let _ = write!(stream, " [{} {}] 0 d", fmt_num(*d1), fmt_num(*d2));
+            }
+            stream.push('\n');
             push_round_rect_path(stream, tx(*x), ty(*y + *h), *w, *h, *r);
             stream.push_str("S Q\n");
             *vector_ops += 1;
@@ -996,6 +1005,7 @@ fn render_item(
             size,
             color,
             text,
+            letter_spacing,
         } => {
             if text.is_empty() || *size <= 0.0 {
                 return;
@@ -1003,9 +1013,19 @@ fn render_item(
             // Match Blink/Skia integer CSS-pixel baseline snapping (`0.23999999 * 3.125` scale).
             let snapped_y = (*y / crate::values::PX).round() * crate::values::PX - 0.002;
             let runs = fonts.shape_runs(*font, text, *size);
+            let has_ls = letter_spacing.abs() > 1e-4;
+            let (tc_set, tc_reset) = if has_ls {
+                (format!("{} Tc ", fmt_num(*letter_spacing)), " 0 Tc")
+            } else {
+                (String::new(), "")
+            };
             let mut cur_x = *x;
             for run in runs {
                 let fid = font_map.get(&run.font_ref).copied().unwrap_or(0);
+                let char_count = match &run.payload {
+                    ShapedPayload::Glyphs(g) => g.len(),
+                    ShapedPayload::WinAnsi(b) => b.len(),
+                };
                 match run.payload {
                     ShapedPayload::Glyphs(gids) => {
                         let remap = font_remaps.get(&run.font_ref);
@@ -1015,30 +1035,28 @@ fn render_item(
                         };
                         let _ = writeln!(
                             stream,
-                            "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm {} ET",
+                            "BT {} rg /F{} {} Tf {tc_set}1 0 0 1 {} {} Tm {op}{tc_reset} ET",
                             fmt_color(*color),
                             fid,
                             fmt_num(*size),
                             fmt_num(tx(cur_x)),
                             fmt_num(ty(snapped_y)),
-                            op
                         );
                     }
                     ShapedPayload::WinAnsi(encoded) => {
                         let escaped = pdf_escape_winansi(&encoded);
                         let _ = writeln!(
                             stream,
-                            "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm ({}) Tj ET",
+                            "BT {} rg /F{} {} Tf {tc_set}1 0 0 1 {} {} Tm ({escaped}) Tj{tc_reset} ET",
                             fmt_color(*color),
                             fid,
                             fmt_num(*size),
                             fmt_num(tx(cur_x)),
                             fmt_num(ty(snapped_y)),
-                            escaped
                         );
                     }
                 }
-                cur_x += run.advance_pt;
+                cur_x += run.advance_pt + (char_count as f64) * (*letter_spacing);
             }
         }
         Item::LinearGradient {
@@ -1145,8 +1163,8 @@ fn render_item(
             alpha_stack.pop();
             stream.push_str("Q\n");
         }
-        Item::Link { .. } | Item::Anchor { .. } => {
-            // Non-painting interactive annotation or internal destination marker.
+        Item::Link { .. } | Item::Anchor { .. } | Item::Bookmark { .. } => {
+            // Non-painting interactive annotation, destination, or outline marker.
         }
     }
 }
@@ -1193,18 +1211,47 @@ pub fn write_pdf_with_options(
     attachments: &[Attachment],
     pdfa3: bool,
 ) -> Result<WrittenPdf, RenderError> {
+    write_pdf_full(
+        pages,
+        margin_items,
+        images,
+        fonts,
+        geom,
+        meta,
+        attachments,
+        pdfa3,
+        true,
+    )
+}
+
+/// Serialize laid-out pages into deterministic PDF 1.7 (or PDF/A-3b) with
+/// configurable PDF `/Outlines` bookmark generation.
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdf_full(
+    pages: &[Vec<Item>],
+    margin_items: &[Vec<Item>],
+    images: &[DecodedImage],
+    fonts: &FontRegistry,
+    geom: PageGeometry,
+    meta: &PdfMetadata,
+    attachments: &[Attachment],
+    pdfa3: bool,
+    emit_bookmarks: bool,
+) -> Result<WrittenPdf, RenderError> {
     let origin_x = geom.origin_x_pt();
     let origin_y_top = geom.origin_y_top_pt();
     let page_count = pages.len().max(1);
 
     // 1. Collect all used font refs, per-font used GID->char maps, used images,
-    //    `/ExtGState` alpha keys, `/Shading` definitions, and internal `#id` anchors.
+    //    `/ExtGState` alpha keys, `/Shading` definitions, internal `#id` anchors,
+    //    and `<h1>`–`<h3>` bookmark entries.
     let mut used_fonts: BTreeSet<PdfFontRef> = BTreeSet::new();
     let mut used_gids: BTreeMap<PdfFontRef, BTreeMap<u16, char>> = BTreeMap::new();
     let mut used_images: BTreeSet<usize> = BTreeSet::new();
     let mut used_alphas: BTreeSet<u16> = BTreeSet::new();
     let mut shading_dicts: Vec<String> = Vec::new();
     let mut anchors: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    let mut raw_bookmarks: Vec<(u8, String, usize, f64)> = Vec::new();
 
     for i in 0..page_count {
         let slices: [(&[Item], f64, f64); 2] = [
@@ -1283,6 +1330,10 @@ pub fn write_pdf_with_options(
                     Item::Anchor { id, y } => {
                         let pdf_y = (oy - *y).clamp(0.0, geom.height_pt);
                         anchors.entry(id.clone()).or_insert((i, pdf_y));
+                    }
+                    Item::Bookmark { level, title, y } if emit_bookmarks && !title.is_empty() => {
+                        let pdf_y = (oy - *y).clamp(0.0, geom.height_pt);
+                        raw_bookmarks.push((*level, title.clone(), i, pdf_y));
                     }
                     _ => {}
                 }
@@ -1487,6 +1538,63 @@ pub fn write_pdf_with_options(
         (None, None)
     };
 
+    // Build hierarchical `/Outlines` bookmark tree from `<h1>`–`<h3>` entries.
+    struct OutlineNode {
+        obj_id: usize,
+        title: String,
+        page_idx: usize,
+        pdf_y: f64,
+        parent: Option<usize>,
+        children: Vec<usize>,
+        descendant_count: usize,
+    }
+    let (outlines_root_id, outline_root_children, outline_nodes) = if raw_bookmarks.is_empty() {
+        (None, Vec::new(), Vec::new())
+    } else {
+        let root_id = next_id;
+        next_id += 1;
+        let mut nodes: Vec<OutlineNode> = Vec::with_capacity(raw_bookmarks.len());
+        let mut root_children: Vec<usize> = Vec::new();
+        let mut stack: Vec<(u8, usize)> = Vec::new();
+        for (level, title, page_idx, pdf_y) in raw_bookmarks {
+            while stack.last().is_some_and(|&(lvl, _)| lvl >= level) {
+                stack.pop();
+            }
+            let parent = stack.last().map(|&(_, idx)| idx);
+            let idx = nodes.len();
+            let obj_id = next_id;
+            next_id += 1;
+            nodes.push(OutlineNode {
+                obj_id,
+                title,
+                page_idx,
+                pdf_y,
+                parent,
+                children: Vec::new(),
+                descendant_count: 0,
+            });
+            if let Some(p) = parent {
+                if let Some(pnode) = nodes.get_mut(p) {
+                    pnode.children.push(idx);
+                }
+            } else {
+                root_children.push(idx);
+            }
+            stack.push((level, idx));
+        }
+        for idx in (0..nodes.len()).rev() {
+            let child_ids: Vec<usize> = nodes.get(idx).map_or(Vec::new(), |n| n.children.clone());
+            let mut desc = child_ids.len();
+            for c in child_ids {
+                desc += nodes.get(c).map_or(0, |cn| cn.descendant_count);
+            }
+            if let Some(n) = nodes.get_mut(idx) {
+                n.descendant_count = desc;
+            }
+        }
+        (Some(root_id), root_children, nodes)
+    };
+
     // 3. Build shared Resource dictionaries.
     let mut font_resources = String::new();
     for (idx, fo) in font_objs.iter().enumerate() {
@@ -1570,6 +1678,9 @@ pub fn write_pdf_with_options(
             catalog_dict,
             " /Metadata {mid} 0 R /MarkInfo << /Marked true >> /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >> ]"
         );
+    }
+    if let Some(oid) = outlines_root_id {
+        let _ = write!(catalog_dict, " /Outlines {oid} 0 R /PageMode /UseOutlines");
     }
     catalog_dict.push_str(" >>");
     write_obj(1, catalog_dict.as_bytes());
@@ -1978,6 +2089,79 @@ pub fn write_pdf_with_options(
         write_obj(icc_id, &icc_obj);
     }
 
+    // Document Outline (`/Outlines` hierarchical bookmark tree)
+    if let Some(root_id) = outlines_root_id {
+        let first_id = outline_root_children
+            .first()
+            .and_then(|&i| outline_nodes.get(i))
+            .map_or(root_id, |n| n.obj_id);
+        let last_id = outline_root_children
+            .last()
+            .and_then(|&i| outline_nodes.get(i))
+            .map_or(root_id, |n| n.obj_id);
+        let root_dict = format!(
+            "<< /Type /Outlines /First {first_id} 0 R /Last {last_id} 0 R /Count {} >>",
+            outline_nodes.len()
+        );
+        write_obj(root_id, root_dict.as_bytes());
+
+        for (idx, node) in outline_nodes.iter().enumerate() {
+            let parent_obj = node
+                .parent
+                .and_then(|p| outline_nodes.get(p))
+                .map_or(root_id, |p| p.obj_id);
+            let siblings: &[usize] = match node.parent {
+                Some(p) => outline_nodes
+                    .get(p)
+                    .map_or(&[][..], |pn| pn.children.as_slice()),
+                None => outline_root_children.as_slice(),
+            };
+            let pos = siblings.iter().position(|&s| s == idx).unwrap_or(0);
+            let prev_part = if pos > 0 {
+                siblings
+                    .get(pos - 1)
+                    .and_then(|&s| outline_nodes.get(s))
+                    .map(|n| format!(" /Prev {} 0 R", n.obj_id))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let next_part = siblings
+                .get(pos + 1)
+                .and_then(|&s| outline_nodes.get(s))
+                .map(|n| format!(" /Next {} 0 R", n.obj_id))
+                .unwrap_or_default();
+            let kids_part = if !node.children.is_empty() {
+                let cf = node
+                    .children
+                    .first()
+                    .and_then(|&c| outline_nodes.get(c))
+                    .map_or(node.obj_id, |n| n.obj_id);
+                let cl = node
+                    .children
+                    .last()
+                    .and_then(|&c| outline_nodes.get(c))
+                    .map_or(node.obj_id, |n| n.obj_id);
+                format!(
+                    " /First {cf} 0 R /Last {cl} 0 R /Count {}",
+                    node.descendant_count
+                )
+            } else {
+                String::new()
+            };
+            let target_page_obj = page_objs
+                .get(node.page_idx)
+                .or_else(|| page_objs.first())
+                .map_or(2, |p| p.page_id);
+            let item_dict = format!(
+                "<< /Title {} /Parent {parent_obj} 0 R{prev_part}{next_part}{kids_part} /Dest [ {target_page_obj} 0 R /XYZ 0 {} null ] >>",
+                format_pdf_text_string(&node.title),
+                fmt_num(node.pdf_y)
+            );
+            write_obj(node.obj_id, item_dict.as_bytes());
+        }
+    }
+
     // Cross-reference table
     let xref_pos = pdf.len();
     let size = offsets.len() + 1;
@@ -2140,7 +2324,19 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
 
     let link_count =
         lossy.matches("/Subtype /Link").count() + lossy.matches("/Subtype/Link").count();
-    let internal_link_count = lossy.matches("/Dest [").count() + lossy.matches("/Dest[").count();
+    let mut internal_link_count = 0usize;
+    let mut outline_count = 0usize;
+    for line in lossy.lines() {
+        if (line.contains("/Subtype /Link") || line.contains("/Subtype/Link"))
+            && (line.contains("/Dest [") || line.contains("/Dest["))
+        {
+            internal_link_count += 1;
+        }
+        if line.contains("/Title ") && line.contains("/Parent ") && line.contains("/Dest [") {
+            outline_count += 1;
+        }
+    }
+    let has_outlines = lossy.contains("/Type /Outlines") || lossy.contains("/Type/Outlines");
     let attachment_count =
         lossy.matches("/Type /EmbeddedFile").count() + lossy.matches("/Type/EmbeddedFile").count();
     let has_xmp_metadata = lossy.contains("/Type /Metadata") && lossy.contains("pdfaid:part>3<");
@@ -2169,6 +2365,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         unembedded_font_count,
         shading_count,
         extgstate_count,
+        has_outlines,
+        outline_count,
     })
 }
 
@@ -2214,6 +2412,7 @@ mod tests {
                 size: 12.0,
                 color: Color::BLACK,
                 text: "Total: 120,00 €".to_string(),
+                letter_spacing: 0.0,
             },
         ]];
         let reg = FontRegistry::system_default();

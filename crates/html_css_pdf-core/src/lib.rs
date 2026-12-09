@@ -103,6 +103,14 @@ pub struct RenderOptions {
     /// `/MarkInfo`, deterministic `/ID`, `/AFRelationship`, and 100% embedded fonts).
     #[serde(default)]
     pub pdfa3: bool,
+    /// Auto-generate hierarchical PDF `/Outlines` bookmarks from `<h1>`–`<h3>` headings
+    /// (enabled by default when headings are present).
+    #[serde(default = "default_bookmarks")]
+    pub bookmarks: bool,
+}
+
+fn default_bookmarks() -> bool {
+    true
 }
 
 impl Default for RenderOptions {
@@ -121,6 +129,7 @@ impl Default for RenderOptions {
             base_dir: None,
             attachments: Vec::new(),
             pdfa3: false,
+            bookmarks: true,
         }
     }
 }
@@ -482,6 +491,7 @@ fn build_margin_box_items(
                 size: spec.size,
                 color: spec.color,
                 text,
+                letter_spacing: 0.0,
             });
         }
         per_page.push(items);
@@ -581,8 +591,15 @@ pub fn render_html_to_pdf_with_cache(
 
     let (geom, margin_specs) = resolve_page_config(&sheet, opts, &custom_families);
     let styles = style::compute_all_with_fonts(&doc, &sheet, &custom_families);
+    let pseudos = style::compute_pseudo_and_counters(&doc, &sheet, &styles, &custom_families);
 
-    let mut engine = LayoutEngine::new(&doc, &styles, &fonts, opts.base_dir.as_deref());
+    let mut engine = LayoutEngine::new_with_pseudos(
+        &doc,
+        &styles,
+        Some(&pseudos),
+        &fonts,
+        opts.base_dir.as_deref(),
+    );
     let slices = engine.layout_root_sized(geom.content_width(), geom.content_height());
     let mut paged = engine.paginate(&slices, geom.content_height());
     if paged.pages.is_empty() {
@@ -598,7 +615,7 @@ pub fn render_html_to_pdf_with_cache(
         subject: doc.meta.subject.clone(),
         keywords: doc.meta.keywords.clone(),
     };
-    let written = pdf::write_pdf_with_options(
+    let written = pdf::write_pdf_full(
         &paged.pages,
         &margin_items,
         &engine.images,
@@ -607,6 +624,7 @@ pub fn render_html_to_pdf_with_cache(
         &meta,
         &opts.attachments,
         opts.pdfa3,
+        opts.bookmarks,
     )?;
 
     Ok(PdfArtifact {
@@ -1069,6 +1087,7 @@ mod tests {
                 size: 10.0,
                 color: Color::BLACK,
                 text: "No TTF".to_string(),
+                letter_spacing: 0.0,
             }]],
             &[],
             &[],
@@ -1336,5 +1355,191 @@ mod tests {
             let info = inspect_pdf(&art.bytes);
             prop_assert!(info.is_ok());
         }
+
+        #[test]
+        fn arbitrary_pass4_features_never_panic(
+            col_count in 0u8..6u8,
+            col_gap in "[0-9.a-z]{0,12}",
+            bstyle in prop_oneof!["solid", "dashed", "dotted", "double", "none", "bogus"],
+            ls in "[-0-9.]{0,6}(px|pt|em|)",
+            ws in prop_oneof!["normal", "nowrap", "pre", "pre-wrap", "pre-line"],
+            heading in "[a-zA-Z0-9 éàç€—]{0,40}",
+            counter_expr in "[a-zA-Z0-9 ()\"'.,:-]{0,50}",
+            bookmarks in any::<bool>()
+        ) {
+            let html = format!(
+                "<style>\
+                @media screen {{ .hide {{ display: block; }} }}\
+                @media print {{ .hide {{ display: none; }} }}\
+                body {{ counter-reset: sec; }}\
+                h2 {{ counter-increment: sec; }}\
+                h2::before {{ content: {counter_expr}; }}\
+                .cols {{ column-count: {col_count}; column-gap: {col_gap}; column-rule: 1px {bstyle} #64748b; }}\
+                .trunc {{ width: 90pt; white-space: {ws}; overflow: hidden; text-overflow: ellipsis; letter-spacing: {ls}; text-decoration: line-through underline; }}\
+                .fl {{ display: flex; flex-direction: column; align-items: center; justify-content: space-between; height: 80pt; }}\
+                </style>\
+                <h1>{heading}</h1>\
+                <div class=\"hide\">Hidden</div>\
+                <div class=\"cols\"><h2>Section</h2><h3>Sub</h3><p class=\"trunc\">Long text {heading} 0123456789</p></div>\
+                <div class=\"fl\"><div>A</div><div>B</div></div>"
+            );
+            let opts = RenderOptions {
+                bookmarks,
+                ..RenderOptions::default()
+            };
+            let art = must_render(&html, &opts);
+            prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+            prop_assert!(art.page_count >= 1);
+            let info = inspect_pdf(&art.bytes);
+            prop_assert!(info.is_ok());
+            if let Ok(info) = info {
+                prop_assert!(info.has_xref && info.has_eof);
+                if !bookmarks {
+                    prop_assert!(!info.has_outlines);
+                    prop_assert_eq!(info.outline_count, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn emits_hierarchical_pdf_outlines_and_respects_bookmarks_toggle() {
+        let html = r#"<!doctype html>
+        <html><head><style>
+            @page { size: A4; margin: 18mm; }
+            body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; counter-reset: sec; }
+            h2 { counter-reset: sub; counter-increment: sec; }
+            h2::before { content: counter(sec) ". "; }
+            h3 { counter-increment: sub; }
+            h3::before { content: counter(sec) "." counter(sub) " "; }
+            .pb { page-break-before: always; }
+        </style></head><body>
+            <h1>Technical Manual — Spécification</h1>
+            <h2>Overview</h2>
+            <p>Intro text.</p>
+            <h3>Architecture</h3>
+            <p>Details.</p>
+            <h2 class="pb">Deployment</h2>
+            <p>Page 2 text.</p>
+            <h3>Verification</h3>
+            <p>Checks.</p>
+        </body></html>"#;
+
+        let art = must_render(html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("valid PDF");
+        };
+        assert_eq!(info.page_count, 2);
+        assert!(info.has_outlines, "expected /Type /Outlines in PDF");
+        assert_eq!(
+            info.outline_count, 5,
+            "expected 1 h1 + 2 h2 + 2 h3 bookmarks"
+        );
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("/Outlines "));
+        assert!(lossy.contains("/PageMode /UseOutlines"));
+        assert!(lossy.contains("/Type /Outlines"));
+        assert!(lossy.contains("/Title (1. Overview)"));
+        assert!(lossy.contains("/Title (1.1 Architecture)"));
+        assert!(lossy.contains("/Title (2. Deployment)"));
+        assert!(lossy.contains("/Title (2.1 Verification)"));
+        // Non-ASCII h1 title is UTF-16BE encoded with BOM
+        assert!(lossy.contains("/Title <FEFF"));
+
+        // Toggling bookmarks off must omit /Outlines completely
+        let no_bm = must_render(
+            html,
+            &RenderOptions {
+                bookmarks: false,
+                ..RenderOptions::default()
+            },
+        );
+        let Ok(no_bm_info) = inspect_pdf(&no_bm.bytes) else {
+            panic!("valid PDF");
+        };
+        assert!(!no_bm_info.has_outlines);
+        assert_eq!(no_bm_info.outline_count, 0);
+    }
+
+    #[test]
+    fn renders_pass4_media_borders_text_flex_multicolumn_counters_bgimage_and_separate_tables() {
+        // 4x4 solid blue PNG data URI
+        const PNG_1X1: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGOUc1jPAANMDEgANwcANP0BFXoquZgAAAAASUVORK5CYII=";
+        let html = format!(
+            r#"<!doctype html>
+        <html><head>
+        <style media="screen">.screen-style-only {{ display: block; }}</style>
+        <style>
+            @page {{ size: A4; margin: 16mm; }}
+            body {{ font-family: Helvetica, Arial, sans-serif; font-size: 10pt; counter-reset: clause; }}
+            @media screen {{ .nav-bar {{ display: block; }} .print-banner {{ display: none; }} }}
+            @media print {{ .nav-bar {{ display: none; }} .print-banner {{ display: block; }} }}
+            .dashed-box {{ border: 1.5px dashed #334155; padding: 6pt; }}
+            .dotted-box {{ border: 1px dotted #475569; padding: 6pt; }}
+            .double-box {{ border: 4px double #0f172a; padding: 6pt; }}
+            .strike {{ text-decoration: line-through; }}
+            .tracked {{ text-transform: uppercase; letter-spacing: 2px; }}
+            .trunc {{ width: 70pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+            .code {{ white-space: pre; font-family: monospace; }}
+            .col-flex {{ display: flex; flex-direction: column; align-items: center; justify-content: space-between; height: 90pt; }}
+            .wrap-flex {{ display: flex; flex-wrap: wrap; gap: 4pt; width: 120pt; }}
+            .pill {{ width: 50pt; }}
+            .cols {{ column-count: 2; column-gap: 16pt; column-rule: 1px dashed #94a3b8; }}
+            .clause {{ counter-increment: clause; }}
+            .clause::before {{ content: "Art. " counter(clause, upper-roman) " - "; font-weight: bold; }}
+            .cert {{ background-image: url("{PNG_1X1}"); background-size: cover; background-position: center; height: 40pt; }}
+            table.sep {{ border-collapse: separate; border-spacing: 6px; width: 100%; }}
+            table.sep td {{ border: 1px solid #cbd5e1; border-radius: 4px; padding: 4pt; background: #f8fafc; }}
+        </style></head><body>
+            <div class="nav-bar">SCREEN_NAV_MUST_NOT_APPEAR</div>
+            <div class="print-banner tracked">Print Edition Header</div>
+            <div class="dashed-box">Dashed coupon border</div>
+            <div class="dotted-box">Dotted divider border</div>
+            <div class="double-box"><span class="strike">199.00 EUR</span> 149.00 EUR</div>
+            <div class="trunc">SUPER-LONG-SKU-IDENTIFIER-THAT-MUST-ELLIPSIZE</div>
+            <pre class="code">line1
+    indented</pre>
+            <div class="col-flex"><div>Top</div><div style="align-self: flex-end;">Bottom</div></div>
+            <div class="wrap-flex"><div class="pill">A</div><div class="pill">B</div><div class="pill">C</div></div>
+            <div class="cols">
+                <p class="clause">First clause text flowing cleanly across two balanced columns.</p>
+                <p class="clause">Second clause text with column rule separator between columns.</p>
+            </div>
+            <div class="cert">Certificate Badge</div>
+            <table class="sep"><tr><td>Alpha</td><td>Beta</td></tr></table>
+        </body></html>"#
+        );
+
+        let art = must_render(&html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("valid PDF");
+        };
+        assert!(info.has_xref && info.has_eof);
+        assert!(art.extracted_text.contains("PRINT EDITION HEADER"));
+        assert!(!art.extracted_text.contains("SCREEN_NAV_MUST_NOT_APPEAR"));
+        assert!(art.extracted_text.contains("Art. I -"));
+        assert!(art.extracted_text.contains("Art. II -"));
+        assert!(
+            art.extracted_text.contains('\u{2026}'),
+            "expected ellipsis truncation in extracted text: {}",
+            art.extracted_text
+        );
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            lossy.contains("[4 3] 0 d"),
+            "expected dashed PDF operator [4 3] 0 d"
+        );
+        assert!(
+            lossy.contains("[1 2] 0 d"),
+            "expected dotted PDF operator [1 2] 0 d"
+        );
+        assert!(
+            lossy.contains("Tc "),
+            "expected PDF letter-spacing Tc operator"
+        );
+        assert!(
+            lossy.contains("/Subtype /Image"),
+            "expected embedded background-image XObject"
+        );
     }
 }

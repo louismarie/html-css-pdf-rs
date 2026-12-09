@@ -3,12 +3,12 @@
   "total_requests": 200,
   "validated_pdfs": 200,
   "threads": 8,
-  "total_elapsed_ms": 156.531936,
-  "throughput_pdfs_per_sec": 1277.6945402374631,
-  "p50_ms": 4.753,
-  "p95_ms": 9.217,
-  "p99_ms": 11.692,
-  "mean_ms": 5.312205,
-  "pdf_bytes": 34220,
-  "peak_server_rss_mb": 14.59765625
+  "total_elapsed_ms": 409.399906,
+  "throughput_pdfs_per_sec": 488.51989721756314,
+  "p50_ms": 13.766,
+  "p95_ms": 29.062,
+  "p99_ms": 34.269,
+  "mean_ms": 15.141645,
+  "pdf_bytes": 34474,
+  "peak_server_rss_mb": 16.31640625
 }

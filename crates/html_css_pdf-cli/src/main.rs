@@ -66,6 +66,20 @@ enum Command {
         /// Emit ISO 19005-3 PDF/A-3b compliant output (XMP Metadata, sRGB ICC OutputIntent, /MarkInfo, /ID, 100% embedded fonts)
         #[arg(long = "pdfa3")]
         pdfa3: bool,
+
+        /// Generate hierarchical PDF /Outlines bookmarks from <h1>-<h3> headings (default: true; pass --bookmarks=false or --no-bookmarks to disable)
+        #[arg(
+            long = "bookmarks",
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set
+        )]
+        bookmarks: bool,
+
+        /// Disable auto-generated PDF /Outlines bookmarks
+        #[arg(long = "no-bookmarks", conflicts_with = "bookmarks")]
+        no_bookmarks: bool,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -137,6 +151,7 @@ fn load_attachments(paths: &[PathBuf], mimes: &[String]) -> Result<Vec<Attachmen
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_options(
     page_size: Option<&str>,
     landscape: bool,
@@ -145,6 +160,7 @@ fn build_options(
     base_dir: Option<PathBuf>,
     attachments: Vec<Attachment>,
     pdfa3: bool,
+    bookmarks: bool,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -172,6 +188,7 @@ fn build_options(
     opts.base_dir = base_dir;
     opts.attachments = attachments;
     opts.pdfa3 = pdfa3;
+    opts.bookmarks = bookmarks;
 
     Ok(opts)
 }
@@ -196,6 +213,8 @@ fn run(cli: Cli) -> Result<(), String> {
             attach,
             attach_mime,
             pdfa3,
+            bookmarks,
+            no_bookmarks,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -222,6 +241,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 base_dir,
                 attachments,
                 pdfa3,
+                bookmarks && !no_bookmarks,
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -288,6 +308,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     "Links:      {} ({} internal)",
                     info.link_count, info.internal_link_count
                 );
+                println!(
+                    "Outlines:   {} (present={})",
+                    info.outline_count, info.has_outlines
+                );
                 println!("Attached:   {}", info.attachment_count);
                 println!(
                     "PDF/A-3b:   xmp={} icc={} id={} unembedded_fonts={}",
@@ -346,6 +370,7 @@ mod tests {
             None,
             Vec::new(),
             true,
+            false,
         );
         assert!(opts.is_ok());
         if let Ok(o) = opts {
@@ -355,6 +380,7 @@ mod tests {
             assert!(o.override_page_size);
             assert!(o.override_margins);
             assert!(o.pdfa3);
+            assert!(!o.bookmarks);
             assert!((o.margin_pt[0] - 42.5197).abs() < 0.05);
         }
     }
@@ -368,9 +394,20 @@ mod tests {
             None,
             None,
             Vec::new(),
-            false
+            false,
+            true,
         )
         .is_err());
-        assert!(build_options(None, false, Some("bad"), None, None, Vec::new(), false).is_err());
+        assert!(build_options(
+            None,
+            false,
+            Some("bad"),
+            None,
+            None,
+            Vec::new(),
+            false,
+            true
+        )
+        .is_err());
     }
 }

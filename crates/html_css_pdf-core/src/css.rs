@@ -46,6 +46,12 @@ pub enum Pseudo {
     Never,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Compound {
     pub tag: Option<String>,
@@ -53,6 +59,7 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub attrs: Vec<(String, AttrOp)>,
     pub pseudos: Vec<Pseudo>,
+    pub pseudo_element: Option<PseudoElement>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +68,7 @@ pub struct Selector {
     /// it to the next (leftward) compound.
     pub parts: Vec<(Compound, Option<Combinator>)>,
     pub specificity: Specificity,
+    pub pseudo_element: Option<PseudoElement>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -330,6 +338,14 @@ fn parse_compound(s: &str) -> Option<Compound> {
                     arg = Some(rest.get(1..close).unwrap_or("").to_string());
                     rest = rest.get(close + 1..).unwrap_or("");
                 }
+                if (name == "before" || name == "after") && arg.is_none() {
+                    c.pseudo_element = Some(if name == "before" {
+                        PseudoElement::Before
+                    } else {
+                        PseudoElement::After
+                    });
+                    continue;
+                }
                 let p = if is_element {
                     Pseudo::Never
                 } else {
@@ -374,6 +390,9 @@ fn compound_specificity(c: &Compound) -> Specificity {
         }
     }
     if c.tag.is_some() {
+        s.2 += 1;
+    }
+    if c.pseudo_element.is_some() {
         s.2 += 1;
     }
     s
@@ -489,6 +508,14 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
         spec.2 += s.2;
     }
     let n = compounds.len();
+    let pseudo_element = compounds.last().and_then(|c| c.pseudo_element);
+    if compounds
+        .iter()
+        .take(n.saturating_sub(1))
+        .any(|c| c.pseudo_element.is_some())
+    {
+        return None;
+    }
     let mut parts = Vec::with_capacity(n);
     for (i, c) in compounds.into_iter().enumerate().rev() {
         let comb = if i == 0 {
@@ -501,7 +528,28 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     Some(Selector {
         parts,
         specificity: spec,
+        pseudo_element,
     })
+}
+
+fn eval_media_feature(feat: &str) -> bool {
+    let inner = feat
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim();
+    if let Some((name, val)) = inner.split_once(':') {
+        let n = name.trim();
+        let v = val.trim();
+        match n {
+            "prefers-color-scheme" => v == "light",
+            "color-gamut" => v == "srgb",
+            "hover" => v == "none",
+            _ => true,
+        }
+    } else {
+        !matches!(inner, "monochrome")
+    }
 }
 
 fn media_applies(query: &str) -> bool {
@@ -510,17 +558,49 @@ fn media_applies(query: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    q.split(',').any(|m| {
-        let m = m.trim();
-        let negated = m.starts_with("not ");
-        let m = m.trim_start_matches("not ").trim_start_matches("only ");
+    q.split(',').any(|raw| {
+        let mut m = raw.trim();
+        let negated = if let Some(rest) = m.strip_prefix("not ") {
+            m = rest.trim_start();
+            true
+        } else {
+            false
+        };
+        if let Some(rest) = m.strip_prefix("only ") {
+            m = rest.trim_start();
+        }
         let base = m.split_whitespace().next().unwrap_or("");
-        let hit = matches!(base, "print" | "all") || base.starts_with('(');
-        hit != negated
+        let type_hit = if base.starts_with('(') {
+            true
+        } else {
+            matches!(base, "print" | "all")
+        };
+        let features_hit = if !type_hit {
+            false
+        } else {
+            // Check any parenthesized media features joined by `and`.
+            let mut ok = true;
+            let mut scan = m;
+            while let Some(open) = scan.find('(') {
+                let after = scan.get(open..).unwrap_or("");
+                if let Some(close) = after.find(')') {
+                    let feat = after.get(..=close).unwrap_or("");
+                    if !eval_media_feature(feat) {
+                        ok = false;
+                        break;
+                    }
+                    scan = after.get(close + 1..).unwrap_or("");
+                } else {
+                    break;
+                }
+            }
+            ok
+        };
+        features_hit != negated
     })
 }
 
-fn extract_first_url(val: &str) -> Option<String> {
+pub fn extract_first_url(val: &str) -> Option<String> {
     let mut rest = val;
     while let Some(pos) = rest.to_ascii_lowercase().find("url(") {
         let after = rest.get(pos + 4..).unwrap_or("");
