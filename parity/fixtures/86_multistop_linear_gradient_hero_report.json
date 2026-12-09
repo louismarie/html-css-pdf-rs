@@ -1,0 +1,19 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 5,
+  "expected_pdf_strings": [
+    "/ShadingType 2",
+    "/FunctionType 3"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Multi-Stop Linear Gradient Executive Summary</title><style>\n@page { size: A4; margin: 15mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; }\n.hero {\n  background: linear-gradient(135deg, #1e3a8a 0%, #3b82f6 50%, #06b6d4 100%);\n  color: #ffffff; border-radius: 10pt; padding: 18pt 20pt; margin-bottom: 14pt;\n}\n.hero h1 { margin: 0 0 4pt 0; font-size: 18pt; }\n.hero p { margin: 0; color: #e0f2fe; font-size: 10pt; }\n.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; margin-bottom: 14pt; }\n.kpi { border-radius: 8pt; padding: 12pt; color: #ffffff; }\n.k1 { background: linear-gradient(45deg, #064e3b 0%, #059669 55%, #34d399 100%); }\n.k2 { background: linear-gradient(to bottom right, #581c87 0%, #9333ea 50%, #f472b6 100%); }\n.k3 { background: linear-gradient(to right, #9a3412 0%, #ea580c 50%, #fbbf24 100%); }\n.kpi .lbl { font-size: 7.8pt; text-transform: uppercase; letter-spacing: 0.8pt; }\n.kpi .val { font-size: 18pt; font-weight: bold; margin: 4pt 0 2pt 0; }\n.bar-wrap { border: 1px solid #cbd5e1; border-radius: 8pt; padding: 12pt; background: #ffffff; }\n.spectrum { height: 20pt; border-radius: 6pt; background: linear-gradient(90deg, #1e3a8a 0%, #2563eb 25%, #06b6d4 50%, #10b981 75%, #f59e0b 100%); margin: 8pt 0; }\n</style></head><body>\n<div class=\"hero\">\n  <h1>GLOBAL INFRASTRUCTURE PERFORMANCE — Q4 2026</h1>\n  <p>Native PDF Type 2 Axial multi-stop gradient shaders clipped cleanly to CSS border-radius</p>\n</div>\n<div class=\"grid\">\n  <div class=\"kpi k1\"><div class=\"lbl\">Availability</div><div class=\"val\">99.994%</div><div>Zero unplanned downtime</div></div>\n  <div class=\"kpi k2\"><div class=\"lbl\">Throughput</div><div class=\"val\">488/sec</div><div>Concurrent HTTP cluster</div></div>\n  <div class=\"kpi k3\"><div class=\"lbl\">P99 Latency</div><div class=\"val\">14.2 ms</div><div>Cold &amp; warm SLA met</div></div>\n</div>\n<div class=\"bar-wrap\">\n  <h2 style=\"margin:0 0 4pt 0;font-size:11.5pt;\">5-Stop Regional Latency Thermal Spectrum</h2>\n  <div class=\"spectrum\"></div>\n  <div style=\"display:flex;justify-content:space-between;font-size:8pt;color:#475569;\">\n    <span>0 ms (Optimal)</span><span>25 ms (EU-West)</span><span>50 ms (US-East)</span><span>75 ms (AP-South)</span><span>100 ms (Threshold)</span>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "GLOBAL INFRASTRUCTURE PERFORMANCE",
+    "99.994%",
+    "488/sec",
+    "5-Stop Regional Latency Thermal Spectrum"
+  ]
+}

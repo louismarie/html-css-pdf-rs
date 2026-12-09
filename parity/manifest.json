@@ -412,6 +412,106 @@
       "id": "82_quarterly_investor_newsletter_mixed_portrait_landscape",
       "description": "2-page mixed-orientation quarterly investor update (A4 portrait narrative + named @page wide A4 landscape financial appendix) with CSS vars, internal anchor jump, and SVG sparklines",
       "fixture": "fixtures/82_quarterly_investor_newsletter_mixed_portrait_landscape.json"
+    },
+    {
+      "id": "83_transform_diagonal_watermark_invoice",
+      "description": "2-page enterprise invoice with centered diagonal CONFIDENTIAL watermark via transform: translate(-50%, -50%) rotate(-35deg), rotated PAID stamp, and scaled approval badge",
+      "fixture": "fixtures/83_transform_diagonal_watermark_invoice.json"
+    },
+    {
+      "id": "84_rotated_corner_ribbon_and_callout_badges",
+      "description": "SaaS proposal pricing cards featuring overflow: hidden rotated 45-degree corner ribbons, transform-origin callout badges, and skewX decorative banners",
+      "fixture": "fixtures/84_rotated_corner_ribbon_and_callout_badges.json"
+    },
+    {
+      "id": "85_rotated_table_headers_matrix",
+      "description": "Compliance control matrix featuring rotated table column headers via transform: rotate(-35deg) and transform-origin: bottom left",
+      "fixture": "fixtures/85_rotated_table_headers_matrix.json"
+    },
+    {
+      "id": "86_multistop_linear_gradient_hero_report",
+      "description": "Executive report with multi-stop CSS linear-gradient backgrounds at arbitrary angles (45deg, 135deg, to bottom right, to right) clipped to border-radius",
+      "fixture": "fixtures/86_multistop_linear_gradient_hero_report.json"
+    },
+    {
+      "id": "87_radial_gradient_spotlight_cards",
+      "description": "Product showcase using native PDF Type 3 Radial /Shading for CSS radial-gradient (circle, ellipse, closest-side, custom center positions) clipped to border-radius",
+      "fixture": "fixtures/87_radial_gradient_spotlight_cards.json"
+    },
+    {
+      "id": "88_table_colgroup_and_caption_top_bottom",
+      "description": "Corporate financial balance sheet exercising HTML <colgroup>/<col style='width: ...'> auto-layout column sizing, <col> background tinting, and <caption> with caption-side: top and bottom",
+      "fixture": "fixtures/88_table_colgroup_and_caption_top_bottom.json"
+    },
+    {
+      "id": "89_scientific_chemistry_sup_sub_formulas",
+      "description": "Scientific chemistry & physics reference sheet verifying <sup> and <sub> vertical baseline shift, scaled font sizing, and chemical/mathematical formulas",
+      "fixture": "fixtures/89_scientific_chemistry_sup_sub_formulas.json"
+    },
+    {
+      "id": "90_definition_list_api_spec_sheet",
+      "description": "REST API reference sheet exercising HTML <dl>, <dt>, <dd> definition lists with styled endpoint badges and monospace schema blocks",
+      "fixture": "fixtures/90_definition_list_api_spec_sheet.json"
+    },
+    {
+      "id": "91_typography_pricing_strikethrough_spacing",
+      "description": "SaaS promotional pricing sheet exercising text-decoration: line-through & underline with custom text-decoration-color, letter-spacing, word-spacing, text-indent, and text-transform",
+      "fixture": "fixtures/91_typography_pricing_strikethrough_spacing.json"
+    },
+    {
+      "id": "92_legal_agreement_full_list_styles",
+      "description": "Master Services Agreement exercising all 9 CSS list-style-type markers (upper-roman, upper-alpha, decimal, lower-alpha, lower-roman, disc, circle, square, none) in nested lists",
+      "fixture": "fixtures/92_legal_agreement_full_list_styles.json"
+    },
+    {
+      "id": "93_saas_annual_report_multipage",
+      "description": "3-page SaaS Annual Report combining multi-stop linear-gradient cover banner, radial-gradient emblem, SVG revenue bar chart, <colgroup> tables, and @page running headers/footers",
+      "fixture": "fixtures/93_saas_annual_report_multipage.json"
+    },
+    {
+      "id": "94_clinical_lab_panel_sup_sub_ranges",
+      "description": "Clinical diagnostic chemistry panel combining <sup>/<sub> medical units (10^9/L, CO2, Ca2+), <colgroup> column widths, caption-side: bottom accreditation footer, and SVG range plots",
+      "fixture": "fixtures/94_clinical_lab_panel_sup_sub_ranges.json"
+    },
+    {
+      "id": "95_airline_boarding_pass_gradient_barcode",
+      "description": "Landscape airline boarding pass combining multi-stop linear-gradient header, radial-gradient loyalty emblem, rotated PRIORITY badge, dashed tear line, and vector barcode",
+      "fixture": "fixtures/95_airline_boarding_pass_gradient_barcode.json"
+    },
+    {
+      "id": "96_academic_diploma_certificate_radial_seal",
+      "description": "Landscape academic achievement diploma with ornamental double borders, native Type 3 radial-gradient gold seal, rotated official stamp, and wide-tracked serif typography",
+      "fixture": "fixtures/96_academic_diploma_certificate_radial_seal.json"
+    },
+    {
+      "id": "97_real_estate_property_brochure_grid_gradients",
+      "description": "Luxury real estate brochure combining linear-gradient & radial-gradient callout cards, <dl> property specs, strikethrough reduced price with text-decoration-color, and 2-column copy",
+      "fixture": "fixtures/97_real_estate_property_brochure_grid_gradients.json"
+    },
+    {
+      "id": "98_ecommerce_wholesale_catalog_discounts",
+      "description": "Wholesale seasonal catalog with overflow: hidden rotated SALE corner ribbons, strikethrough MSRP pricing with custom text-decoration-color, <colgroup> order table, and <dl> shipping terms",
+      "fixture": "fixtures/98_ecommerce_wholesale_catalog_discounts.json"
+    },
+    {
+      "id": "99_engineering_rfc_spec_dl_lists_sup",
+      "description": "2-page engineering RFC specification with <dl> glossary, nested mixed list-style-type outlines, <sup>/<sub> algorithmic notation, text-indent abstracts, and internal #id anchors",
+      "fixture": "fixtures/99_engineering_rfc_spec_dl_lists_sup.json"
+    },
+    {
+      "id": "100_quarterly_tax_filing_colgroup_watermark",
+      "description": "2-page quarterly corporate tax schedule combining diagonal DRAFT watermark across all pages, <colgroup> column widths, top & bottom captions, repeating thead/tfoot, and page counters",
+      "fixture": "fixtures/100_quarterly_tax_filing_colgroup_watermark.json"
+    },
+    {
+      "id": "101_pharmaceutical_dosage_guide_sub_sup_dl",
+      "description": "Pharmaceutical prescribing monograph combining chemical formulas (C8H9NO2, mg/m2), multi-stop warning gradient banner, <colgroup> dosing matrix, and <dl> clinical pharmacology",
+      "fixture": "fixtures/101_pharmaceutical_dosage_guide_sub_sup_dl.json"
+    },
+    {
+      "id": "102_executive_conference_badge_and_schedule",
+      "description": "Conference speaker pass & track schedule combining radial-gradient header, rotated VIP SPEAKER ribbon, word-spacing & text-transform typography, and <colgroup> timetable",
+      "fixture": "fixtures/102_executive_conference_badge_and_schedule.json"
     }
   ]
 }

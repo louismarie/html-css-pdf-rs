@@ -371,6 +371,7 @@ pub fn render_svg(
     box_h: f64,
     fonts: &FontRegistry,
     inherited_color: Color,
+    inherited_family: Family,
 ) -> Vec<Item> {
     if box_w <= 0.0 || box_h <= 0.0 {
         return Vec::new();
@@ -405,6 +406,7 @@ pub fn render_svg(
     let mut state = SvgState {
         transform: root_m,
         color: inherited_color,
+        font_family: inherited_family,
         ..SvgState::default()
     };
     apply_presentation_attrs(doc, svg_node, &mut state);
@@ -1859,6 +1861,7 @@ mod tests {
             h,
             &FontRegistry::empty(),
             Color::BLACK,
+            Family::Sans,
         );
         let paths = items
             .iter()

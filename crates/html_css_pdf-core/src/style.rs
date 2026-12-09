@@ -22,11 +22,48 @@ pub struct GradientStop {
     pub pos: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LinearDirection {
+    /// Explicit CSS angle in degrees (`0` = to top, `90` = to right, `180` = to bottom).
+    Angle(f64),
+    /// Corner keyword (`to bottom right`, `to top left`, etc.) whose angle depends on box aspect ratio.
+    Corner { dx: f64, dy: f64 },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearGradient {
-    /// CSS linear-gradient angle in degrees (`0` = to top, `90` = to right, `180` = to bottom).
-    pub angle_deg: f64,
+    pub direction: LinearDirection,
     pub stops: Vec<GradientStop>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadialShape {
+    Circle,
+    Ellipse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RadialSize {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    Explicit(Len, Option<Len>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RadialGradient {
+    pub shape: RadialShape,
+    pub size: RadialSize,
+    pub center_x: Len,
+    pub center_y: Len,
+    pub stops: Vec<GradientStop>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CssGradient {
+    Linear(LinearGradient),
+    Radial(RadialGradient),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +82,8 @@ pub enum TransformOp {
     Translate(Len, Len),
     Scale(f64, f64),
     Rotate(f64),
+    Skew(f64, f64),
+    Matrix([f64; 6]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -223,6 +262,13 @@ pub enum VAlign {
     Super,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptionSide {
+    #[default]
+    Top,
+    Bottom,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStyle {
     None,
@@ -260,7 +306,7 @@ pub struct ComputedStyle {
     pub display: Display,
     pub color: Color,
     pub background: Option<Color>,
-    pub background_gradient: Option<LinearGradient>,
+    pub background_gradient: Option<CssGradient>,
     pub background_image_url: Option<String>,
     pub background_size: BackgroundSize,
     pub background_position: (Len, Len),
@@ -285,7 +331,10 @@ pub struct ComputedStyle {
     pub underline: bool,
     pub line_through: bool,
     pub overline: bool,
+    pub text_decoration_color: Option<Color>,
     pub letter_spacing: f64,
+    pub word_spacing: f64,
+    pub caption_side: CaptionSide,
     pub text_overflow_ellipsis: bool,
     pub margin: [Len; 4],
     pub padding: [Len; 4],
@@ -381,7 +430,10 @@ impl Default for ComputedStyle {
             underline: false,
             line_through: false,
             overline: false,
+            text_decoration_color: None,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
+            caption_side: CaptionSide::Top,
             text_overflow_ellipsis: false,
             margin: [Len::Pt(0.0); 4],
             padding: [Len::Pt(0.0); 4],
@@ -603,7 +655,10 @@ const INHERITED: &[&str] = &[
     "border-collapse",
     "border-spacing",
     "text-decoration-line",
+    "text-decoration-color",
     "letter-spacing",
+    "word-spacing",
+    "caption-side",
     "page",
 ];
 
@@ -716,7 +771,9 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
                     after_slash = true;
                     continue;
                 }
-                if (cl.starts_with("linear-gradient(") || cl.starts_with("url("))
+                if (cl.starts_with("linear-gradient(")
+                    || cl.starts_with("radial-gradient(")
+                    || cl.starts_with("url("))
                     && cl.ends_with(')')
                 {
                     image = trimmed.to_string();
@@ -859,7 +916,39 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             }
             out
         }
-        "text-decoration" => vec![("text-decoration-line".into(), lower)],
+        "text-decoration" => {
+            if matches!(lower.as_str(), "inherit" | "initial" | "unset") {
+                return vec![
+                    ("text-decoration-line".into(), lower.clone()),
+                    ("text-decoration-color".into(), lower),
+                ];
+            }
+            let mut lines: Vec<String> = Vec::new();
+            let mut dec_color: Option<String> = None;
+            for comp in split_components(value) {
+                let cl = comp.trim().to_ascii_lowercase();
+                match cl.as_str() {
+                    "none" | "underline" | "line-through" | "overline" => lines.push(cl),
+                    "solid" | "double" | "dotted" | "dashed" | "wavy" | "auto" | "from-font" => {}
+                    _ => {
+                        if parse_color(comp.trim(), Color::BLACK).is_some() || cl == "currentcolor"
+                        {
+                            dec_color = Some(comp.trim().to_string());
+                        }
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            if !lines.is_empty() {
+                out.push(("text-decoration-line".into(), lines.join(" ")));
+            } else if dec_color.is_none() {
+                out.push(("text-decoration-line".into(), lower));
+            }
+            if let Some(c) = dec_color {
+                out.push(("text-decoration-color".into(), c));
+            }
+            out
+        }
         "font" => expand_font(value),
         "page-break-before" => vec![("break-before".into(), lower)],
         "page-break-after" => vec![("break-after".into(), lower)],
@@ -1599,8 +1688,52 @@ pub fn compute_all_with_fonts(
         // Custom properties first (resolved at computed-value time with cycle detection).
         let vars = resolve_element_vars(&parent_style.vars, &entries);
         // Expand shorthands with var() substitution, last wins.
+        // Apply HTML presentational hints (`col width`, `ol/ul type`) right after UA rules
+        // so author stylesheets and inline styles always take precedence.
         specified.clear();
+        let mut hints_applied = false;
+        let apply_html_hints = |sp: &mut BTreeMap<String, String>| {
+            if matches!(tag, "col" | "colgroup") {
+                if let Some(w) = doc
+                    .attr(id, "width")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let css_w = if w.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                        format!("{w}px")
+                    } else {
+                        w.to_string()
+                    };
+                    sp.insert("width".into(), css_w);
+                }
+            } else if tag == "ol" {
+                if let Some(t) = doc.attr(id, "type").map(str::trim) {
+                    let ls = match t {
+                        "1" => Some("decimal"),
+                        "a" => Some("lower-alpha"),
+                        "A" => Some("upper-alpha"),
+                        "i" => Some("lower-roman"),
+                        "I" => Some("upper-roman"),
+                        _ => None,
+                    };
+                    if let Some(ls) = ls {
+                        sp.insert("list-style-type".into(), ls.into());
+                    }
+                }
+            } else if tag == "ul" {
+                if let Some(t) = doc.attr(id, "type").map(str::trim) {
+                    let tl = t.to_ascii_lowercase();
+                    if matches!(tl.as_str(), "disc" | "circle" | "square") {
+                        sp.insert("list-style-type".into(), tl);
+                    }
+                }
+            }
+        };
         for e in &entries {
+            if !hints_applied && e.origin > 0 {
+                apply_html_hints(&mut specified);
+                hints_applied = true;
+            }
             if e.decl.name.starts_with("--") {
                 continue;
             }
@@ -1623,6 +1756,9 @@ pub fn compute_all_with_fonts(
                     }
                 }
             }
+        }
+        if !hints_applied {
+            apply_html_hints(&mut specified);
         }
         let is_root = id == doc.html;
         let mut cs = compute(
@@ -1783,52 +1919,9 @@ fn parse_grid_span(v: &str) -> usize {
     1
 }
 
-/// Parse `linear-gradient([angle | to <side-or-corner>,] <color-stop>, ...)`.
-fn parse_linear_gradient(v: &str, current: Color) -> Option<LinearGradient> {
-    let trimmed = v.trim();
-    let low = trimmed.to_ascii_lowercase();
-    if !low.starts_with("linear-gradient(") || !trimmed.ends_with(')') {
-        return None;
-    }
-    let inner = trimmed.get(16..trimmed.len().saturating_sub(1))?;
-    let raw_parts = split_commas(inner);
-    if raw_parts.len() < 2 {
-        return None;
-    }
-
-    let mut angle_deg = 180.0;
-    let mut stop_start = 0usize;
-    let first = raw_parts.first()?.trim();
-    let first_low = first.to_ascii_lowercase();
-    if let Some(ang) = parse_angle_deg(&first_low) {
-        angle_deg = ang;
-        stop_start = 1;
-    } else if let Some(dir) = first_low.strip_prefix("to ") {
-        let words: Vec<&str> = dir.split_whitespace().collect();
-        let mut dx = 0.0f64;
-        let mut dy = 0.0f64;
-        let mut ok = !words.is_empty();
-        for w in words {
-            match w {
-                "top" => dy -= 1.0,
-                "bottom" => dy += 1.0,
-                "left" => dx -= 1.0,
-                "right" => dx += 1.0,
-                _ => ok = false,
-            }
-        }
-        if ok && (dx != 0.0 || dy != 0.0) {
-            // CSS angle: 0deg = (0, -1) up, 90deg = (1, 0) right, 180deg = (0, 1) down.
-            angle_deg = dx.atan2(-dy).to_degrees();
-            if angle_deg < 0.0 {
-                angle_deg += 360.0;
-            }
-            stop_start = 1;
-        }
-    }
-
+fn parse_gradient_stops(raw_stops: &[String], current: Color) -> Option<Vec<GradientStop>> {
     let mut parsed: Vec<(Color, Option<f64>)> = Vec::new();
-    for raw_stop in raw_parts.get(stop_start..).unwrap_or(&[]) {
+    for raw_stop in raw_stops {
         let comps = split_components(raw_stop.trim());
         if comps.is_empty() {
             continue;
@@ -1838,14 +1931,19 @@ fn parse_linear_gradient(v: &str, current: Color) -> Option<LinearGradient> {
             Some(None) => Color::WHITE,
             None => return None,
         };
-        let pos = comps.get(1).and_then(|p| {
+        let parse_pos = |p: &str| -> Option<f64> {
             p.trim()
                 .strip_suffix('%')
                 .and_then(|n| n.trim().parse::<f64>().ok())
                 .filter(|x| x.is_finite())
                 .map(|x| (x / 100.0).clamp(0.0, 1.0))
-        });
-        parsed.push((color, pos));
+        };
+        let pos1 = comps.get(1).and_then(|p| parse_pos(p));
+        let pos2 = comps.get(2).and_then(|p| parse_pos(p));
+        parsed.push((color, pos1));
+        if let Some(p2) = pos2 {
+            parsed.push((color, Some(p2)));
+        }
     }
 
     if parsed.len() < 2 {
@@ -1898,15 +1996,168 @@ fn parse_linear_gradient(v: &str, current: Color) -> Option<LinearGradient> {
         i = end;
     }
 
-    let stops = parsed
-        .into_iter()
-        .map(|(color, pos)| GradientStop {
-            color,
-            pos: pos.unwrap_or(0.0).clamp(0.0, 1.0),
-        })
-        .collect();
+    Some(
+        parsed
+            .into_iter()
+            .map(|(color, pos)| GradientStop {
+                color,
+                pos: pos.unwrap_or(0.0).clamp(0.0, 1.0),
+            })
+            .collect(),
+    )
+}
 
-    Some(LinearGradient { angle_deg, stops })
+/// Parse `linear-gradient([angle | to <side-or-corner>,] <color-stop>, ...)`.
+fn parse_linear_gradient(v: &str, current: Color) -> Option<LinearGradient> {
+    let trimmed = v.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if !low.starts_with("linear-gradient(") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let inner = trimmed.get(16..trimmed.len().saturating_sub(1))?;
+    let raw_parts = split_commas(inner);
+    if raw_parts.len() < 2 {
+        return None;
+    }
+
+    let mut direction = LinearDirection::Angle(180.0);
+    let mut stop_start = 0usize;
+    let first = raw_parts.first()?.trim();
+    let first_low = first.to_ascii_lowercase();
+    if let Some(ang) = parse_angle_deg(&first_low) {
+        direction = LinearDirection::Angle(ang);
+        stop_start = 1;
+    } else if let Some(dir) = first_low.strip_prefix("to ") {
+        let words: Vec<&str> = dir.split_whitespace().collect();
+        let mut dx = 0.0f64;
+        let mut dy = 0.0f64;
+        let mut ok = !words.is_empty();
+        for w in words {
+            match w {
+                "top" => dy -= 1.0,
+                "bottom" => dy += 1.0,
+                "left" => dx -= 1.0,
+                "right" => dx += 1.0,
+                _ => ok = false,
+            }
+        }
+        if ok && (dx != 0.0 || dy != 0.0) {
+            if dx != 0.0 && dy != 0.0 {
+                direction = LinearDirection::Corner { dx, dy };
+            } else {
+                let mut angle_deg = dx.atan2(-dy).to_degrees();
+                if angle_deg < 0.0 {
+                    angle_deg += 360.0;
+                }
+                direction = LinearDirection::Angle(angle_deg);
+            }
+            stop_start = 1;
+        }
+    }
+
+    let stops = parse_gradient_stops(raw_parts.get(stop_start..).unwrap_or(&[]), current)?;
+    Some(LinearGradient { direction, stops })
+}
+
+/// Parse `radial-gradient([ [ <shape> || <size> ] [ at <position> ]? , ]? <color-stop>, ...)`.
+fn parse_radial_gradient(v: &str, current: Color, em: f64, rem: f64) -> Option<RadialGradient> {
+    let trimmed = v.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if !low.starts_with("radial-gradient(") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let inner = trimmed.get(16..trimmed.len().saturating_sub(1))?;
+    let raw_parts = split_commas(inner);
+    if raw_parts.len() < 2 {
+        return None;
+    }
+
+    let mut shape: Option<RadialShape> = None;
+    let mut size: Option<RadialSize> = None;
+    let mut center_x = Len::Percent(50.0);
+    let mut center_y = Len::Percent(50.0);
+    let mut stop_start = 0usize;
+
+    let first = raw_parts.first()?.trim();
+    let first_comps = split_components(first);
+    let first_is_color = first_comps
+        .first()
+        .is_some_and(|tok| parse_color(tok, current).is_some());
+
+    if !first_is_color && !first_comps.is_empty() {
+        // Split optional `at <position>` suffix.
+        let at_idx = first_comps
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case("at"));
+        let head = match at_idx {
+            Some(i) => first_comps.get(..i).unwrap_or(&[]),
+            None => first_comps.as_slice(),
+        };
+        let pos_slice = match at_idx {
+            Some(i) => first_comps.get(i + 1..).unwrap_or(&[]),
+            None => &[],
+        };
+        if !pos_slice.is_empty() {
+            let pos_str = pos_slice.join(" ");
+            if let Some(o) = parse_transform_origin(&pos_str, em, rem) {
+                center_x = o.x;
+                center_y = o.y;
+            }
+        }
+        let mut explicit_lens: Vec<Len> = Vec::new();
+        let mut valid_prelude = at_idx.is_some() || !head.is_empty();
+        for tok in head {
+            match tok.to_ascii_lowercase().as_str() {
+                "circle" => shape = Some(RadialShape::Circle),
+                "ellipse" => shape = Some(RadialShape::Ellipse),
+                "closest-side" => size = Some(RadialSize::ClosestSide),
+                "farthest-side" => size = Some(RadialSize::FarthestSide),
+                "closest-corner" => size = Some(RadialSize::ClosestCorner),
+                "farthest-corner" => size = Some(RadialSize::FarthestCorner),
+                other => {
+                    if let Some(l) = parse_length(other, em, rem) {
+                        explicit_lens.push(l);
+                    } else {
+                        valid_prelude = false;
+                    }
+                }
+            }
+        }
+        if !explicit_lens.is_empty() {
+            let l1 = explicit_lens.first().copied().unwrap_or(Len::Auto);
+            let l2 = explicit_lens.get(1).copied();
+            size = Some(RadialSize::Explicit(l1, l2));
+            if shape.is_none() {
+                shape = Some(if l2.is_some() {
+                    RadialShape::Ellipse
+                } else {
+                    RadialShape::Circle
+                });
+            }
+        }
+        if valid_prelude {
+            stop_start = 1;
+        }
+    }
+
+    let stops = parse_gradient_stops(raw_parts.get(stop_start..).unwrap_or(&[]), current)?;
+    Some(RadialGradient {
+        shape: shape.unwrap_or(RadialShape::Ellipse),
+        size: size.unwrap_or(RadialSize::FarthestCorner),
+        center_x,
+        center_y,
+        stops,
+    })
+}
+
+fn parse_css_gradient(v: &str, current: Color, em: f64, rem: f64) -> Option<CssGradient> {
+    if let Some(lg) = parse_linear_gradient(v, current) {
+        return Some(CssGradient::Linear(lg));
+    }
+    if let Some(rg) = parse_radial_gradient(v, current, em, rem) {
+        return Some(CssGradient::Radial(rg));
+    }
+    None
 }
 
 fn parse_box_shadows(v: &str, em: f64, rem: f64, current: Color) -> Vec<BoxShadow> {
@@ -1955,6 +2206,16 @@ fn parse_box_shadows(v: &str, em: f64, rem: f64, current: Color) -> Vec<BoxShado
     out
 }
 
+fn parse_scale_factor(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if let Some(pct) = t.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        return v.is_finite().then_some(v / 100.0);
+    }
+    let v: f64 = t.parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
 fn parse_transform(v: &str, em: f64, rem: f64) -> Vec<TransformOp> {
     let trimmed = v.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
@@ -1977,34 +2238,21 @@ fn parse_transform(v: &str, em: f64, rem: f64) -> Vec<TransformOp> {
                 }
             }
             "scale" => {
-                if let Some(sx) = args
-                    .first()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|n| n.is_finite())
-                {
+                if let Some(sx) = args.first().and_then(|s| parse_scale_factor(s)) {
                     let sy = args
                         .get(1)
-                        .and_then(|s| s.parse::<f64>().ok())
-                        .filter(|n| n.is_finite())
+                        .and_then(|s| parse_scale_factor(s))
                         .unwrap_or(sx);
                     ops.push(TransformOp::Scale(sx, sy));
                 }
             }
             "scalex" => {
-                if let Some(sx) = args
-                    .first()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|n| n.is_finite())
-                {
+                if let Some(sx) = args.first().and_then(|s| parse_scale_factor(s)) {
                     ops.push(TransformOp::Scale(sx, 1.0));
                 }
             }
             "scaley" => {
-                if let Some(sy) = args
-                    .first()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .filter(|n| n.is_finite())
-                {
+                if let Some(sy) = args.first().and_then(|s| parse_scale_factor(s)) {
                     ops.push(TransformOp::Scale(1.0, sy));
                 }
             }
@@ -2025,6 +2273,31 @@ fn parse_transform(v: &str, em: f64, rem: f64) -> Vec<TransformOp> {
             "translatey" => {
                 if let Some(ty) = args.first().and_then(|s| parse_length(s, em, rem)) {
                     ops.push(TransformOp::Translate(Len::Pt(0.0), ty));
+                }
+            }
+            "skew" => {
+                if let Some(ax) = args.first().and_then(|s| parse_angle_deg(s)) {
+                    let ay = args.get(1).and_then(|s| parse_angle_deg(s)).unwrap_or(0.0);
+                    ops.push(TransformOp::Skew(ax, ay));
+                }
+            }
+            "skewx" => {
+                if let Some(ax) = args.first().and_then(|s| parse_angle_deg(s)) {
+                    ops.push(TransformOp::Skew(ax, 0.0));
+                }
+            }
+            "skewy" => {
+                if let Some(ay) = args.first().and_then(|s| parse_angle_deg(s)) {
+                    ops.push(TransformOp::Skew(0.0, ay));
+                }
+            }
+            "matrix" if args.len() == 6 => {
+                let nums: Vec<f64> = args
+                    .iter()
+                    .filter_map(|s| s.parse::<f64>().ok().filter(|n| n.is_finite()))
+                    .collect();
+                if let [a, b, c, d, e, f] = nums.as_slice() {
+                    ops.push(TransformOp::Matrix([*a, *b, *c, *d, *e * PX, *f * PX]));
                 }
             }
             _ => {}
@@ -2067,8 +2340,18 @@ fn parse_transform_origin(v: &str, em: f64, rem: f64) -> Option<TransformOrigin>
         };
     }
     let second = parts.get(1)?;
-    let x = parse_axis(first, true).unwrap_or(Len::Percent(50.0));
-    let y = parse_axis(second, false).unwrap_or(Len::Percent(50.0));
+    let f_low = first.trim().to_ascii_lowercase();
+    let s_low = second.trim().to_ascii_lowercase();
+    let reversed_kw = matches!(f_low.as_str(), "top" | "bottom")
+        && matches!(s_low.as_str(), "left" | "right" | "center")
+        || (f_low == "center" && matches!(s_low.as_str(), "left" | "right"));
+    let (x_tok, y_tok) = if reversed_kw {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let x = parse_axis(x_tok, true)?;
+    let y = parse_axis(y_tok, false)?;
     Some(TransformOrigin { x, y })
 }
 
@@ -2099,7 +2382,10 @@ fn compute(
         underline: parent.underline,
         line_through: parent.line_through,
         overline: parent.overline,
+        text_decoration_color: parent.text_decoration_color,
         letter_spacing: parent.letter_spacing,
+        word_spacing: parent.word_spacing,
+        caption_side: parent.caption_side,
         border_collapse: parent.border_collapse,
         border_spacing: parent.border_spacing,
         list_style: parent.list_style,
@@ -2261,8 +2547,13 @@ fn compute(
         };
     }
     if let Some(v) = get("text-indent") {
-        if let Some(l) = len(&v) {
-            cs.text_indent = l;
+        let l = v.to_ascii_lowercase();
+        if l == "inherit" {
+            cs.text_indent = parent.text_indent;
+        } else if l == "initial" {
+            cs.text_indent = Len::Pt(0.0);
+        } else if let Some(parsed) = len(&v) {
+            cs.text_indent = parsed;
         }
     }
     if let Some(v) = get("white-space") {
@@ -2305,6 +2596,18 @@ fn compute(
             }
         }
     }
+    if let Some(v) = get("text-decoration-color") {
+        let l = v.to_ascii_lowercase();
+        match l.as_str() {
+            "inherit" => cs.text_decoration_color = parent.text_decoration_color,
+            "initial" | "currentcolor" => cs.text_decoration_color = None,
+            _ => {
+                if let Some(c_opt) = parse_color(&v, cs.color) {
+                    cs.text_decoration_color = c_opt;
+                }
+            }
+        }
+    }
     if let Some(v) = get("letter-spacing") {
         let l = v.to_ascii_lowercase();
         match l.as_str() {
@@ -2316,6 +2619,25 @@ fn compute(
                 }
             }
         }
+    }
+    if let Some(v) = get("word-spacing") {
+        let l = v.to_ascii_lowercase();
+        match l.as_str() {
+            "inherit" => cs.word_spacing = parent.word_spacing,
+            "normal" | "initial" => cs.word_spacing = 0.0,
+            _ => {
+                if let Some(Len::Pt(p)) = len(&l) {
+                    cs.word_spacing = p;
+                }
+            }
+        }
+    }
+    if let Some(v) = get("caption-side") {
+        cs.caption_side = match v.to_ascii_lowercase().as_str() {
+            "inherit" => parent.caption_side,
+            "bottom" => CaptionSide::Bottom,
+            _ => CaptionSide::Top,
+        };
     }
     if let Some(v) = get("text-overflow") {
         let l = v.to_ascii_lowercase();
@@ -2776,7 +3098,7 @@ fn compute(
         } else if low == "inherit" {
             cs.background_gradient = parent.background_gradient.clone();
             cs.background_image_url = parent.background_image_url.clone();
-        } else if let Some(grad) = parse_linear_gradient(&v, cs.color) {
+        } else if let Some(grad) = parse_css_gradient(&v, cs.color, em, rem) {
             cs.background_gradient = Some(grad);
             cs.background_image_url = None;
         } else if let Some(url) = css::extract_first_url(&v) {

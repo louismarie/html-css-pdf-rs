@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Master Services Agreement</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Georgia, \"Times New Roman\", serif; font-size: 9.4pt; color: #0f172a; margin: 0; line-height: 1.42; }\nh1 { font-size: 14.5pt; text-align: center; text-transform: uppercase; letter-spacing: 1pt; border-bottom: 1.5pt solid #0f172a; padding-bottom: 6pt; margin: 0 0 10pt 0; }\nol.u-rom { list-style-type: upper-roman; padding-left: 24pt; }\nol.u-alp { list-style-type: upper-alpha; padding-left: 22pt; }\nol.dec { list-style-type: decimal; padding-left: 22pt; }\nol.l-alp { list-style-type: lower-alpha; padding-left: 22pt; }\nol.l-rom { list-style-type: lower-roman; padding-left: 22pt; }\nul.disc { list-style-type: disc; padding-left: 22pt; }\nul.circ { list-style-type: circle; padding-left: 22pt; }\nul.sq { list-style-type: square; padding-left: 22pt; }\nul.none { list-style-type: none; padding-left: 10pt; border-left: 2pt solid #cbd5e1; color: #475569; }\nli { margin-bottom: 3pt; }\n</style></head><body>\n<h1>Master Software Services Agreement</h1>\n<ol class=\"u-rom\">\n  <li><strong>Scope of License &amp; Deliverables</strong>\n    <ol class=\"u-alp\">\n      <li>Grant of Production Runtime Rights\n        <ol class=\"dec\">\n          <li>Deployment across containerized Linux microservices.</li>\n          <li>Sub-components authorized under this schedule:\n            <ol class=\"l-alp\">\n              <li>Deterministic layout engine binary;</li>\n              <li>Embedded TrueType subsetting module:\n                <ol class=\"l-rom\">\n                  <li>Standard Latin &amp; European glyph planes;</li>\n                  <li>PDF/A-3b XMP metadata generator.</li>\n                </ol>\n              </li>\n            </ol>\n          </li>\n        </ol>\n      </li>\n      <li>Excluded Uses &amp; Security Boundaries</li>\n    </ol>\n  </li>\n  <li><strong>Operational Guarantees</strong>\n    <ul class=\"disc\">\n      <li>Availability targets verified monthly\n        <ul class=\"circ\">\n          <li>Automated failover within 30 seconds\n            <ul class=\"sq\">\n              <li>Zero state persisted on local disk</li>\n              <li>Strict memory ceiling enforcement</li>\n            </ul>\n          </li>\n        </ul>\n      </li>\n    </ul>\n  </li>\n  <li><strong>Notices &amp; Signatures</strong>\n    <ul class=\"none\">\n      <li>Notice Address: Legal Department, 100 Harbor Way, Suite 400</li>\n      <li>Effective Date: December 9, 2026</li>\n    </ul>\n  </li>\n</ol>\n</body></html>",
+  "expected_text_snippets": [
+    "MASTER SOFTWARE SERVICES AGREEMENT",
+    "I.",
+    "II.",
+    "III.",
+    "A.",
+    "B.",
+    "ii."
+  ]
+}

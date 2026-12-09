@@ -1,0 +1,19 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 1,
+  "expected_pdf_strings": [
+    "/ShadingType 3",
+    "cm"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Systems Summit 2026 — Speaker Pass</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.2pt; color: #0f172a; margin: 0; }\n.badge { position: relative; overflow: hidden; border: 1.5pt solid #1e3a8a; border-radius: 10pt; margin-bottom: 16pt; background: #ffffff; }\n.b-top { background: radial-gradient(ellipse at 20% 25%, #3b82f6 0%, #1e3a8a 60%, #0f172a 100%); color: #ffffff; padding: 16pt 18pt; }\n.b-top h1 { margin: 0 0 4pt 0; font-size: 16pt; letter-spacing: 1.2pt; word-spacing: 4pt; text-transform: uppercase; }\n.vip { position: absolute; top: 14pt; right: -28pt; width: 112pt; text-align: center; background: #f59e0b; color: #0f172a; font-weight: bold; font-size: 7.8pt; padding: 3pt 0; transform: rotate(45deg); }\n.b-body { padding: 12pt 18pt; display: flex; justify-content: space-between; align-items: center; }\n.name { font-size: 15pt; font-weight: bold; text-transform: capitalize; }\ntable { width: 100%; border-collapse: collapse; }\ncaption { text-align: left; font-weight: bold; color: #1e3a8a; padding: 4pt 0; }\nth, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; }\nth { background: #f1f5f9; text-align: left; font-size: 8.4pt; }\n</style></head><body>\n<div class=\"badge\">\n  <div class=\"vip\">VIP SPEAKER</div>\n  <div class=\"b-top\">\n    <h1>systems engineering summit 2026</h1>\n    <div style=\"color:#bfdbfe;font-size:9pt;\">Zurich Convention Center · December 9–11, 2026</div>\n  </div>\n  <div class=\"b-body\">\n    <div><div class=\"name\">elena rostova</div><div style=\"color:#475569;\">Principal Compiler Architect · Keynote Track</div></div>\n    <div style=\"text-align:right;font-family:'Courier New',monospace;font-weight:bold;color:#1e3a8a;\">BADGE #SPK-204</div>\n  </div>\n</div>\n<table>\n  <caption>Personal Speaker Timetable — Day 1</caption>\n  <colgroup><col style=\"width: 18%;\"><col style=\"width: 48%;\"><col style=\"width: 18%;\"><col style=\"width: 16%;\"></colgroup>\n  <thead><tr><th>Time</th><th>Session Title</th><th>Hall</th><th>Role</th></tr></thead>\n  <tbody>\n    <tr><td>09:00 – 09:45</td><td>Opening Keynote: Zero-Unsafe Document Compilers</td><td>Main Auditorium</td><td>Keynote</td></tr>\n    <tr><td>11:15 – 12:00</td><td>Native PDF Shading &amp; Matrix Graphics Pipelines</td><td>Room B2</td><td>Panelist</td></tr>\n    <tr><td>14:30 – 15:15</td><td>Sub-2ms Rendering Benchmarks &amp; Memory Envelopes</td><td>Workshop Lab 1</td><td>Host</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "SYSTEMS ENGINEERING SUMMIT 2026",
+    "Elena Rostova",
+    "BADGE #SPK-204",
+    "Personal Speaker Timetable"
+  ]
+}

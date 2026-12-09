@@ -1080,6 +1080,55 @@ print(f"{elapsed_ms:.3f} {ru.ru_maxrss / 1024.0:.2f}")
     Some((ms, rss))
 }
 
+fn build_100page_enterprise_book_html() -> String {
+    use std::fmt::Write as _;
+    let mut html = String::with_capacity(220_000);
+    html.push_str(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>FY2026 100-Page Enterprise Financial Book</title><style>
+@page {
+  size: A4; margin: 16mm 14mm;
+  @top-left { content: "ENTERPRISE FINANCIAL LEDGER — FY2026"; font-size: 7.5pt; color: #64748b; }
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; font-weight: bold; color: #0f172a; }
+}
+body { font-family: Helvetica, Arial, sans-serif; font-size: 8.4pt; color: #0f172a; margin: 0; }
+.sec { break-before: page; }
+.sec.first { break-before: auto; }
+.banner { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0284c7 100%); color: #ffffff; border-radius: 5pt; padding: 8pt 12pt; margin-bottom: 8pt; display: flex; justify-content: space-between; align-items: center; }
+.banner h2 { margin: 0; font-size: 11.5pt; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border-bottom: 1px solid #e2e8f0; padding: 3.8pt 5pt; text-align: left; }
+thead th { background: #1e293b; color: #ffffff; font-size: 7.6pt; text-transform: uppercase; }
+tfoot td { background: #f8fafc; font-weight: bold; border-top: 1.5pt solid #1e3a8a; }
+.num { text-align: right; }
+</style></head><body>"#,
+    );
+    for page in 1..=100usize {
+        let cls = if page == 1 { "sec first" } else { "sec" };
+        let _ = write!(
+            html,
+            r#"<div class="{cls}"><div class="banner"><h2>Cost Center Ledger #{page:03} — Region EU-{:02}</h2><div style="font-size:8pt;color:#bae6fd;">FY2026 Audited Statement</div></div><table><colgroup><col style="width:14%;"><col style="width:46%;"><col style="width:12%;"><col style="width:14%;"><col style="width:14%;"></colgroup><thead><tr><th>Acct</th><th>Ledger Entry Description</th><th class="num">Units</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>"#,
+            (page % 12) + 1
+        );
+        let mut total = 0.0f64;
+        for r in 1..=20usize {
+            let units = (r % 7) + 1;
+            let rate = 45.0 + ((page + r) % 15) as f64 * 12.5;
+            let amt = units as f64 * rate;
+            total += amt;
+            let _ = write!(
+                html,
+                r#"<tr><td>CC-{page:03}-{r:02}</td><td>Enterprise Infrastructure &amp; Compliance Line #{r:02}</td><td class="num">{units}</td><td class="num">{rate:.2} €</td><td class="num">{amt:.2} €</td></tr>"#
+            );
+        }
+        let _ = write!(
+            html,
+            r#"</tbody><tfoot><tr><td colspan="4">Cost Center #{page:03} Period Subtotal</td><td class="num">{total:.2} €</td></tr></tfoot></table></div>"#
+        );
+    }
+    html.push_str("</body></html>");
+    html
+}
+
 fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
     let invoice: Fixture = serde_json::from_str(&fs::read_to_string(
         "parity/fixtures/01_a4_invoice_table.json",
@@ -1159,10 +1208,63 @@ fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Benchmark 2c: 100-page enterprise financial book / catalog stress benchmark
+    let book100_html = build_100page_enterprise_book_html();
+    let t100 = Instant::now();
+    let mut bytes100 = 0usize;
+    let mut pages100 = 0usize;
+    let mut last_book100_pdf = Vec::new();
+    for _ in 0..3 {
+        let art = render_html_to_pdf_with_cache(&book100_html, &opts, &cache)?;
+        bytes100 = art.bytes.len();
+        pages100 = art.page_count;
+        last_book100_pdf = art.bytes;
+    }
+    let mean100_ms = (t100.elapsed().as_secs_f64() * 1000.0) / 3.0;
+
     // 3. Process-level comparison: CLI binary vs real headless Chromium (if installed)
     let work_dir = PathBuf::from("parity/tmp/bench");
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(&work_dir)?;
+
+    let book100_html_path = work_dir.join("book100.html");
+    let book100_pdf_path = work_dir.join("book100.pdf");
+    fs::write(&book100_html_path, &book100_html)?;
+    fs::write(&book100_pdf_path, &last_book100_pdf)?;
+    let rust_cli_book100 =
+        measure_cli_peak_rss_mb(&book100_html_path, &work_dir.join("rust_book100.pdf"));
+
+    let poppler_info = SysCommand::new("pdfinfo").arg(&book100_pdf_path).output();
+    let poppler_text = SysCommand::new("pdftotext")
+        .arg(&book100_pdf_path)
+        .arg("-")
+        .output();
+    let poppler_zero_stderr = poppler_info
+        .as_ref()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stderr).trim().is_empty())
+        && poppler_text.as_ref().is_ok_and(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stderr).trim().is_empty()
+        });
+    if pages100 != 100 || !poppler_zero_stderr {
+        return Err(format!(
+            "100-page enterprise book benchmark failed validation: pages={pages100}, poppler_zero_stderr={poppler_zero_stderr}"
+        )
+        .into());
+    }
+    println!("\n=== Benchmark 2c: 100-Page Enterprise Financial Book Stress (3x mean) ===");
+    println!(
+        "  Rust in-process: {:.3} ms ({} bytes, {} pages -> {:.3} ms/page) | Poppler zero-stderr: PASS",
+        mean100_ms,
+        bytes100,
+        pages100,
+        mean100_ms / pages100.max(1) as f64
+    );
+    if let Some((cli_ms, cli_rss)) = rust_cli_book100 {
+        println!(
+            "  Rust cold CLI:   {cli_ms:.2} ms ({:.3} ms/page) | peak RSS: {cli_rss:.2} MB",
+            cli_ms / pages100.max(1) as f64
+        );
+    }
 
     let inv_html = work_dir.join("invoice.html");
     let stress_html = work_dir.join("stress20.html");

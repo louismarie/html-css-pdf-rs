@@ -1,0 +1,18 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 1,
+  "expected_pdf_strings": [
+    "/ShadingType 2"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Clinical Prescribing Monograph</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; line-height: 1.44; }\n.warn { background: linear-gradient(90deg, #991b1b 0%, #dc2626 50%, #f97316 100%); color: #ffffff; border-radius: 6pt; padding: 10pt 14pt; margin-bottom: 12pt; }\nh1 { margin: 0 0 2pt 0; font-size: 15pt; }\ntable { width: 100%; border-collapse: collapse; margin: 10pt 0 12pt 0; caption-side: bottom; }\ncaption { text-align: left; font-size: 8pt; color: #475569; padding-top: 4pt; }\nth, td { border: 1px solid #cbd5e1; padding: 5pt 7pt; }\nth { background: #0f172a; color: #ffffff; text-align: left; font-size: 8.2pt; }\ndl { margin: 6pt 0; }\ndt { font-weight: bold; color: #1e3a8a; margin-top: 6pt; }\ndd { margin-left: 20pt; color: #334155; }\n</style></head><body>\n<div class=\"warn\">\n  <strong style=\"letter-spacing:1pt;\">BOXED CLINICAL SAFETY NOTICE</strong>\n  <div style=\"font-size:8.4pt;margin-top:2pt;\">Do not exceed maximum daily cumulative dosage of 4,000 mg in hepatic impairment patients.</div>\n</div>\n<h1>ACETAMINOPHEN INTRAVENOUS — MONOGRAPH</h1>\n<div style=\"color:#475569;margin-bottom:8pt;\">Molecular Formula: <strong>C<sub>8</sub>H<sub>9</sub>NO<sub>2</sub></strong> · Molar Mass: 151.16 g·mol<sup>-1</sup> · Osmolarity: 290 mOsm/L</div>\n<table>\n  <caption>Table 1: Body-surface-area (m<sup>2</sup>) adjusted intravenous infusion protocol (15-minute infusion).</caption>\n  <colgroup><col style=\"width: 30%;\"><col style=\"width: 22%;\"><col style=\"width: 24%;\"><col style=\"width: 24%;\"></colgroup>\n  <thead><tr><th>Patient Cohort</th><th>Single Dose</th><th>Interval</th><th>Max Daily Limit</th></tr></thead>\n  <tbody>\n    <tr><td>Adults ≥ 50 kg</td><td>1,000 mg</td><td>Every 6 hours</td><td>4,000 mg / 24h</td></tr>\n    <tr><td>Adults &lt; 50 kg</td><td>15 mg/kg</td><td>Every 6 hours</td><td>75 mg/kg (max 3.75 g)</td></tr>\n    <tr><td>Pediatric (2–12 yr)</td><td>450 mg/m<sup>2</sup></td><td>Every 6 hours</td><td>1,800 mg/m<sup>2</sup></td></tr>\n  </tbody>\n</table>\n<dl>\n  <dt>Pharmacokinetics (t<sub>½</sub>)</dt><dd>Mean elimination half-life t<sub>½</sub> = 2.4 hours; hepatic glucuronidation accounts for ~60% of clearance.</dd>\n  <dt>Contraindications</dt><dd>Severe active liver disease (Child-Pugh Class C) or documented hypersensitivity to C<sub>8</sub>H<sub>9</sub>NO<sub>2</sub>.</dd>\n</dl>\n</body></html>",
+  "expected_text_snippets": [
+    "BOXED CLINICAL SAFETY NOTICE",
+    "ACETAMINOPHEN INTRAVENOUS",
+    "Pharmacokinetics",
+    "Contraindications"
+  ]
+}

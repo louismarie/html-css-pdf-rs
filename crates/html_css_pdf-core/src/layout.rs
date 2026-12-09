@@ -20,10 +20,10 @@ use crate::fonts::{Family, FontKey};
 use crate::images::{self, DecodedImage};
 use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
-    Align, BackgroundSize, BorderStyle, BoxShadow, Clear, ComputedStyle, Display, Float,
-    GradientStop, GridTrack, Justify, LineHeight, LinearGradient, ListStyle, OverflowWrap,
-    Position, PseudoStyles, TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign,
-    WhiteSpace, WordBreak,
+    Align, BackgroundSize, BorderStyle, BoxShadow, CaptionSide, Clear, ComputedStyle, CssGradient,
+    Display, Float, GradientStop, GridTrack, Justify, LineHeight, LinearDirection, ListStyle,
+    OverflowWrap, Position, PseudoStyles, RadialShape, RadialSize, TextAlign, TextTransform,
+    TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -129,6 +129,18 @@ pub enum Item {
         angle_deg: f64,
         stops: Vec<GradientStop>,
     },
+    RadialGradient {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+        cx: f64,
+        cy: f64,
+        rx: f64,
+        ry: f64,
+        stops: Vec<GradientStop>,
+    },
     BoxShadow {
         x: f64,
         y: f64,
@@ -223,6 +235,12 @@ impl Item {
             | Item::Link { x, y, .. } => {
                 *x += dx;
                 *y += dy;
+            }
+            Item::RadialGradient { x, y, cx, cy, .. } => {
+                *x += dx;
+                *y += dy;
+                *cx += dx;
+                *cy += dy;
             }
             Item::Anchor { x, y, .. } => {
                 *x += dx;
@@ -368,7 +386,7 @@ pub struct Deco {
     pub x: f64,
     pub w: f64,
     pub bg: Option<Color>,
-    pub bg_gradient: Option<LinearGradient>,
+    pub bg_gradient: Option<CssGradient>,
     pub bg_image: Option<BgImageSpec>,
     pub box_shadows: Vec<BoxShadow>,
     pub widths: [f64; 4],
@@ -429,10 +447,22 @@ fn resolve_css_transform(
                 // CSS y-down clockwise rotation: x' = c*x - s*y, y' = s*x + c*y
                 [c, s, -s, c, 0.0, 0.0]
             }
+            TransformOp::Skew(ax, ay) => {
+                let tx = ax.to_radians().tan();
+                let ty = ay.to_radians().tan();
+                if !tx.is_finite() || !ty.is_finite() || tx.abs() > 1e4 || ty.abs() > 1e4 {
+                    continue;
+                }
+                [1.0, ty, tx, 1.0, 0.0, 0.0]
+            }
+            TransformOp::Matrix(mat) => mat,
         };
         m = mat_mul(m, step);
     }
     m = mat_mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy]);
+    if !m.iter().all(|v| v.is_finite() && v.abs() < 1e9) {
+        return None;
+    }
     let is_id = (m[0] - 1.0).abs() < 1e-6
         && m[1].abs() < 1e-6
         && m[2].abs() < 1e-6
@@ -610,6 +640,98 @@ fn push_background(out: &mut Vec<Item>, x: f64, y: f64, w: f64, h: f64, r: f64, 
             h,
             color: c,
         });
+    }
+}
+
+fn push_css_gradient(
+    out: &mut Vec<Item>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    grad: &CssGradient,
+) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    match grad {
+        CssGradient::Linear(lg) => {
+            if lg.stops.len() < 2 {
+                return;
+            }
+            let angle_deg = match lg.direction {
+                LinearDirection::Angle(deg) => deg,
+                LinearDirection::Corner { dx, dy } => {
+                    // CSS Images 3 §3.2.1: corner gradient line is perpendicular to the
+                    // adjacent-corner diagonal, so its CSS y-down direction is `(dx * h, dy * w)`.
+                    let mut a = (dx * h).atan2(-(dy * w)).to_degrees();
+                    if a < 0.0 {
+                        a += 360.0;
+                    }
+                    a
+                }
+            };
+            out.push(Item::LinearGradient {
+                x,
+                y,
+                w,
+                h,
+                r,
+                angle_deg,
+                stops: lg.stops.clone(),
+            });
+        }
+        CssGradient::Radial(rg) => {
+            if rg.stops.len() < 2 {
+                return;
+            }
+            let cx = x + rg.center_x.resolve_or(w, w * 0.5);
+            let cy = y + rg.center_y.resolve_or(h, h * 0.5);
+            let dx_l = (cx - x).abs();
+            let dx_r = (x + w - cx).abs();
+            let dy_t = (cy - y).abs();
+            let dy_b = (y + h - cy).abs();
+            let near_x = dx_l.min(dx_r);
+            let far_x = dx_l.max(dx_r);
+            let near_y = dy_t.min(dy_b);
+            let far_y = dy_t.max(dy_b);
+            let sqrt2 = std::f64::consts::SQRT_2;
+            let (rx, ry) = match rg.shape {
+                RadialShape::Circle => {
+                    let rad = match rg.size {
+                        RadialSize::ClosestSide => near_x.min(near_y),
+                        RadialSize::FarthestSide => far_x.max(far_y),
+                        RadialSize::ClosestCorner => near_x.hypot(near_y),
+                        RadialSize::FarthestCorner => far_x.hypot(far_y),
+                        RadialSize::Explicit(l1, _) => l1.resolve_or(w.min(h), 0.0).max(0.0),
+                    };
+                    (rad, rad)
+                }
+                RadialShape::Ellipse => match rg.size {
+                    RadialSize::ClosestSide => (near_x, near_y),
+                    RadialSize::FarthestSide => (far_x, far_y),
+                    RadialSize::ClosestCorner => (near_x * sqrt2, near_y * sqrt2),
+                    RadialSize::FarthestCorner => (far_x * sqrt2, far_y * sqrt2),
+                    RadialSize::Explicit(lx, ly) => (
+                        lx.resolve_or(w, 0.0).max(0.0),
+                        ly.unwrap_or(lx).resolve_or(h, 0.0).max(0.0),
+                    ),
+                },
+            };
+            out.push(Item::RadialGradient {
+                x,
+                y,
+                w,
+                h,
+                r,
+                cx,
+                cy,
+                rx: rx.max(0.5),
+                ry: ry.max(0.5),
+                stops: rg.stops.clone(),
+            });
+        }
     }
 }
 
@@ -1128,17 +1250,7 @@ impl<'a> Pager<'a> {
                 push_background(&mut start_items, deco.x, top, deco.w, h, r, bg);
             }
             if let Some(ref grad) = deco.bg_gradient {
-                if deco.w > 0.0 && h > 0.0 && grad.stops.len() >= 2 {
-                    start_items.push(Item::LinearGradient {
-                        x: deco.x,
-                        y: top,
-                        w: deco.w,
-                        h,
-                        r,
-                        angle_deg: grad.angle_deg,
-                        stops: grad.stops.clone(),
-                    });
-                }
+                push_css_gradient(&mut start_items, deco.x, top, deco.w, h, r, grad);
             }
             if let Some(ref bgi) = deco.bg_image {
                 if deco.w > 0.0 && h > 0.0 && bgi.img_w > 0 && bgi.img_h > 0 {
@@ -1564,7 +1676,9 @@ struct RunStyle {
     underline: bool,
     line_through: bool,
     overline: bool,
+    decoration_color: Option<Color>,
     letter_spacing: f64,
+    word_spacing: f64,
     line_height: f64,
     shift: f64,
     visible: bool,
@@ -1585,8 +1699,8 @@ impl RunStyle {
         href: Option<String>,
     ) -> RunStyle {
         let shift = match s.vertical_align {
-            VAlign::Sub => s.font_size / 5.0 + PX,
-            VAlign::Super => -(s.font_size / 3.0 + PX),
+            VAlign::Sub => s.font_size * 0.33,
+            VAlign::Super => -(s.font_size * 0.48),
             _ => 0.0,
         };
         let line_height = match s.line_height {
@@ -1607,7 +1721,9 @@ impl RunStyle {
             underline: s.underline,
             line_through: s.line_through,
             overline: s.overline,
+            decoration_color: s.text_decoration_color,
             letter_spacing: s.letter_spacing,
+            word_spacing: s.word_spacing,
             line_height,
             shift,
             visible: !s.visibility_hidden,
@@ -1784,7 +1900,9 @@ impl Inline {
         href: Option<String>,
     ) {
         let st = self.run_id(RunStyle::from_style_with_href(cs, fonts, href));
-        let space_w = fonts.char_width(cs.font(), ' ', cs.font_size) + cs.letter_spacing;
+        let space_w =
+            (fonts.char_width(cs.font(), ' ', cs.font_size) + cs.letter_spacing + cs.word_spacing)
+                .max(0.0);
         let text: String = match cs.text_transform {
             TextTransform::None => text.to_string(),
             TextTransform::Upper => text.to_uppercase(),
@@ -2407,7 +2525,8 @@ impl<'a> LayoutEngine<'a> {
         }
         let name = self.doc.element_name(node).unwrap_or("");
         if name == "svg" {
-            let svg_items = svg::render_svg(self.doc, node, x, y, w, h, self.fonts, cs.color);
+            let svg_items =
+                svg::render_svg(self.doc, node, x, y, w, h, self.fonts, cs.color, cs.family);
             out.extend(svg_items);
         } else if name == "img" {
             if let Some((image_id, iw, ih)) = self.load_image(node) {
@@ -2552,7 +2671,7 @@ impl<'a> LayoutEngine<'a> {
             transform_origin: s.transform_origin,
             overflow_hidden: s.overflow_hidden,
             is_root,
-            is_positioned: s.position != Position::Static,
+            is_positioned: s.position != Position::Static || !s.transform.is_empty(),
             z_index: s.z_index,
             rel_dy: self.rel_dy,
             overlays: Vec::new(),
@@ -3469,7 +3588,8 @@ impl<'a> LayoutEngine<'a> {
         let saved_rel_dy = self.rel_dy;
         self.rel_dy += rel_dy;
 
-        let is_cb = s.position != Position::Static || node == self.doc.body;
+        let is_cb =
+            s.position != Position::Static || !s.transform.is_empty() || node == self.doc.body;
         let keep = s.break_inside_avoid;
         let avoid_after = s.break_after_avoid && !flow.sub_flow && !is_root;
         let deco = self.new_deco(box_x, box_w, &s, is_cb, is_root);
@@ -4028,6 +4148,18 @@ impl<'a> LayoutEngine<'a> {
         let eff_r = cs.resolved_border_radius(box_w, box_h);
         let mut items = Vec::new();
         if !cs.visibility_hidden {
+            let tf = if !cs.transform.is_empty() {
+                resolve_css_transform(&cs.transform, cs.transform_origin, ml, mt, box_w, box_h)
+            } else {
+                None
+            };
+            let push_state = cs.opacity < 1.0 - 1e-4 || tf.is_some();
+            if push_state {
+                items.push(Item::PushState {
+                    opacity: cs.opacity,
+                    transform: tf,
+                });
+            }
             if box_w > 0.0 && box_h > 0.0 {
                 for shadow in cs.box_shadows.iter().rev() {
                     if !shadow.inset {
@@ -4044,6 +4176,11 @@ impl<'a> LayoutEngine<'a> {
             }
             if let Some(bg) = cs.background {
                 push_background(&mut items, ml, mt, box_w, box_h, eff_r, bg);
+            }
+            if self.print_background {
+                if let Some(ref grad) = cs.background_gradient {
+                    push_css_gradient(&mut items, ml, mt, box_w, box_h, eff_r, grad);
+                }
             }
             push_borders(
                 &mut items,
@@ -4066,6 +4203,9 @@ impl<'a> LayoutEngine<'a> {
                     h: ch,
                     target: LinkTarget::from_href(&uri),
                 });
+            }
+            if push_state {
+                items.push(Item::PopState);
             }
         }
         let total_h = mt + box_h + mb;
@@ -4658,13 +4798,14 @@ impl<'a> LayoutEngine<'a> {
                                     letter_spacing: rs.letter_spacing,
                                 });
                                 let th = (rs.size * 0.073).max(0.5);
+                                let dec_col = rs.decoration_color.unwrap_or(rs.color);
                                 if rs.underline {
                                     fg.push(Item::Rect {
                                         x: sx,
                                         y: baseline + rs.shift + rs.size * 0.106 - th / 2.0,
                                         w: tw,
                                         h: th,
-                                        color: rs.color,
+                                        color: dec_col,
                                     });
                                 }
                                 if rs.line_through {
@@ -4674,7 +4815,7 @@ impl<'a> LayoutEngine<'a> {
                                         y: baseline + rs.shift - lm.ascent * 0.34 - th / 2.0,
                                         w: tw,
                                         h: th,
-                                        color: rs.color,
+                                        color: dec_col,
                                     });
                                 }
                                 if rs.overline {
@@ -4684,7 +4825,7 @@ impl<'a> LayoutEngine<'a> {
                                         y: baseline + rs.shift - lm.ascent,
                                         w: tw,
                                         h: th,
-                                        color: rs.color,
+                                        color: dec_col,
                                     });
                                 }
                                 if let Some(ref uri) = rs.href {
@@ -4719,22 +4860,62 @@ impl<'a> LayoutEngine<'a> {
                         cx += pw;
                     }
                     Piece::Space { w: pw, st, .. } => {
-                        let normal_sp = inl.runs.get(*st).map_or(*pw, |rs| {
+                        let rs_opt = inl.runs.get(*st);
+                        let has_ws = rs_opt.is_some_and(|rs| rs.word_spacing.abs() > 1e-4);
+                        let normal_sp = rs_opt.map_or(*pw, |rs| {
                             fonts_ref.char_width(rs.font, ' ', rs.size) + rs.letter_spacing
                         });
                         let is_tab = (*pw - normal_sp).abs() > 0.1;
+                        let sp_total = pw + extra_space;
                         match &mut cur {
                             Some((cst, _, t, tw))
-                                if *cst == *st && extra_space == 0.0 && !is_tab =>
+                                if *cst == *st && extra_space == 0.0 && !is_tab && !has_ws =>
                             {
                                 t.push(' ');
                                 *tw += pw;
                             }
                             _ => {
                                 flush_run(&mut cur, &mut fg_items, &inl);
+                                if let Some(rs) = rs_opt {
+                                    if rs.visible && sp_total > 0.0 {
+                                        let th = (rs.size * 0.073).max(0.5);
+                                        let dec_col = rs.decoration_color.unwrap_or(rs.color);
+                                        if rs.underline {
+                                            fg_items.push(Item::Rect {
+                                                x: cx,
+                                                y: baseline + rs.shift + rs.size * 0.106 - th / 2.0,
+                                                w: sp_total,
+                                                h: th,
+                                                color: dec_col,
+                                            });
+                                        }
+                                        if rs.line_through {
+                                            let lm = fonts_ref.line_metrics(rs.font, rs.size);
+                                            fg_items.push(Item::Rect {
+                                                x: cx,
+                                                y: baseline + rs.shift
+                                                    - lm.ascent * 0.34
+                                                    - th / 2.0,
+                                                w: sp_total,
+                                                h: th,
+                                                color: dec_col,
+                                            });
+                                        }
+                                        if rs.overline {
+                                            let lm = fonts_ref.line_metrics(rs.font, rs.size);
+                                            fg_items.push(Item::Rect {
+                                                x: cx,
+                                                y: baseline + rs.shift - lm.ascent,
+                                                w: sp_total,
+                                                h: th,
+                                                color: dec_col,
+                                            });
+                                        }
+                                    }
+                                }
                             }
                         }
-                        cx += pw + extra_space;
+                        cx += sp_total;
                     }
                     Piece::Opportunity | Piece::Break => {}
                     Piece::Open(b) => {
@@ -5967,19 +6148,22 @@ impl<'a> LayoutEngine<'a> {
 
     // ------------------------------------------------------------ tables
 
-    fn table_rows(&self, table: NodeId) -> (Vec<Row>, Vec<NodeId>, Vec<Len>) {
+    #[allow(clippy::type_complexity)]
+    fn table_rows(&self, table: NodeId) -> (Vec<Row>, Vec<NodeId>, Vec<Len>, Vec<Option<Color>>) {
         let mut head_trs: Vec<NodeId> = Vec::new();
         let mut body_sections: Vec<Vec<NodeId>> = Vec::new();
         let mut loose_body: Vec<NodeId> = Vec::new();
         let mut foot_trs: Vec<NodeId> = Vec::new();
         let mut captions: Vec<NodeId> = Vec::new();
         let mut col_lens: Vec<Len> = Vec::new();
+        let mut col_bgs: Vec<Option<Color>> = Vec::new();
         let mut seen_head = false;
         let mut seen_foot = false;
 
-        let collect_cols = |node: NodeId, out: &mut Vec<Len>| {
+        let collect_cols = |node: NodeId, out: &mut Vec<Len>, bgs: &mut Vec<Option<Color>>| {
             let name = self.doc.element_name(node).unwrap_or("");
             if name == "colgroup" {
+                let cg_style = self.style(node);
                 let mut had_col = false;
                 for ch in self.doc.element_children(node) {
                     if self.doc.element_name(ch) == Some("col") {
@@ -5990,9 +6174,16 @@ impl<'a> LayoutEngine<'a> {
                             .and_then(|v| v.trim().parse::<usize>().ok())
                             .unwrap_or(1)
                             .clamp(1, 100);
-                        let w = self.style(ch).width;
+                        let cs = self.style(ch);
+                        let w = if cs.width.is_auto() {
+                            cg_style.width
+                        } else {
+                            cs.width
+                        };
+                        let bg = cs.background.or(cg_style.background);
                         for _ in 0..span {
                             out.push(w);
+                            bgs.push(bg);
                         }
                     }
                 }
@@ -6003,9 +6194,11 @@ impl<'a> LayoutEngine<'a> {
                         .and_then(|v| v.trim().parse::<usize>().ok())
                         .unwrap_or(1)
                         .clamp(1, 100);
-                    let w = self.style(node).width;
+                    let w = cg_style.width;
+                    let bg = cg_style.background;
                     for _ in 0..span {
                         out.push(w);
+                        bgs.push(bg);
                     }
                 }
             } else {
@@ -6015,9 +6208,12 @@ impl<'a> LayoutEngine<'a> {
                     .and_then(|v| v.trim().parse::<usize>().ok())
                     .unwrap_or(1)
                     .clamp(1, 100);
-                let w = self.style(node).width;
+                let cs = self.style(node);
+                let w = cs.width;
+                let bg = cs.background;
                 for _ in 0..span {
                     out.push(w);
+                    bgs.push(bg);
                 }
             }
         };
@@ -6025,7 +6221,7 @@ impl<'a> LayoutEngine<'a> {
         for c in self.doc.element_children(table) {
             match self.display(c) {
                 Display::TableCaption => captions.push(c),
-                Display::TableColumn => collect_cols(c, &mut col_lens),
+                Display::TableColumn => collect_cols(c, &mut col_lens, &mut col_bgs),
                 Display::TableHeaderGroup if !seen_head => {
                     seen_head = true;
                     for tr in self.doc.element_children(c) {
@@ -6122,7 +6318,7 @@ impl<'a> LayoutEngine<'a> {
             rows.extend(build_section(sec, false, false));
         }
         rows.extend(build_section(&foot_trs, false, true));
-        (rows, captions, col_lens)
+        (rows, captions, col_lens, col_bgs)
     }
 
     /// Per-cell resolved (collapsed or separate) border edges: [t, r, b, l].
@@ -6211,6 +6407,7 @@ impl<'a> LayoutEngine<'a> {
         &mut self,
         rows: &[Row],
         edges: &[Vec<[Edge; 4]>],
+        col_lens: &[Len],
         collapse: bool,
         hs: f64,
     ) -> (Vec<f64>, Vec<f64>, Vec<Option<f64>>, Vec<Option<f64>>) {
@@ -6223,6 +6420,25 @@ impl<'a> LayoutEngine<'a> {
         let mut maxs = vec![0.0f64; ncols];
         let mut fixed: Vec<Option<f64>> = vec![None; ncols];
         let mut pct: Vec<Option<f64>> = vec![None; ncols];
+        // Seed explicit `<colgroup>` / `<col style="width: ...">` sizing before cell passes.
+        for (i, &cl) in col_lens.iter().take(ncols).enumerate() {
+            match cl {
+                Len::Pt(v) if v > 0.0 => {
+                    if let Some(f) = fixed.get_mut(i) {
+                        *f = Some(v);
+                    }
+                    if let Some(m) = maxs.get_mut(i) {
+                        *m = m.max(v);
+                    }
+                }
+                Len::Percent(p) if p > 0.0 => {
+                    if let Some(slot) = pct.get_mut(i) {
+                        *slot = Some(p);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut multi: Vec<(usize, usize, f64, f64)> = Vec::new();
         for (ri, row) in rows.iter().enumerate() {
             for (ci, cell) in row.cells.iter().enumerate() {
@@ -6369,7 +6585,7 @@ impl<'a> LayoutEngine<'a> {
 
     fn table_intrinsic(&mut self, node: NodeId) -> (f64, f64) {
         let ts = self.style(node);
-        let (rows, _, _) = self.table_rows(node);
+        let (rows, _, col_lens, _) = self.table_rows(node);
         let collapse = ts.border_collapse;
         let (hs, _) = if collapse {
             (0.0, 0.0)
@@ -6377,7 +6593,7 @@ impl<'a> LayoutEngine<'a> {
             ts.border_spacing
         };
         let edges = self.cell_edges(&rows, &ts, collapse);
-        let (mins, maxs, _, _) = self.column_requirements(&rows, &edges, collapse, hs);
+        let (mins, maxs, _, _) = self.column_requirements(&rows, &edges, &col_lens, collapse, hs);
         let frame = self.table_frame(&ts, &rows, &edges, collapse);
         let n = mins.len();
         let spacing = if n > 0 { hs * (n + 1) as f64 } else { 0.0 };
@@ -6411,10 +6627,7 @@ impl<'a> LayoutEngine<'a> {
                 });
             }
         }
-        let (rows, captions, col_lens) = self.table_rows(node);
-        for c in captions {
-            self.layout_block(c, x, avail_w, flow, Forced::default());
-        }
+        let (rows, captions, col_lens, col_bgs) = self.table_rows(node);
         let collapse = ts.border_collapse;
         let (hs, vs) = if collapse {
             (0.0, 0.0)
@@ -6422,7 +6635,8 @@ impl<'a> LayoutEngine<'a> {
             ts.border_spacing
         };
         let edges = self.cell_edges(&rows, &ts, collapse);
-        let (mins, maxs, fixed, pct) = self.column_requirements(&rows, &edges, collapse, hs);
+        let (mins, maxs, fixed, pct) =
+            self.column_requirements(&rows, &edges, &col_lens, collapse, hs);
         let frame = self.table_frame(&ts, &rows, &edges, collapse);
         let n = mins.len();
         let spacing = if n > 0 { hs * (n + 1) as f64 } else { 0.0 };
@@ -6484,6 +6698,15 @@ impl<'a> LayoutEngine<'a> {
             distribute_columns(cols_w, &mins, &maxs, &fixed, &pct)
         };
         let tx = x + ml;
+        let mut top_captions: Vec<NodeId> = Vec::new();
+        let mut bottom_captions: Vec<NodeId> = Vec::new();
+        for c in captions {
+            if self.style(c).caption_side == CaptionSide::Bottom {
+                bottom_captions.push(c);
+            } else {
+                top_captions.push(c);
+            }
+        }
         let mut col_x = Vec::with_capacity(n + 1);
         let mut cx = tx + frame[3] + hs;
         for w in &widths {
@@ -6506,6 +6729,10 @@ impl<'a> LayoutEngine<'a> {
         let deco = self.new_deco(tx, table_w, &deco_style, false, false);
         flow.add_margin(ts.margin_side(0, avail_w));
         flow.flush();
+        for c in top_captions {
+            self.layout_block(c, tx, table_w, flow, Forced::default());
+            flow.flush();
+        }
         if let Some(d) = deco {
             flow.slices.push(Slice::BoxStart(d));
         }
@@ -6527,7 +6754,8 @@ impl<'a> LayoutEngine<'a> {
 
         if !has_rowspan {
             for (ri, row) in rows.iter().enumerate() {
-                let (h, items) = self.layout_row(row, ri, &edges, &col_x, &widths, hs, collapse);
+                let (h, items) =
+                    self.layout_row(row, ri, &edges, &col_x, &widths, &col_bgs, hs, collapse);
                 let keep_group_start = ri == 0 && header_count > 0;
                 if keep_group_start {
                     flow.flush();
@@ -6612,9 +6840,8 @@ impl<'a> LayoutEngine<'a> {
                 }
                 let (h, items) = if cluster_end == ri + 1 {
                     match rows.get(ri) {
-                        Some(row) => {
-                            self.layout_row(row, ri, &edges, &col_x, &widths, hs, collapse)
-                        }
+                        Some(row) => self
+                            .layout_row(row, ri, &edges, &col_x, &widths, &col_bgs, hs, collapse),
                         None => (0.0, Vec::new()),
                     }
                 } else {
@@ -6625,6 +6852,7 @@ impl<'a> LayoutEngine<'a> {
                         &edges,
                         &col_x,
                         &widths,
+                        &col_bgs,
                         hs,
                         vs,
                         collapse,
@@ -6701,6 +6929,10 @@ impl<'a> LayoutEngine<'a> {
         if let Some(d) = deco {
             flow.slices.push(Slice::BoxEnd(d));
         }
+        for c in bottom_captions {
+            flow.flush();
+            self.layout_block(c, tx, table_w, flow, Forced::default());
+        }
         flow.add_margin(ts.margin_side(2, avail_w));
         if ts.break_after {
             flow.drop_margins();
@@ -6716,6 +6948,7 @@ impl<'a> LayoutEngine<'a> {
         edges: &[Vec<[Edge; 4]>],
         col_x: &[f64],
         widths: &[f64],
+        col_bgs: &[Option<Color>],
         hs: f64,
         collapse: bool,
     ) -> (f64, Vec<Item>) {
@@ -6723,6 +6956,9 @@ impl<'a> LayoutEngine<'a> {
         struct Laid {
             x: f64,
             w: f64,
+            /// Intrinsic content + padding + border height (used for `vertical-align`).
+            content_h: f64,
+            /// Minimum row height contribution including explicit CSS `height`.
             h: f64,
             items: Vec<Item>,
             valign: VAlign,
@@ -6767,7 +7003,8 @@ impl<'a> LayoutEngine<'a> {
             self.rel_dy = saved_rel_dy;
             self.marker = saved;
             let (items, ch) = self.flatten(sub);
-            let mut h = ch + pad[0] + pad[2] + inset[0] + inset[2];
+            let content_h = ch + pad[0] + pad[2] + inset[0] + inset[2];
+            let mut h = content_h;
             if let Len::Pt(sh) = cs.height {
                 let sh = if cs.border_box {
                     sh
@@ -6783,6 +7020,7 @@ impl<'a> LayoutEngine<'a> {
             laid.push(Laid {
                 x: cx,
                 w: cw,
+                content_h,
                 h,
                 items,
                 valign: cs.vertical_align,
@@ -6797,6 +7035,22 @@ impl<'a> LayoutEngine<'a> {
         }
         let mut out = Vec::new();
         if self.print_background {
+            // Paint `<col>` / `<colgroup>` column backgrounds behind row & cell backgrounds.
+            for (ci, bg_opt) in col_bgs.iter().enumerate() {
+                if let Some(bg) = bg_opt {
+                    if let (Some(&cx), Some(&cw)) = (col_x.get(ci), widths.get(ci)) {
+                        if cw > 0.0 && row_h > 0.0 {
+                            out.push(Item::Rect {
+                                x: cx,
+                                y: 0.0,
+                                w: cw,
+                                h: row_h,
+                                color: *bg,
+                            });
+                        }
+                    }
+                }
+            }
             if let Some(bg) = rs.background {
                 if collapse {
                     if let (Some(first), Some(last)) = (laid.first(), laid.last()) {
@@ -6824,20 +7078,52 @@ impl<'a> LayoutEngine<'a> {
                     }
                 }
             }
+            if let Some(ref grad) = rs.background_gradient {
+                if collapse {
+                    if let (Some(first), Some(last)) = (laid.first(), laid.last()) {
+                        push_css_gradient(
+                            &mut out,
+                            first.x,
+                            0.0,
+                            last.x + last.w - first.x,
+                            row_h,
+                            0.0,
+                            grad,
+                        );
+                    }
+                } else {
+                    for l in &laid {
+                        if !l.style.visibility_hidden {
+                            push_css_gradient(
+                                &mut out,
+                                l.x,
+                                0.0,
+                                l.w,
+                                row_h,
+                                l.style.border_radius,
+                                grad,
+                            );
+                        }
+                    }
+                }
+            }
             for l in &laid {
                 if l.style.visibility_hidden {
                     continue;
                 }
+                let rad = if collapse { 0.0 } else { l.style.border_radius };
                 if let Some(bg) = l.style.background {
-                    let rad = if collapse { 0.0 } else { l.style.border_radius };
                     push_background(&mut out, l.x, 0.0, l.w, row_h, rad, bg);
+                }
+                if let Some(ref grad) = l.style.background_gradient {
+                    push_css_gradient(&mut out, l.x, 0.0, l.w, row_h, rad, grad);
                 }
             }
         }
         for l in laid {
             let dy = match l.valign {
-                VAlign::Middle => (row_h - l.h) / 2.0,
-                VAlign::Bottom => row_h - l.h,
+                VAlign::Middle => ((row_h - l.content_h) / 2.0).max(0.0),
+                VAlign::Bottom => (row_h - l.content_h).max(0.0),
                 _ => 0.0,
             };
             // Borders.
@@ -6902,9 +7188,31 @@ impl<'a> LayoutEngine<'a> {
                     [true; 4],
                 );
             }
+            let cell_tf = if !l.style.transform.is_empty() {
+                resolve_css_transform(
+                    &l.style.transform,
+                    l.style.transform_origin,
+                    l.x,
+                    0.0,
+                    l.w,
+                    row_h,
+                )
+            } else {
+                None
+            };
+            let cell_state = l.style.opacity < 1.0 - 1e-4 || cell_tf.is_some();
+            if cell_state {
+                out.push(Item::PushState {
+                    opacity: l.style.opacity,
+                    transform: cell_tf,
+                });
+            }
             for mut it in l.items {
                 it.translate(0.0, dy);
                 out.push(it);
+            }
+            if cell_state {
+                out.push(Item::PopState);
             }
         }
         (row_h, out)
@@ -6920,6 +7228,7 @@ impl<'a> LayoutEngine<'a> {
         edges: &[Vec<[Edge; 4]>],
         col_x: &[f64],
         widths: &[f64],
+        col_bgs: &[Option<Color>],
         hs: f64,
         vs: f64,
         collapse: bool,
@@ -6933,6 +7242,7 @@ impl<'a> LayoutEngine<'a> {
             rowspan: usize,
             x: f64,
             w: f64,
+            content_h: f64,
             h: f64,
             items: Vec<Item>,
             valign: VAlign,
@@ -6994,13 +7304,11 @@ impl<'a> LayoutEngine<'a> {
                 self.rel_dy = saved_rel_dy;
                 self.marker = saved;
                 let (mut items, ch) = self.flatten(sub);
-                let mut h = ch + pad[0] + pad[2] + inset[0] + inset[2];
+                let content_h = ch + pad[0] + pad[2] + inset[0] + inset[2];
+                let mut h = content_h;
                 if let Len::Pt(sh) = cs.height {
-                    let sh = if cs.border_box {
-                        sh
-                    } else {
-                        sh + pad[0] + pad[2] + inset[0] + inset[2]
-                    };
+                    // CSS 2.1 §17.5.3 / Blink: explicit `height` on table cells sets the
+                    // total cell height (border-box), regardless of `box-sizing`.
                     h = h.max(sh);
                 }
                 for it in &mut items {
@@ -7017,6 +7325,7 @@ impl<'a> LayoutEngine<'a> {
                     rowspan: eff_rs,
                     x: cx,
                     w: cw,
+                    content_h,
                     h,
                     items,
                     valign: cs.vertical_align,
@@ -7076,6 +7385,24 @@ impl<'a> LayoutEngine<'a> {
         let table_inner_w = (table_x1 - table_x0).max(0.0);
 
         let mut out = Vec::new();
+        // 0. `<col>` / `<colgroup>` column backgrounds
+        if self.print_background {
+            for (ci, bg_opt) in col_bgs.iter().enumerate() {
+                if let Some(bg) = bg_opt {
+                    if let (Some(&cx), Some(&cw)) = (col_x.get(ci), widths.get(ci)) {
+                        if cw > 0.0 && cluster_h > 0.0 {
+                            out.push(Item::Rect {
+                                x: cx,
+                                y: 0.0,
+                                w: cw,
+                                h: cluster_h,
+                                color: *bg,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         // 1. Row backgrounds
         if self.print_background {
             for (k, rs) in row_styles.iter().enumerate() {
@@ -7111,11 +7438,14 @@ impl<'a> LayoutEngine<'a> {
                 if l.style.visibility_hidden {
                     continue;
                 }
+                let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
+                let ch = span_height(l.r0, l.rowspan);
+                let rad = if collapse { 0.0 } else { l.style.border_radius };
                 if let Some(bg) = l.style.background {
-                    let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
-                    let ch = span_height(l.r0, l.rowspan);
-                    let rad = if collapse { 0.0 } else { l.style.border_radius };
                     push_background(&mut out, l.x, cy, l.w, ch, rad, bg);
+                }
+                if let Some(ref grad) = l.style.background_gradient {
+                    push_css_gradient(&mut out, l.x, cy, l.w, ch, rad, grad);
                 }
             }
         }
@@ -7125,8 +7455,8 @@ impl<'a> LayoutEngine<'a> {
             let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
             let ch = span_height(l.r0, l.rowspan);
             let dy = match l.valign {
-                VAlign::Middle => (ch - l.h) / 2.0,
-                VAlign::Bottom => ch - l.h,
+                VAlign::Middle => ((ch - l.content_h) / 2.0).max(0.0),
+                VAlign::Bottom => (ch - l.content_h).max(0.0),
                 _ => 0.0,
             };
             if collapse {
@@ -7189,9 +7519,31 @@ impl<'a> LayoutEngine<'a> {
                     [true; 4],
                 );
             }
+            let cell_tf = if !l.style.transform.is_empty() {
+                resolve_css_transform(
+                    &l.style.transform,
+                    l.style.transform_origin,
+                    l.x,
+                    cy,
+                    l.w,
+                    ch,
+                )
+            } else {
+                None
+            };
+            let cell_state = l.style.opacity < 1.0 - 1e-4 || cell_tf.is_some();
+            if cell_state {
+                out.push(Item::PushState {
+                    opacity: l.style.opacity,
+                    transform: cell_tf,
+                });
+            }
             for mut it in l.items {
                 it.translate(0.0, cy + dy);
                 out.push(it);
+            }
+            if cell_state {
+                out.push(Item::PopState);
             }
         }
 

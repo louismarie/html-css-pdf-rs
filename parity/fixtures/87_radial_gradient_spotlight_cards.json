@@ -1,0 +1,18 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 4,
+  "expected_pdf_strings": [
+    "/ShadingType 3"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Radial Gradient Showcase</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; }\n.banner {\n  background: radial-gradient(ellipse at 25% 30%, #38bdf8 0%, #1d4ed8 55%, #0f172a 100%);\n  color: #ffffff; border-radius: 10pt; padding: 20pt; margin-bottom: 14pt;\n}\n.banner h1 { margin: 0 0 4pt 0; font-size: 17pt; }\n.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt; }\n.card { border: 1px solid #cbd5e1; border-radius: 8pt; padding: 12pt; text-align: center; background: #ffffff; }\n.orb { width: 72pt; height: 72pt; border-radius: 50%; margin: 0 auto 8pt auto; }\n.orb-gold { background: radial-gradient(circle at 35% 30%, #fef9c3 0%, #f59e0b 55%, #78350f 100%); }\n.orb-emerald { background: radial-gradient(circle closest-side at center, #d1fae5 0%, #10b981 60%, #064e3b 100%); }\n.orb-rose { background: radial-gradient(circle at 30% 35%, #ffe4e6 0%, #e11d48 60%, #4c0519 100%); }\n.card h3 { margin: 0 0 4pt 0; font-size: 10.5pt; }\n.card p { margin: 0; font-size: 8.4pt; color: #475569; }\n</style></head><body>\n<div class=\"banner\">\n  <h1>AURORA PHOTONICS — SERIES X OPTICS</h1>\n  <p style=\"margin:0;color:#bae6fd;\">Elliptical &amp; circular CSS radial-gradient backgrounds rendered via native PDF Type 3 Radial Shadings</p>\n</div>\n<div class=\"grid\">\n  <div class=\"card\"><div class=\"orb orb-gold\"></div><h3>Solar Amber Core</h3><p>3-stop off-center specular radial highlight at 35% 30%</p></div>\n  <div class=\"card\"><div class=\"orb orb-emerald\"></div><h3>Emerald Collimator</h3><p>Centered closest-side circular radial falloff</p></div>\n  <div class=\"card\"><div class=\"orb orb-rose\"></div><h3>Crimson Laser Array</h3><p>Deep vignette radial shading clipped to 50% border-radius</p></div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "AURORA PHOTONICS",
+    "Solar Amber Core",
+    "Emerald Collimator",
+    "Crimson Laser Array"
+  ]
+}

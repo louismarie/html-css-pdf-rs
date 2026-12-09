@@ -1,0 +1,19 @@
+{
+  "page_size": "A4_LANDSCAPE",
+  "expected_width_pt": 841.89,
+  "expected_height_pt": 595.28,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 1,
+  "expected_pdf_strings": [
+    "/ShadingType 3",
+    "cm"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Certificate of Distinction</title><style>\n@page { size: A4 landscape; margin: 14mm; }\nbody { font-family: Georgia, \"Times New Roman\", serif; color: #1e293b; margin: 0; }\n.frame { border: 6pt double #92400e; padding: 24pt 36pt; text-align: center; background: #fffbeb; position: relative; }\n.inst { font-size: 11pt; text-transform: uppercase; letter-spacing: 3pt; color: #92400e; margin-bottom: 8pt; }\nh1 { font-size: 28pt; margin: 6pt 0; color: #0f172a; letter-spacing: 1.5pt; }\n.recipient { font-size: 22pt; font-style: italic; color: #1e3a8a; border-bottom: 1.5pt solid #d97706; display: inline-block; padding: 4pt 28pt; margin: 12pt 0; }\n.citation { max-width: 520pt; margin: 8pt auto 22pt auto; font-size: 10.5pt; line-height: 1.55; color: #334155; }\n.footer { display: flex; justify-content: space-between; align-items: center; margin-top: 18pt; padding: 0 24pt; }\n.sig { width: 170pt; border-top: 1pt solid #475569; padding-top: 5pt; font-size: 9pt; }\n.seal {\n  width: 78pt; height: 78pt; border-radius: 50%;\n  background: radial-gradient(circle at 35% 30%, #fef9c3 0%, #f59e0b 55%, #92400e 100%);\n  border: 2.5pt solid #78350f; display: flex; align-items: center; justify-content: center;\n  color: #ffffff; font-family: Helvetica, Arial, sans-serif; font-weight: bold; font-size: 8.5pt; letter-spacing: 1pt;\n  transform: rotate(-14deg);\n}\n</style></head><body>\n<div class=\"frame\">\n  <div class=\"inst\">European Institute of Systems Engineering</div>\n  <h1>CERTIFICATE OF DISTINCTION</h1>\n  <div style=\"font-size:10.5pt;color:#64748b;margin-top:6pt;\">This certifies that</div>\n  <div class=\"recipient\">Dr. Clara Lindholm</div>\n  <div class=\"citation\">has successfully completed the Advanced Research Fellowship in Deterministic Compilers and Paged Media Typography with Highest Honors (<em>Summa Cum Laude</em>), awarded on December 9, 2026.</div>\n  <div class=\"footer\">\n    <div class=\"sig\"><strong>Prof. H. Moreau</strong><br>Dean of Engineering</div>\n    <div class=\"seal\">OFFICIAL</div>\n    <div class=\"sig\"><strong>Dr. K. Sato</strong><br>Program Director</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "CERTIFICATE OF DISTINCTION",
+    "Dr. Clara Lindholm",
+    "Prof. H. Moreau",
+    "Dr. K. Sato"
+  ]
+}

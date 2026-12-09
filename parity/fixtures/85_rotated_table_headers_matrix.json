@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "cm"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Security & Compliance Control Matrix</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 4pt 0; font-size: 15pt; color: #0f172a; }\n.sub { color: #475569; margin: 0 0 14pt 0; }\ntable { width: 100%; border-collapse: collapse; }\nth.rot { height: 74pt; vertical-align: bottom; padding: 4pt; border-bottom: 2px solid #0f172a; text-align: left; }\nth.rot .lbl { display: inline-block; width: 52pt; font-size: 8pt; font-weight: bold; color: #1e3a8a; transform: rotate(-35deg) translateX(4pt); transform-origin: bottom left; white-space: nowrap; }\nth.base { vertical-align: bottom; padding: 6pt; border-bottom: 2px solid #0f172a; text-align: left; background: #f8fafc; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 6pt; }\ntd.ok { text-align: center; font-weight: bold; color: #15803d; background: #f0fdf4; }\ntd.na { text-align: center; color: #94a3b8; }\n</style></head><body>\n<h1>ISO 27001 / SOC 2 Control Coverage Matrix</h1>\n<p class=\"sub\">Automated verification across production PDF rendering nodes · Audit Cycle 2026-Q4</p>\n<table>\n  <colgroup><col style=\"width: 34%;\"><col style=\"width: 11%;\"><col style=\"width: 11%;\"><col style=\"width: 11%;\"><col style=\"width: 11%;\"><col style=\"width: 11%;\"><col style=\"width: 11%;\"></colgroup>\n  <thead>\n    <tr>\n      <th class=\"base\">Control Domain</th>\n      <th class=\"rot\"><span class=\"lbl\">Zero Unsafe</span></th>\n      <th class=\"rot\"><span class=\"lbl\">No JS Exec</span></th>\n      <th class=\"rot\"><span class=\"lbl\">No SSRF</span></th>\n      <th class=\"rot\"><span class=\"lbl\">PDF/A-3b</span></th>\n      <th class=\"rot\"><span class=\"lbl\">Byte Determ.</span></th>\n      <th class=\"rot\"><span class=\"lbl\">RSS &lt; 32MB</span></th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr><td>Invoice Generation API</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td></tr>\n    <tr><td>Regulatory Archival Pipeline</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td></tr>\n    <tr><td>Thermal Label Print Worker</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"na\">N/A</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td></tr>\n    <tr><td>Clinical Lab Report Service</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td></tr>\n    <tr><td>Multi-Tenant Batch Exporter</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td><td class=\"ok\">PASS</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "ISO 27001 / SOC 2 Control Coverage Matrix",
+    "Invoice",
+    "Generation",
+    "Exporter"
+  ]
+}

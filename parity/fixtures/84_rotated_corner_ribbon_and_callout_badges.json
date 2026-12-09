@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "cm"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Enterprise Proposal & Pricing</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; }\n.top { border-bottom: 2px solid #1e3a8a; padding-bottom: 8pt; margin-bottom: 16pt; display: flex; justify-content: space-between; align-items: center; }\n.top h1 { margin: 0; font-size: 16pt; color: #1e3a8a; }\n.badge-scale { display: inline-block; background: #fef3c7; border: 1.5pt solid #d97706; color: #92400e; padding: 4pt 10pt; border-radius: 4pt; font-weight: bold; font-size: 8.5pt; transform: scale(1.08) translateX(-4pt); transform-origin: right center; }\n.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14pt; margin-bottom: 18pt; }\n.card { position: relative; overflow: hidden; border: 1.5pt solid #cbd5e1; border-radius: 8pt; padding: 14pt; background: #ffffff; }\n.card.featured { border-color: #2563eb; background: #eff6ff; }\n.ribbon {\n  position: absolute; top: 14pt; right: -26pt; width: 100pt; text-align: center;\n  background: #2563eb; color: #ffffff; font-size: 7.5pt; font-weight: bold;\n  padding: 3pt 0; transform: rotate(45deg); transform-origin: center;\n}\n.ribbon.green { background: #16a34a; }\n.price { font-size: 20pt; font-weight: bold; color: #0f172a; margin: 8pt 0; }\n.note-box { background: #f8fafc; border-left: 4pt solid #0f766e; padding: 10pt 12pt; margin-top: 10pt; }\n.skew-tag { display: inline-block; background: #0f766e; color: #ffffff; padding: 3pt 10pt; font-size: 8pt; font-weight: bold; transform: skewX(-12deg); margin-bottom: 6pt; }\n</style></head><body>\n<div class=\"top\">\n  <div><h1>PLATFORM LICENSING PROPOSAL</h1><div style=\"color:#475569;\">Prepared for Horizon Financial Group · Q4 2026</div></div>\n  <div class=\"badge-scale\">VALID 30 DAYS</div>\n</div>\n<div class=\"cards\">\n  <div class=\"card\">\n    <div class=\"ribbon green\">APPROVED</div>\n    <h2 style=\"margin:0 0 4pt 0;font-size:12pt;\">Standard Cluster</h2>\n    <div style=\"color:#475569;font-size:8.5pt;\">Up to 250k PDFs/month</div>\n    <div class=\"price\">$490 / mo</div>\n    <ul style=\"margin:6pt 0 0 0;padding-left:16pt;font-size:8.8pt;\">\n      <li>Sub-5 ms single-page rendering</li>\n      <li>Deterministic PDF/A-3b archiving</li>\n      <li>Standard 99.9% uptime SLA</li>\n    </ul>\n  </div>\n  <div class=\"card featured\">\n    <div class=\"ribbon\">BEST VALUE</div>\n    <h2 style=\"margin:0 0 4pt 0;font-size:12pt;\">Enterprise Dedicated</h2>\n    <div style=\"color:#475569;font-size:8.5pt;\">Unlimited PDFs · Multi-region HA</div>\n    <div class=\"price\">$1,490 / mo</div>\n    <ul style=\"margin:6pt 0 0 0;padding-left:16pt;font-size:8.8pt;\">\n      <li>Zero-dependency single Rust binary</li>\n      <li>Custom @font-face &amp; Factur-X XML</li>\n      <li>24/7 Priority SRE escalation</li>\n    </ul>\n  </div>\n</div>\n<div class=\"note-box\">\n  <div class=\"skew-tag\">MIGRATION GUARANTEE</div>\n  <p style=\"margin:4pt 0 0 0;\">Includes drop-in Gotenberg HTTP endpoint compatibility and automated SSIM parity verification across your top 50 templates.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "PLATFORM LICENSING PROPOSAL",
+    "Standard Cluster",
+    "Enterprise Dedicated",
+    "MIGRATION GUARANTEE"
+  ]
+}

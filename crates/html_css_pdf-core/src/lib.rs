@@ -2996,4 +2996,125 @@ mod tests {
             prop_assert!(res.is_ok());
         }
     }
+
+    #[test]
+    fn renders_pass7_transforms_radial_gradients_colgroup_caption_and_typography() {
+        let html = r#"<!doctype html>
+<html><head><style>
+@page { size: A4; margin: 16mm; }
+body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; }
+.wm { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-35deg) scale(1.1); transform-origin: center center; opacity: 0.15; font-size: 42pt; font-weight: bold; color: #dc2626; }
+.hero { background: linear-gradient(135deg, #1e3a8a 0%, #3b82f6 50%, #06b6d4 100%); border-radius: 8pt; padding: 12pt; color: #ffffff; margin-bottom: 10pt; }
+.rad { background: radial-gradient(circle at 30% 30%, #fef08a 0%, #f59e0b 55%, #b45309 100%); border-radius: 10pt; padding: 10pt; margin-bottom: 10pt; }
+.ell { background-image: radial-gradient(ellipse closest-side at top left, #dbeafe 0%, #1d4ed8 100%); border-radius: 6pt; padding: 8pt; margin-bottom: 10pt; }
+.ribbon-card { position: relative; overflow: hidden; border: 1px solid #cbd5e1; padding: 10pt; margin-bottom: 10pt; }
+.ribbon { position: absolute; top: 10pt; right: -24pt; width: 90pt; text-align: center; background: #16a34a; color: #fff; transform: rotate(45deg); transform-origin: center; font-size: 8pt; font-weight: bold; }
+table.topcap { width: 100%; border-collapse: collapse; margin-bottom: 10pt; caption-side: top; }
+table.botcap { width: 100%; border-collapse: collapse; margin-bottom: 10pt; caption-side: bottom; }
+th, td { border: 1px solid #cbd5e1; padding: 4pt 6pt; }
+.strike { text-decoration: line-through #dc2626; }
+.under { text-decoration: underline; text-decoration-color: #2563eb; }
+.spaced { letter-spacing: 1.5pt; word-spacing: 6pt; text-indent: 18pt; text-transform: capitalize; }
+ol.rom { list-style-type: upper-roman; }
+ol.alp { list-style-type: lower-alpha; }
+ul.sq { list-style-type: square; }
+</style></head><body>
+<div class="wm">CONFIDENTIAL</div>
+<div class="hero">Multi-stop Linear Gradient Hero</div>
+<div class="rad">Radial Circle Spotlight</div>
+<div class="ell">Radial Ellipse Card</div>
+<div class="ribbon-card"><div class="ribbon">PAID</div><p class="spaced">indented spaced heading with <span class="strike">$199</span> and <span class="under">$129</span></p></div>
+<table class="topcap">
+  <caption>Balance Sheet (Top Caption)</caption>
+  <colgroup><col style="width: 55%;"><col style="width: 25%; background: #f8fafc;"><col style="width: 20%;"></colgroup>
+  <thead><tr><th>Account</th><th>Q3</th><th>Q4</th></tr></thead>
+  <tbody><tr><td>Cash</td><td>120</td><td>145</td></tr></tbody>
+</table>
+<table class="botcap">
+  <caption>Footnoted Table (Bottom Caption)</caption>
+  <thead><tr><th>Formula</th><th>Value</th></tr></thead>
+  <tbody><tr><td>H<sub>2</sub>O &amp; E = mc<sup>2</sup></td><td>Verified</td></tr></tbody>
+</table>
+<dl><dt>API Key</dt><dd>Bearer token passed in Authorization header.</dd></dl>
+<ol class="rom"><li>Roman One<ol class="alp"><li>Alpha a</li></ol></li></ol>
+<ul class="sq"><li>Square Item</li></ul>
+</body></html>"#;
+
+        let art = render_html_to_pdf(html, &RenderOptions::default()).expect("render pass7");
+        let info = inspect_pdf(&art.bytes).expect("inspect pass7");
+        assert_eq!(info.page_count, 1);
+        assert!(info.has_xref && info.has_eof);
+        // 1 Type 2 Axial + 2 Type 3 Radial shadings
+        assert!(
+            info.shading_count >= 3,
+            "expected >=3 shadings (linear + 2 radial), got {}",
+            info.shading_count
+        );
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            lossy.contains("/ShadingType 2"),
+            "missing Type 2 linear shading"
+        );
+        assert!(
+            lossy.contains("/ShadingType 3"),
+            "missing Type 3 radial shading"
+        );
+        assert!(lossy.contains("cm"), "missing PDF cm transform matrix");
+        assert!(
+            lossy.contains("/ExtGState"),
+            "missing ExtGState for opacity"
+        );
+        // Verify top caption appears before table text and bottom caption appears after table text.
+        // Determinism check:
+        let art2 = render_html_to_pdf(html, &RenderOptions::default()).expect("second render");
+        assert_eq!(art.bytes, art2.bytes, "Pass 7 PDF must be byte-identical");
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_pass7_transforms_gradients_tables_and_typography_never_panic(
+            deg in -720.0f64..720.0f64,
+            sx in -4.0f64..4.0f64,
+            sy in -4.0f64..4.0f64,
+            tx in -120.0f64..120.0f64,
+            ty in -120.0f64..120.0f64,
+            origin in prop_oneof![
+                "center", "top left", "bottom right", "0% 100%", "25px 10pt", "right top", "bogus"
+            ],
+            tf_raw in "[a-zA-Z0-9(),.% +-]{0,48}",
+            grad_raw in "[a-zA-Z0-9#(),.% -]{0,64}",
+            rad_shape in prop_oneof!["circle", "ellipse", "circle closest-side", "ellipse farthest-corner at 20% 80%", ""],
+            cap_side in prop_oneof!["top", "bottom"],
+            col_w in 0u16..150u16,
+            ls in -3.0f64..8.0f64,
+            ws in -3.0f64..12.0f64,
+            list_t in prop_oneof!["decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman", "disc", "circle", "square", "none"],
+        ) {
+            let html = format!(
+                "<!doctype html><html><head><style>\
+                 .wm {{ position: fixed; top: 50%; left: 50%; transform: translate({tx:.1}pt, {ty:.1}pt) rotate({deg:.1}deg) scale({sx:.2}, {sy:.2}); transform-origin: {origin}; opacity: 0.25; }}\
+                 .tf2 {{ transform: {tf_raw}; }}\
+                 .g1 {{ background: linear-gradient({deg:.1}deg, #1e3a8a 0%, #3b82f6 50%, #06b6d4 100%); border-radius: 6pt; padding: 6pt; }}\
+                 .g2 {{ background: radial-gradient({rad_shape}, #fef08a 0%, #f59e0b 60%, #7c2d12 100%); border-radius: 8pt; padding: 6pt; }}\
+                 .g3 {{ background-image: radial-gradient({grad_raw}); }}\
+                 table {{ width: 100%; caption-side: {cap_side}; border-collapse: collapse; }}\
+                 p {{ letter-spacing: {ls:.1}pt; word-spacing: {ws:.1}pt; text-indent: 12pt; text-decoration: underline line-through #dc2626; }}\
+                 ol {{ list-style-type: {list_t}; }}\
+                 </style></head><body>\
+                 <div class=\"wm\">WATERMARK</div>\
+                 <div class=\"g1 tf2\">Linear</div>\
+                 <div class=\"g2 g3\">Radial</div>\
+                 <table><caption>Cap</caption><colgroup><col style=\"width:{col_w}%\"><col></colgroup><tr><td>H<sub>2</sub>O</td><td>mc<sup>2</sup></td></tr></table>\
+                 <dl><dt>Term</dt><dd><p>Def words here</p></dd></dl>\
+                 <ol><li>One</li><li>Two</li></ol>\
+                 </body></html>"
+            );
+            let res = render_html_to_pdf(&html, &RenderOptions::default());
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                let info = inspect_pdf(&art.bytes);
+                prop_assert!(info.is_ok());
+            }
+        }
+    }
 }

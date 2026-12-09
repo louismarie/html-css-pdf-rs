@@ -355,14 +355,8 @@ fn shadow_layers(shadow: &BoxShadow, parent_alpha: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Format a PDF Type 2 Axial `/Shading` dictionary from explicit PDF coordinates `(px0, py0) -> (px1, py1)`.
-fn build_axial_shading_dict(
-    px0: f64,
-    py0: f64,
-    px1: f64,
-    py1: f64,
-    stops: &[GradientStop],
-) -> String {
+/// Build a PDF Type 2 (2-stop) or Type 3 stitching (multi-stop) interpolation `/Function`.
+fn build_gradient_function_dict(stops: &[GradientStop]) -> String {
     let mut segs: Vec<(f64, f64, Color, Color)> = Vec::new();
     if let Some(first) = stops.first() {
         if first.pos > 1e-4 {
@@ -387,7 +381,7 @@ fn build_axial_shading_dict(
         segs.push((0.0, 1.0, c0, c1));
     }
 
-    let fn_dict = if segs.len() == 1 {
+    if segs.len() == 1 {
         let (_, _, c0, c1) =
             segs.first()
                 .copied()
@@ -423,14 +417,42 @@ fn build_axial_shading_dict(
         format!(
             "<< /FunctionType 3 /Domain [0 1] /Functions [ {funcs} ] /Bounds [ {bounds} ] /Encode [ {encode} ] >>"
         )
-    };
+    }
+}
 
+/// Format a PDF Type 2 Axial `/Shading` dictionary from explicit PDF coordinates `(px0, py0) -> (px1, py1)`.
+fn build_axial_shading_dict(
+    px0: f64,
+    py0: f64,
+    px1: f64,
+    py1: f64,
+    stops: &[GradientStop],
+) -> String {
+    let fn_dict = build_gradient_function_dict(stops);
     format!(
         "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ {} {} {} {} ] /Function {fn_dict} /Extend [ true true ] >>",
         fmt_num(px0),
         fmt_num(py0),
         fmt_num(px1),
         fmt_num(py1)
+    )
+}
+
+/// Format a PDF Type 3 Radial `/Shading` dictionary centered at `(cx_pdf, cy_pdf)` with ending radius `radius`.
+fn build_radial_gradient_shading_dict(
+    cx_pdf: f64,
+    cy_pdf: f64,
+    radius: f64,
+    stops: &[GradientStop],
+) -> String {
+    let fn_dict = build_gradient_function_dict(stops);
+    format!(
+        "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [ {} {} 0 {} {} {} ] /Function {fn_dict} /Extend [ true true ] >>",
+        fmt_num(cx_pdf),
+        fmt_num(cy_pdf),
+        fmt_num(cx_pdf),
+        fmt_num(cy_pdf),
+        fmt_num(radius.max(1e-3))
     )
 }
 
@@ -1189,6 +1211,41 @@ fn render_item(
             let _ = writeln!(stream, "W n /Sh{sh_idx} sh Q");
             *vector_ops += 1;
         }
+        Item::RadialGradient {
+            x,
+            y,
+            w,
+            h,
+            r,
+            cy,
+            rx,
+            ry,
+            stops,
+            ..
+        } => {
+            if *w <= 0.0 || *h <= 0.0 || stops.len() < 2 {
+                return;
+            }
+            let sh_idx = *shading_cursor;
+            *shading_cursor += 1;
+            stream.push_str("q\n");
+            push_round_rect_path(stream, tx(*x), ty(*y + *h), *w, *h, *r);
+            stream.push_str("W n\n");
+            let eff_rx = rx.max(1e-3);
+            let eff_ry = ry.max(1e-3);
+            let sy = eff_ry / eff_rx;
+            if (sy - 1.0).abs() > 1e-4 {
+                let cy_pdf = ty(*cy);
+                let _ = writeln!(
+                    stream,
+                    "1 0 0 {} 0 {} cm",
+                    fmt_num(sy),
+                    fmt_num(cy_pdf * (1.0 - sy))
+                );
+            }
+            let _ = writeln!(stream, "/Sh{sh_idx} sh Q");
+            *vector_ops += 1;
+        }
         Item::BoxShadow {
             x,
             y,
@@ -1518,6 +1575,22 @@ pub fn write_pdf_per_page(
                             *w,
                             *h,
                             *angle_deg,
+                            stops,
+                        ));
+                    }
+                    Item::RadialGradient {
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        rx,
+                        stops,
+                        ..
+                    } if *w > 0.0 && *h > 0.0 && stops.len() >= 2 => {
+                        shading_dicts.push(build_radial_gradient_shading_dict(
+                            ox + *cx,
+                            oy - *cy,
+                            *rx,
                             stops,
                         ));
                     }
@@ -2642,7 +2715,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
     let has_output_intent = lossy.contains("/OutputIntents") && lossy.contains("/GTS_PDFA1");
     let has_trailer_id = lossy.contains("/ID [<") || lossy.contains("/ID [ <");
     let unembedded_font_count = lossy.matches("/Subtype /Type1").count();
-    let shading_count = lossy.matches("/ShadingType 2").count();
+    let shading_count =
+        lossy.matches("/ShadingType 2").count() + lossy.matches("/ShadingType 3").count();
     let extgstate_count = lossy.matches("/Type /ExtGState").count();
 
     Ok(PdfInfo {

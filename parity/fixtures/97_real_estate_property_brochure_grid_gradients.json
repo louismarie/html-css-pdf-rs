@@ -1,0 +1,19 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 2,
+  "expected_pdf_strings": [
+    "/ShadingType 2",
+    "/ShadingType 3"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Villa Montclair Property Dossier</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.2pt; color: #0f172a; margin: 0; line-height: 1.45; }\n.hero { background: linear-gradient(120deg, #134e4a 0%, #0f766e 55%, #14b8a6 100%); color: #ffffff; border-radius: 8pt; padding: 18pt; margin-bottom: 14pt; display: flex; justify-content: space-between; align-items: center; }\n.hero h1 { margin: 0 0 4pt 0; font-size: 17pt; }\n.price-pill { background: radial-gradient(circle at 30% 30%, #fef3c7 0%, #f59e0b 85%, #d97706 100%); color: #0f172a; border-radius: 8pt; padding: 8pt 14pt; text-align: right; }\n.old { text-decoration: line-through #dc2626; font-size: 9pt; color: #78350f; }\n.new { font-size: 15pt; font-weight: bold; }\n.cols { column-count: 2; column-gap: 16pt; margin-bottom: 14pt; }\n.cols p { margin: 0 0 8pt 0; text-indent: 14pt; }\ndl { display: grid; grid-template-columns: 1fr 2fr; gap: 4pt 10pt; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6pt; padding: 10pt; margin: 0; }\ndt { font-weight: bold; color: #0f766e; margin: 0; }\ndd { margin: 0; color: #334155; }\n</style></head><body>\n<div class=\"hero\">\n  <div><h1>VILLA MONTCLAIR — GENEVA LAKEFRONT</h1><div style=\"color:#ccfbf1;\">Exclusive Mandate #RE-2026-409 · Turnkey Architectural Residence</div></div>\n  <div class=\"price-pill\"><div class=\"old\">CHF 4,850,000</div><div class=\"new\">CHF 4,490,000</div></div>\n</div>\n<div class=\"cols\">\n  <p>Perched above the western shoreline with panoramic alpine views, Villa Montclair spans 420 m<sup>2</sup> of light-filled living space engineered to Minergie-P thermal certification standards.</p>\n  <p>The residence features floor-to-ceiling triple glazing, a heated infinity lap pool, private boat mooring, and geothermal radiant climate control throughout all three levels.</p>\n</div>\n<dl>\n  <dt>Living Area</dt><dd>420 m<sup>2</sup> across 3 levels (1,450 m<sup>2</sup> landscaped plot)</dd>\n  <dt>Bedrooms / Baths</dt><dd>5 en-suite bedrooms · 6 bathrooms · Private wellness spa</dd>\n  <dt>Energy Rating</dt><dd>Class A+ (Minergie-P · 18 kWp rooftop solar array)</dd>\n  <dt>Availability</dt><dd>Immediate occupancy · Private viewings by appointment</dd>\n</dl>\n</body></html>",
+  "expected_text_snippets": [
+    "VILLA MONTCLAIR",
+    "4,490,000",
+    "Minergie-P",
+    "Living Area"
+  ]
+}
