@@ -1,21 +1,21 @@
 {
   "repo": "html-css-pdf-rs",
   "upstream": "Chromium/Gotenberg & WeasyPrint (HTML/CSS Paged Media -> PDF)",
-  "passed": 48,
-  "total": 48,
+  "passed": 51,
+  "total": 51,
   "pass_rate_pct": 100.0,
   "live_oracle": true,
   "oracle_summary": {
     "chromium_binary": "google-chrome",
-    "avg_ssim": 0.9902395833333335,
+    "avg_ssim": 0.9893882352941179,
     "min_ssim": 0.9523,
-    "avg_text_recall_pct": 99.93781094527363,
-    "page_count_matches": 48,
-    "mediabox_matches": 48,
-    "total_rust_ms": 631.614,
-    "total_chromium_ms": 54497.469000000005,
-    "speedup_factor": 86.28287055068444,
-    "avg_chromium_peak_rss_mb": 211.95333333333335
+    "avg_text_recall_pct": 99.87922200389276,
+    "page_count_matches": 51,
+    "mediabox_matches": 51,
+    "total_rust_ms": 361.001,
+    "total_chromium_ms": 29024.238,
+    "speedup_factor": 80.39932853371599,
+    "avg_chromium_peak_rss_mb": 210.93803921568627
   },
   "cases": [
     {
@@ -23,23 +23,23 @@
       "description": "A4 B2B invoice with header, client details, VAT line-item table, and totals box",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 57033,
+      "elapsed_us": 14388,
       "bytes": 34474,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 118,
       "deterministic": true,
-      "detail": "34474 B, 1p, 595.3x841.9pt, 118 vec, SSIM=0.9984, text=100.0%, 57.03ms vs 1232ms Chrome",
+      "detail": "34474 B, 1p, 595.3x841.9pt, 118 vec, SSIM=0.9984, text=100.0%, 14.39ms vs 558ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9984,
-        "rust_ms": 57.033,
-        "chromium_ms": 1231.898,
-        "chromium_peak_rss_mb": 211.11
+        "rust_ms": 14.388,
+        "chromium_ms": 557.862,
+        "chromium_peak_rss_mb": 208.87
       }
     },
     {
@@ -47,23 +47,23 @@
       "description": "Multi-page document with explicit page-break-before and break-after",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 1228,
+      "elapsed_us": 933,
       "bytes": 18715,
       "pages": 3,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 1,
       "deterministic": true,
-      "detail": "18715 B, 3p, 595.3x841.9pt, 1 vec, SSIM=0.9999, text=100.0%, 1.23ms vs 1340ms Chrome",
+      "detail": "18715 B, 3p, 595.3x841.9pt, 1 vec, SSIM=0.9999, text=100.0%, 0.93ms vs 485ms Chrome",
       "oracle": {
         "chromium_pages": 3,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9999,
-        "rust_ms": 1.228,
-        "chromium_ms": 1339.875,
-        "chromium_peak_rss_mb": 211.38
+        "rust_ms": 0.933,
+        "chromium_ms": 485.21,
+        "chromium_peak_rss_mb": 206.37
       }
     },
     {
@@ -71,23 +71,23 @@
       "description": "US Letter (612x792 pt) executive quarterly report with serif body and callout box",
       "page_size": "Letter",
       "passed": true,
-      "elapsed_us": 37862,
+      "elapsed_us": 7609,
       "bytes": 40556,
       "pages": 1,
       "width_pt": 612.0,
       "height_pt": 792.0,
       "vector_ops": 2,
       "deterministic": true,
-      "detail": "40556 B, 1p, 612.0x792.0pt, 2 vec, SSIM=0.9961, text=100.0%, 37.86ms vs 1284ms Chrome",
+      "detail": "40556 B, 1p, 612.0x792.0pt, 2 vec, SSIM=0.9961, text=100.0%, 7.61ms vs 485ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9961,
-        "rust_ms": 37.862,
-        "chromium_ms": 1283.842,
-        "chromium_peak_rss_mb": 211.96
+        "rust_ms": 7.609,
+        "chromium_ms": 484.701,
+        "chromium_peak_rss_mb": 206.76
       }
     },
     {
@@ -95,23 +95,23 @@
       "description": "A4 landscape (841.89x595.28 pt) weekly production schedule table",
       "page_size": "A4 landscape",
       "passed": true,
-      "elapsed_us": 9076,
+      "elapsed_us": 1901,
       "bytes": 31785,
       "pages": 1,
       "width_pt": 841.89,
       "height_pt": 595.28,
       "vector_ops": 122,
       "deterministic": true,
-      "detail": "31785 B, 1p, 841.9x595.3pt, 122 vec, SSIM=0.9993, text=100.0%, 9.08ms vs 1433ms Chrome",
+      "detail": "31785 B, 1p, 841.9x595.3pt, 122 vec, SSIM=0.9993, text=100.0%, 1.90ms vs 470ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9993,
-        "rust_ms": 9.076,
-        "chromium_ms": 1432.969,
-        "chromium_peak_rss_mb": 211.13
+        "rust_ms": 1.901,
+        "chromium_ms": 470.424,
+        "chromium_peak_rss_mb": 207.51
       }
     },
     {
@@ -119,23 +119,23 @@
       "description": "60-row multi-page purchase order with repeating <thead> across continuation pages",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 42563,
+      "elapsed_us": 11180,
       "bytes": 105437,
       "pages": 2,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 1000,
       "deterministic": true,
-      "detail": "105437 B, 2p, 595.3x841.9pt, 1000 vec, SSIM=0.9967, text=100.0%, 42.56ms vs 1546ms Chrome",
+      "detail": "105437 B, 2p, 595.3x841.9pt, 1000 vec, SSIM=0.9967, text=100.0%, 11.18ms vs 593ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9967,
-        "rust_ms": 42.563,
-        "chromium_ms": 1545.989,
-        "chromium_peak_rss_mb": 214.76
+        "rust_ms": 11.18,
+        "chromium_ms": 593.493,
+        "chromium_peak_rss_mb": 214.15
       }
     },
     {
@@ -143,23 +143,23 @@
       "description": "Multi-page specification cards with break-inside: avoid keeping each card intact",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 15293,
+      "elapsed_us": 4041,
       "bytes": 43951,
       "pages": 2,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 24,
       "deterministic": true,
-      "detail": "43951 B, 2p, 595.3x841.9pt, 24 vec, SSIM=0.9759, text=100.0%, 15.29ms vs 1032ms Chrome",
+      "detail": "43951 B, 2p, 595.3x841.9pt, 24 vec, SSIM=0.9759, text=100.0%, 4.04ms vs 842ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9759,
-        "rust_ms": 15.293,
-        "chromium_ms": 1031.574,
-        "chromium_peak_rss_mb": 210.98
+        "rust_ms": 4.041,
+        "chromium_ms": 842.306,
+        "chromium_peak_rss_mb": 211.08
       }
     },
     {
@@ -167,23 +167,23 @@
       "description": "Flexbox header, 3-column KPI strip (flex: 1; gap), and aligned footer",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 6211,
+      "elapsed_us": 1123,
       "bytes": 24421,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 18,
       "deterministic": true,
-      "detail": "24421 B, 1p, 595.3x841.9pt, 18 vec, SSIM=0.9982, text=100.0%, 6.21ms vs 1439ms Chrome",
+      "detail": "24421 B, 1p, 595.3x841.9pt, 18 vec, SSIM=0.9982, text=100.0%, 1.12ms vs 474ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9982,
-        "rust_ms": 6.211,
-        "chromium_ms": 1438.545,
-        "chromium_peak_rss_mb": 211.36
+        "rust_ms": 1.123,
+        "chromium_ms": 474.147,
+        "chromium_peak_rss_mb": 209.62
       }
     },
     {
@@ -191,23 +191,23 @@
       "description": "CSS custom properties (:root variables, var() substitution, and fallback values)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 1120,
+      "elapsed_us": 999,
       "bytes": 19281,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 11,
       "deterministic": true,
-      "detail": "19281 B, 1p, 595.3x841.9pt, 11 vec, SSIM=0.9997, text=100.0%, 1.12ms vs 1017ms Chrome",
+      "detail": "19281 B, 1p, 595.3x841.9pt, 11 vec, SSIM=0.9997, text=100.0%, 1.00ms vs 485ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9997,
-        "rust_ms": 1.12,
-        "chromium_ms": 1016.962,
-        "chromium_peak_rss_mb": 210.62
+        "rust_ms": 0.999,
+        "chromium_ms": 484.536,
+        "chromium_peak_rss_mb": 210.27
       }
     },
     {
@@ -215,23 +215,23 @@
       "description": "UTF-8 European accents (éàçèêëîïôùûüœ) and currency symbols (€, £) via WinAnsi encoding",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3176,
+      "elapsed_us": 1632,
       "bytes": 30137,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 37,
       "deterministic": true,
-      "detail": "30137 B, 1p, 595.3x841.9pt, 37 vec, SSIM=0.9955, text=100.0%, 3.18ms vs 1207ms Chrome",
+      "detail": "30137 B, 1p, 595.3x841.9pt, 37 vec, SSIM=0.9955, text=100.0%, 1.63ms vs 485ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9955,
-        "rust_ms": 3.176,
-        "chromium_ms": 1207.181,
-        "chromium_peak_rss_mb": 211.25
+        "rust_ms": 1.632,
+        "chromium_ms": 485.09,
+        "chromium_peak_rss_mb": 206.93
       }
     },
     {
@@ -239,23 +239,23 @@
       "description": "Nested boxes with border-box, dashed/dotted/solid borders, border-radius, hex/rgb/rgba/hsl colors",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 4736,
+      "elapsed_us": 915,
       "bytes": 23285,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 17,
       "deterministic": true,
-      "detail": "23285 B, 1p, 595.3x841.9pt, 17 vec, SSIM=0.9857, text=100.0%, 4.74ms vs 910ms Chrome",
+      "detail": "23285 B, 1p, 595.3x841.9pt, 17 vec, SSIM=0.9857, text=100.0%, 0.92ms vs 543ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9857,
-        "rust_ms": 4.736,
-        "chromium_ms": 910.248,
-        "chromium_peak_rss_mb": 211.68
+        "rust_ms": 0.915,
+        "chromium_ms": 543.494,
+        "chromium_peak_rss_mb": 211.8
       }
     },
     {
@@ -263,23 +263,23 @@
       "description": "Financial summary table using colspan section banners, grouped columns, and right-aligned subtotals",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 4347,
+      "elapsed_us": 1844,
       "bytes": 30607,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 120,
       "deterministic": true,
-      "detail": "30607 B, 1p, 595.3x841.9pt, 120 vec, SSIM=0.9997, text=100.0%, 4.35ms vs 1368ms Chrome",
+      "detail": "30607 B, 1p, 595.3x841.9pt, 120 vec, SSIM=0.9997, text=100.0%, 1.84ms vs 581ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9997,
-        "rust_ms": 4.347,
-        "chromium_ms": 1367.645,
-        "chromium_peak_rss_mb": 211.65
+        "rust_ms": 1.844,
+        "chromium_ms": 580.616,
+        "chromium_peak_rss_mb": 205.34
       }
     },
     {
@@ -287,23 +287,23 @@
       "description": "Malformed HTML5 recovery: unclosed tags, implied <tbody>/<tr>, mixed case, comments, scripts",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 20042,
+      "elapsed_us": 8348,
       "bytes": 26443,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 16,
       "deterministic": true,
-      "detail": "26443 B, 1p, 595.3x841.9pt, 16 vec, SSIM=0.9882, text=100.0%, 20.04ms vs 1030ms Chrome",
+      "detail": "26443 B, 1p, 595.3x841.9pt, 16 vec, SSIM=0.9882, text=100.0%, 8.35ms vs 602ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9882,
-        "rust_ms": 20.042,
-        "chromium_ms": 1029.539,
-        "chromium_peak_rss_mb": 208.5
+        "rust_ms": 8.348,
+        "chromium_ms": 602.275,
+        "chromium_peak_rss_mb": 209.23
       }
     },
     {
@@ -311,23 +311,23 @@
       "description": "Typography matrix: bold/italic/mono, <pre>, text-transform, nested ordered/unordered lists, <hr>",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 12369,
+      "elapsed_us": 12659,
       "bytes": 40111,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 10,
       "deterministic": true,
-      "detail": "40111 B, 1p, 595.3x841.9pt, 10 vec, SSIM=0.9667, text=100.0%, 12.37ms vs 658ms Chrome",
+      "detail": "40111 B, 1p, 595.3x841.9pt, 10 vec, SSIM=0.9667, text=100.0%, 12.66ms vs 773ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9667,
-        "rust_ms": 12.369,
-        "chromium_ms": 658.301,
-        "chromium_peak_rss_mb": 211.2
+        "rust_ms": 12.659,
+        "chromium_ms": 773.01,
+        "chromium_peak_rss_mb": 209.5
       }
     },
     {
@@ -335,23 +335,23 @@
       "description": "CSS cascade: specificity, !important, inline styles, :nth-child(even) zebra striping, @media print",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 1961,
+      "elapsed_us": 1906,
       "bytes": 26839,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 62,
       "deterministic": true,
-      "detail": "26839 B, 1p, 595.3x841.9pt, 62 vec, SSIM=0.9996, text=100.0%, 1.96ms vs 1043ms Chrome",
+      "detail": "26839 B, 1p, 595.3x841.9pt, 62 vec, SSIM=0.9996, text=100.0%, 1.91ms vs 654ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9996,
-        "rust_ms": 1.961,
-        "chromium_ms": 1043.127,
-        "chromium_peak_rss_mb": 210.39
+        "rust_ms": 1.906,
+        "chromium_ms": 653.566,
+        "chromium_peak_rss_mb": 212.59
       }
     },
     {
@@ -359,23 +359,23 @@
       "description": "@page Paged Media margin boxes (@top-left, @bottom-center) with counter(page) / counter(pages)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 1461,
+      "elapsed_us": 1161,
       "bytes": 22821,
       "pages": 2,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 10,
       "deterministic": true,
-      "detail": "22821 B, 2p, 595.3x841.9pt, 10 vec, SSIM=0.9967, text=100.0%, 1.46ms vs 1099ms Chrome",
+      "detail": "22821 B, 2p, 595.3x841.9pt, 10 vec, SSIM=0.9967, text=100.0%, 1.16ms vs 480ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9967,
-        "rust_ms": 1.461,
-        "chromium_ms": 1098.623,
-        "chromium_peak_rss_mb": 211.06
+        "rust_ms": 1.161,
+        "chromium_ms": 480.187,
+        "chromium_peak_rss_mb": 210.53
       }
     },
     {
@@ -383,23 +383,23 @@
       "description": "20-page B2B invoice batch stress fixture (20 full invoices with Flexbox headers & VAT tables)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 62160,
+      "elapsed_us": 24759,
       "bytes": 192444,
       "pages": 20,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 2020,
       "deterministic": true,
-      "detail": "192444 B, 20p, 595.3x841.9pt, 2020 vec, SSIM=0.9996, text=100.0%, 62.16ms vs 1483ms Chrome",
+      "detail": "192444 B, 20p, 595.3x841.9pt, 2020 vec, SSIM=0.9996, text=100.0%, 24.76ms vs 513ms Chrome",
       "oracle": {
         "chromium_pages": 20,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9996,
-        "rust_ms": 62.16,
-        "chromium_ms": 1483.278,
-        "chromium_peak_rss_mb": 216.55
+        "rust_ms": 24.759,
+        "chromium_ms": 513.406,
+        "chromium_peak_rss_mb": 215.63
       }
     },
     {
@@ -407,23 +407,23 @@
       "description": "Invoice with embedded base64 RGBA PNG logo (Flate + SMask alpha), inline SVG bar chart, and VAT table",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3890,
+      "elapsed_us": 3099,
       "bytes": 39901,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 125,
       "deterministic": true,
-      "detail": "39901 B, 1p, 595.3x841.9pt, 125 vec, SSIM=0.9908, text=100.0%, 3.89ms vs 811ms Chrome",
+      "detail": "39901 B, 1p, 595.3x841.9pt, 125 vec, SSIM=0.9908, text=100.0%, 3.10ms vs 509ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9908,
-        "rust_ms": 3.89,
-        "chromium_ms": 810.883,
-        "chromium_peak_rss_mb": 206.7
+        "rust_ms": 3.099,
+        "chromium_ms": 508.776,
+        "chromium_peak_rss_mb": 211.0
       }
     },
     {
@@ -431,23 +431,23 @@
       "description": "2-column CSS Grid product catalog with embedded base64 JPEG thumbnails (DCTDecode zero-recompression)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2528,
+      "elapsed_us": 2420,
       "bytes": 43449,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 12,
       "deterministic": true,
-      "detail": "43449 B, 1p, 595.3x841.9pt, 12 vec, SSIM=0.9862, text=100.0%, 2.53ms vs 816ms Chrome",
+      "detail": "43449 B, 1p, 595.3x841.9pt, 12 vec, SSIM=0.9862, text=100.0%, 2.42ms vs 542ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9862,
-        "rust_ms": 2.528,
-        "chromium_ms": 816.036,
-        "chromium_peak_rss_mb": 211.53
+        "rust_ms": 2.42,
+        "chromium_ms": 541.67,
+        "chromium_peak_rss_mb": 209.2
       }
     },
     {
@@ -455,23 +455,23 @@
       "description": "KPI dashboard using CSS Grid repeat(3, 1fr) and 2fr 1fr fractional tracks, gap, and border-radius",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 6572,
+      "elapsed_us": 2371,
       "bytes": 41565,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 67,
       "deterministic": true,
-      "detail": "41565 B, 1p, 595.3x841.9pt, 67 vec, SSIM=0.9912, text=100.0%, 6.57ms vs 892ms Chrome",
+      "detail": "41565 B, 1p, 595.3x841.9pt, 67 vec, SSIM=0.9912, text=100.0%, 2.37ms vs 445ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9912,
-        "rust_ms": 6.572,
-        "chromium_ms": 892.043,
-        "chromium_peak_rss_mb": 212.07
+        "rust_ms": 2.371,
+        "chromium_ms": 445.322,
+        "chromium_peak_rss_mb": 210.37
       }
     },
     {
@@ -479,23 +479,23 @@
       "description": "Multi-page statement with @page running headers/Page X / Y counters and position: absolute status badges",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2375,
+      "elapsed_us": 1482,
       "bytes": 36220,
       "pages": 2,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 13,
       "deterministic": true,
-      "detail": "36220 B, 2p, 595.3x841.9pt, 13 vec, SSIM=0.9825, text=100.0%, 2.38ms vs 728ms Chrome",
+      "detail": "36220 B, 2p, 595.3x841.9pt, 13 vec, SSIM=0.9861, text=100.0%, 1.48ms vs 567ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
-        "ssim": 0.9825,
-        "rust_ms": 2.375,
-        "chromium_ms": 727.962,
-        "chromium_peak_rss_mb": 210.16
+        "ssim": 0.9861,
+        "rust_ms": 1.482,
+        "chromium_ms": 567.491,
+        "chromium_peak_rss_mb": 211.05
       }
     },
     {
@@ -503,23 +503,23 @@
       "description": "Multilingual UTF-8 document (FR/DE/ES/PL/CS/EL + €£¥—«»•✓±×÷) via embedded TrueType Type0 & ToUnicode CMap",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 6959,
+      "elapsed_us": 4231,
       "bytes": 47591,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 61,
       "deterministic": true,
-      "detail": "47591 B, 1p, 595.3x841.9pt, 61 vec, SSIM=0.9951, text=100.0%, 6.96ms vs 752ms Chrome",
+      "detail": "47591 B, 1p, 595.3x841.9pt, 61 vec, SSIM=0.9951, text=100.0%, 4.23ms vs 468ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9951,
-        "rust_ms": 6.959,
-        "chromium_ms": 751.655,
-        "chromium_peak_rss_mb": 211.8
+        "rust_ms": 4.231,
+        "chromium_ms": 467.943,
+        "chromium_peak_rss_mb": 212.68
       }
     },
     {
@@ -527,23 +527,23 @@
       "description": "100-row multi-page accounting ledger with repeating <thead> and summary <tfoot>",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 20058,
+      "elapsed_us": 18583,
       "bytes": 193317,
       "pages": 3,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 2120,
       "deterministic": true,
-      "detail": "193317 B, 3p, 595.3x841.9pt, 2120 vec, SSIM=0.9954, text=100.0%, 20.06ms vs 775ms Chrome",
+      "detail": "193317 B, 3p, 595.3x841.9pt, 2120 vec, SSIM=0.9954, text=100.0%, 18.58ms vs 520ms Chrome",
       "oracle": {
         "chromium_pages": 3,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9954,
-        "rust_ms": 20.058,
-        "chromium_ms": 775.424,
-        "chromium_peak_rss_mb": 216.96
+        "rust_ms": 18.583,
+        "chromium_ms": 520.348,
+        "chromium_peak_rss_mb": 215.6
       }
     },
     {
@@ -551,23 +551,23 @@
       "description": "B2B billing statement with clickable PDF URI link /Annots and /Info metadata (title, author, subject, keywords)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3335,
+      "elapsed_us": 1941,
       "bytes": 34817,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 89,
       "deterministic": true,
-      "detail": "34817 B, 1p, 595.3x841.9pt, 89 vec, SSIM=0.9879, text=100.0%, 3.33ms vs 913ms Chrome",
+      "detail": "34817 B, 1p, 595.3x841.9pt, 89 vec, SSIM=0.9879, text=100.0%, 1.94ms vs 616ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9879,
-        "rust_ms": 3.335,
-        "chromium_ms": 912.787,
-        "chromium_peak_rss_mb": 211.8
+        "rust_ms": 1.941,
+        "chromium_ms": 616.36,
+        "chromium_peak_rss_mb": 211.23
       }
     },
     {
@@ -575,23 +575,23 @@
       "description": "Factur-X / PDF/A-3 style e-invoice embedding an application/xml attachment via /EmbeddedFiles and /AF",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2843,
+      "elapsed_us": 2645,
       "bytes": 41704,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 70,
       "deterministic": true,
-      "detail": "41704 B, 1p, 595.3x841.9pt, 70 vec, SSIM=0.9966, text=100.0%, 2.84ms vs 826ms Chrome",
+      "detail": "41704 B, 1p, 595.3x841.9pt, 70 vec, SSIM=0.9966, text=100.0%, 2.65ms vs 645ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9966,
-        "rust_ms": 2.843,
-        "chromium_ms": 826.159,
-        "chromium_peak_rss_mb": 210.09
+        "rust_ms": 2.645,
+        "chromium_ms": 644.842,
+        "chromium_peak_rss_mb": 208.32
       }
     },
     {
@@ -599,23 +599,23 @@
       "description": "Custom @font-face local TrueType font loading (regular + bold) with subsetted glyph embedding",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 5067,
+      "elapsed_us": 4446,
       "bytes": 58548,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 53,
       "deterministic": true,
-      "detail": "58548 B, 1p, 595.3x841.9pt, 53 vec, SSIM=0.9801, text=100.0%, 5.07ms vs 753ms Chrome",
+      "detail": "58548 B, 1p, 595.3x841.9pt, 53 vec, SSIM=0.9801, text=100.0%, 4.45ms vs 594ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9801,
-        "rust_ms": 5.067,
-        "chromium_ms": 752.566,
-        "chromium_peak_rss_mb": 211.94
+        "rust_ms": 4.446,
+        "chromium_ms": 593.578,
+        "chromium_peak_rss_mb": 211.39
       }
     },
     {
@@ -623,23 +623,23 @@
       "description": "Full European B2B e-invoice with PDF/A-3b, embedded Factur-X XML (/AFRelationship /Alternative), PNG logo, SVG QR, VAT, €",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 6917,
+      "elapsed_us": 3625,
       "bytes": 59868,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 201,
       "deterministic": true,
-      "detail": "59868 B, 1p, 595.3x841.9pt, 201 vec, SSIM=0.9902, text=100.0%, 6.92ms vs 646ms Chrome",
+      "detail": "59868 B, 1p, 595.3x841.9pt, 201 vec, SSIM=0.9902, text=100.0%, 3.62ms vs 652ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9902,
-        "rust_ms": 6.917,
-        "chromium_ms": 645.834,
-        "chromium_peak_rss_mb": 211.3
+        "rust_ms": 3.625,
+        "chromium_ms": 652.207,
+        "chromium_peak_rss_mb": 211.18
       }
     },
     {
@@ -647,23 +647,23 @@
       "description": "4-page contract with position: fixed running header & footer repeating on every page",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 5832,
+      "elapsed_us": 4801,
       "bytes": 56332,
       "pages": 4,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 20,
       "deterministic": true,
-      "detail": "56332 B, 4p, 595.3x841.9pt, 20 vec, SSIM=0.9823, text=100.0%, 5.83ms vs 827ms Chrome",
+      "detail": "56332 B, 4p, 595.3x841.9pt, 20 vec, SSIM=0.9823, text=100.0%, 4.80ms vs 593ms Chrome",
       "oracle": {
         "chromium_pages": 4,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9823,
-        "rust_ms": 5.832,
-        "chromium_ms": 826.863,
-        "chromium_peak_rss_mb": 212.08
+        "rust_ms": 4.801,
+        "chromium_ms": 592.681,
+        "chromium_peak_rss_mb": 207.47
       }
     },
     {
@@ -671,23 +671,23 @@
       "description": "Financial statement combining rowspan and colspan with table-layout: fixed, zebra striping, and right-aligned numbers",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 4988,
+      "elapsed_us": 3114,
       "bytes": 38935,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 173,
       "deterministic": true,
-      "detail": "38935 B, 1p, 595.3x841.9pt, 173 vec, SSIM=0.9976, text=100.0%, 4.99ms vs 793ms Chrome",
+      "detail": "38935 B, 1p, 595.3x841.9pt, 173 vec, SSIM=0.9976, text=100.0%, 3.11ms vs 613ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9976,
-        "rust_ms": 4.988,
-        "chromium_ms": 792.814,
-        "chromium_peak_rss_mb": 211.96
+        "rust_ms": 3.114,
+        "chromium_ms": 613.439,
+        "chromium_peak_rss_mb": 212.76
       }
     },
     {
@@ -695,23 +695,23 @@
       "description": "Invoice with transform: rotate(-35deg) and opacity: 0.18 diagonal CONFIDENTIAL watermark",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2505,
+      "elapsed_us": 2108,
       "bytes": 31528,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 66,
       "deterministic": true,
-      "detail": "31528 B, 1p, 595.3x841.9pt, 66 vec, SSIM=0.9966, text=97.0%, 2.50ms vs 809ms Chrome",
+      "detail": "31528 B, 1p, 595.3x841.9pt, 66 vec, SSIM=0.9966, text=97.0%, 2.11ms vs 871ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 97.01492537313433,
         "ssim": 0.9966,
-        "rust_ms": 2.505,
-        "chromium_ms": 808.691,
-        "chromium_peak_rss_mb": 211.25
+        "rust_ms": 2.108,
+        "chromium_ms": 870.988,
+        "chromium_peak_rss_mb": 211.68
       }
     },
     {
@@ -719,23 +719,23 @@
       "description": "Executive summary report with linear-gradient Type 2 axial shading banner, box-shadow KPI cards, border-radius, and CSS Grid",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2432,
+      "elapsed_us": 1785,
       "bytes": 41076,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 30,
       "deterministic": true,
-      "detail": "41076 B, 1p, 595.3x841.9pt, 30 vec, SSIM=0.9940, text=100.0%, 2.43ms vs 870ms Chrome",
+      "detail": "41076 B, 1p, 595.3x841.9pt, 30 vec, SSIM=0.9940, text=100.0%, 1.78ms vs 573ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.994,
-        "rust_ms": 2.432,
-        "chromium_ms": 869.768,
-        "chromium_peak_rss_mb": 212.8
+        "rust_ms": 1.785,
+        "chromium_ms": 572.608,
+        "chromium_peak_rss_mb": 210.16
       }
     },
     {
@@ -743,23 +743,23 @@
       "description": "Clipped cards and badges using overflow: hidden + border-radius via PDF clipping paths (W n)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2415,
+      "elapsed_us": 1268,
       "bytes": 29158,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 14,
       "deterministic": true,
-      "detail": "29158 B, 1p, 595.3x841.9pt, 14 vec, SSIM=0.9936, text=100.0%, 2.42ms vs 715ms Chrome",
+      "detail": "29158 B, 1p, 595.3x841.9pt, 14 vec, SSIM=0.9936, text=100.0%, 1.27ms vs 570ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9936,
-        "rust_ms": 2.415,
-        "chromium_ms": 714.777,
-        "chromium_peak_rss_mb": 210.52
+        "rust_ms": 1.268,
+        "chromium_ms": 569.587,
+        "chromium_peak_rss_mb": 210.18
       }
     },
     {
@@ -767,23 +767,23 @@
       "description": "Embedded multi-series SVG bar + cubic/quadratic Bezier line chart with dashed grid and legend",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 1770,
+      "elapsed_us": 1655,
       "bytes": 28254,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 23,
       "deterministic": true,
-      "detail": "28254 B, 1p, 595.3x841.9pt, 23 vec, SSIM=0.9892, text=100.0%, 1.77ms vs 814ms Chrome",
+      "detail": "28254 B, 1p, 595.3x841.9pt, 23 vec, SSIM=0.9892, text=100.0%, 1.66ms vs 581ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9892,
-        "rust_ms": 1.77,
-        "chromium_ms": 814.41,
-        "chromium_peak_rss_mb": 211.59
+        "rust_ms": 1.655,
+        "chromium_ms": 581.355,
+        "chromium_peak_rss_mb": 204.65
       }
     },
     {
@@ -791,23 +791,23 @@
       "description": "Multi-page specification with internal <a href='#sec-2'> clickable PDF /Dest links and external /URI links",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2055,
+      "elapsed_us": 1314,
       "bytes": 29629,
       "pages": 3,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 9,
       "deterministic": true,
-      "detail": "29629 B, 3p, 595.3x841.9pt, 9 vec, SSIM=0.9987, text=100.0%, 2.06ms vs 782ms Chrome",
+      "detail": "29629 B, 3p, 595.3x841.9pt, 9 vec, SSIM=0.9987, text=100.0%, 1.31ms vs 531ms Chrome",
       "oracle": {
         "chromium_pages": 3,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9987,
-        "rust_ms": 2.055,
-        "chromium_ms": 781.599,
-        "chromium_peak_rss_mb": 211.15
+        "rust_ms": 1.314,
+        "chromium_ms": 531.446,
+        "chromium_peak_rss_mb": 207.67
       }
     },
     {
@@ -815,23 +815,23 @@
       "description": "Shipping label & packing slip with nested Flexbox rows/columns, inline SVG barcode, and dense key-value grid",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3930,
+      "elapsed_us": 4921,
       "bytes": 50297,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 136,
       "deterministic": true,
-      "detail": "50297 B, 1p, 595.3x841.9pt, 136 vec, SSIM=0.9828, text=100.0%, 3.93ms vs 774ms Chrome",
+      "detail": "50297 B, 1p, 595.3x841.9pt, 136 vec, SSIM=0.9828, text=100.0%, 4.92ms vs 542ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9828,
-        "rust_ms": 3.93,
-        "chromium_ms": 774.018,
-        "chromium_peak_rss_mb": 212.39
+        "rust_ms": 4.921,
+        "chromium_ms": 542.334,
+        "chromium_peak_rss_mb": 210.23
       }
     },
     {
@@ -839,23 +839,23 @@
       "description": "50-page multi-table industrial product catalog stress benchmark",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 180940,
+      "elapsed_us": 134957,
       "bytes": 970493,
       "pages": 50,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 10650,
       "deterministic": true,
-      "detail": "970493 B, 50p, 595.3x841.9pt, 10650 vec, SSIM=0.9922, text=100.0%, 180.94ms vs 1400ms Chrome",
+      "detail": "970493 B, 50p, 595.3x841.9pt, 10650 vec, SSIM=0.9922, text=100.0%, 134.96ms vs 918ms Chrome",
       "oracle": {
         "chromium_pages": 50,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9922,
-        "rust_ms": 180.94,
-        "chromium_ms": 1400.253,
-        "chromium_peak_rss_mb": 236.8
+        "rust_ms": 134.957,
+        "chromium_ms": 917.588,
+        "chromium_peak_rss_mb": 236.4
       }
     },
     {
@@ -863,23 +863,23 @@
       "description": "CSS @media print vs @media screen (hiding navbars/sidebars, showing print-only header & @media not screen footer)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3470,
+      "elapsed_us": 2899,
       "bytes": 41269,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 72,
       "deterministic": true,
-      "detail": "41269 B, 1p, 595.3x841.9pt, 72 vec, SSIM=0.9947, text=100.0%, 3.47ms vs 837ms Chrome",
+      "detail": "41269 B, 1p, 595.3x841.9pt, 72 vec, SSIM=0.9947, text=100.0%, 2.90ms vs 534ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9947,
-        "rust_ms": 3.47,
-        "chromium_ms": 836.827,
-        "chromium_peak_rss_mb": 212.05
+        "rust_ms": 2.899,
+        "chromium_ms": 533.874,
+        "chromium_peak_rss_mb": 212.8
       }
     },
     {
@@ -887,23 +887,23 @@
       "description": "Receipt and loyalty voucher with native PDF dashed cut-lines ([4 3] 0 d), dotted dividers ([1 2] 0 d), and double totals borders",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 4216,
+      "elapsed_us": 3078,
       "bytes": 34675,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 19,
       "deterministic": true,
-      "detail": "34675 B, 1p, 595.3x841.9pt, 19 vec, SSIM=0.9734, text=100.0%, 4.22ms vs 1293ms Chrome",
+      "detail": "34675 B, 1p, 595.3x841.9pt, 19 vec, SSIM=0.9734, text=100.0%, 3.08ms vs 563ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9734,
-        "rust_ms": 4.216,
-        "chromium_ms": 1293.44,
-        "chromium_peak_rss_mb": 212.6
+        "rust_ms": 3.078,
+        "chromium_ms": 562.725,
+        "chromium_peak_rss_mb": 212.27
       }
     },
     {
@@ -911,23 +911,23 @@
       "description": "Promotional catalog with line-through discounted prices, uppercase letter-spacing headers (Tc), capitalize labels, and underlined links",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 5405,
+      "elapsed_us": 2183,
       "bytes": 30097,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 72,
       "deterministic": true,
-      "detail": "30097 B, 1p, 595.3x841.9pt, 72 vec, SSIM=0.9992, text=100.0%, 5.41ms vs 819ms Chrome",
+      "detail": "30097 B, 1p, 595.3x841.9pt, 72 vec, SSIM=0.9992, text=100.0%, 2.18ms vs 883ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9992,
-        "rust_ms": 5.405,
-        "chromium_ms": 818.73,
-        "chromium_peak_rss_mb": 211.72
+        "rust_ms": 2.183,
+        "chromium_ms": 883.227,
+        "chromium_peak_rss_mb": 199.87
       }
     },
     {
@@ -935,23 +935,23 @@
       "description": "Preformatted code block (white-space: pre & pre-wrap) and single-line truncated SKU cards (nowrap + text-overflow: ellipsis)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3445,
+      "elapsed_us": 2292,
       "bytes": 39755,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 13,
       "deterministic": true,
-      "detail": "39755 B, 1p, 595.3x841.9pt, 13 vec, SSIM=0.9849, text=100.0%, 3.44ms vs 1498ms Chrome",
+      "detail": "39755 B, 1p, 595.3x841.9pt, 13 vec, SSIM=0.9849, text=100.0%, 2.29ms vs 522ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9849,
-        "rust_ms": 3.445,
-        "chromium_ms": 1498.434,
-        "chromium_peak_rss_mb": 210.42
+        "rust_ms": 2.292,
+        "chromium_ms": 521.702,
+        "chromium_peak_rss_mb": 210.04
       }
     },
     {
@@ -959,23 +959,23 @@
       "description": "Wrapping Flexbox pill grid (flex-wrap: wrap), vertical flex cards (flex-direction: column; justify-content: space-between; align-items: center), and align-self",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3425,
+      "elapsed_us": 2877,
       "bytes": 41845,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 47,
       "deterministic": true,
-      "detail": "41845 B, 1p, 595.3x841.9pt, 47 vec, SSIM=0.9913, text=100.0%, 3.42ms vs 1205ms Chrome",
+      "detail": "41845 B, 1p, 595.3x841.9pt, 47 vec, SSIM=0.9913, text=100.0%, 2.88ms vs 482ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9913,
-        "rust_ms": 3.425,
-        "chromium_ms": 1205.074,
-        "chromium_peak_rss_mb": 212.32
+        "rust_ms": 2.877,
+        "chromium_ms": 481.556,
+        "chromium_peak_rss_mb": 210.69
       }
     },
     {
@@ -983,23 +983,23 @@
       "description": "2-column legal Terms & Conditions sheet with CSS multi-column balancing (column-count: 2, column-gap, column-rule)",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3928,
+      "elapsed_us": 2681,
       "bytes": 41653,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 2,
       "deterministic": true,
-      "detail": "41653 B, 1p, 595.3x841.9pt, 2 vec, SSIM=0.9957, text=100.0%, 3.93ms vs 6637ms Chrome",
+      "detail": "41653 B, 1p, 595.3x841.9pt, 2 vec, SSIM=0.9957, text=100.0%, 2.68ms vs 463ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9957,
-        "rust_ms": 3.928,
-        "chromium_ms": 6636.626,
-        "chromium_peak_rss_mb": 199.34
+        "rust_ms": 2.681,
+        "chromium_ms": 462.593,
+        "chromium_peak_rss_mb": 210.14
       }
     },
     {
@@ -1007,23 +1007,23 @@
       "description": "Multi-page legal contract with automatic 1., 1.1., 2. CSS counters (counter-reset/increment + ::before) and hierarchical PDF /Outlines bookmarks",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2633,
+      "elapsed_us": 2672,
       "bytes": 36449,
       "pages": 2,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 1,
       "deterministic": true,
-      "detail": "36449 B, 2p, 595.3x841.9pt, 1 vec, SSIM=0.9910, text=100.0%, 2.63ms vs 1149ms Chrome",
+      "detail": "36449 B, 2p, 595.3x841.9pt, 1 vec, SSIM=0.9910, text=100.0%, 2.67ms vs 642ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.991,
-        "rust_ms": 2.633,
-        "chromium_ms": 1148.887,
-        "chromium_peak_rss_mb": 211.4
+        "rust_ms": 2.672,
+        "chromium_ms": 642.17,
+        "chromium_peak_rss_mb": 210.79
       }
     },
     {
@@ -1031,23 +1031,23 @@
       "description": "Award certificate using embedded PNG background-image (background-size: cover & contain) and centered Flexbox typography",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 2134,
+      "elapsed_us": 1573,
       "bytes": 31361,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 3,
       "deterministic": true,
-      "detail": "31361 B, 1p, 595.3x841.9pt, 3 vec, SSIM=0.9854, text=100.0%, 2.13ms vs 755ms Chrome",
+      "detail": "31361 B, 1p, 595.3x841.9pt, 3 vec, SSIM=0.9854, text=100.0%, 1.57ms vs 491ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9854,
-        "rust_ms": 2.134,
-        "chromium_ms": 754.882,
-        "chromium_peak_rss_mb": 211.69
+        "rust_ms": 1.573,
+        "chromium_ms": 491.276,
+        "chromium_peak_rss_mb": 211.7
       }
     },
     {
@@ -1055,23 +1055,23 @@
       "description": "Styled SaaS pricing comparison table with border-collapse: separate, border-spacing: 6px, and rounded cells",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 3492,
+      "elapsed_us": 4139,
       "bytes": 47931,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 54,
       "deterministic": true,
-      "detail": "47931 B, 1p, 595.3x841.9pt, 54 vec, SSIM=0.9853, text=100.0%, 3.49ms vs 1200ms Chrome",
+      "detail": "47931 B, 1p, 595.3x841.9pt, 54 vec, SSIM=0.9853, text=100.0%, 4.14ms vs 507ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9853,
-        "rust_ms": 3.492,
-        "chromium_ms": 1200.154,
-        "chromium_peak_rss_mb": 211.38
+        "rust_ms": 4.139,
+        "chromium_ms": 507.075,
+        "chromium_peak_rss_mb": 211.33
       }
     },
     {
@@ -1079,23 +1079,23 @@
       "description": "Full French B2B commercial quote (Devis) with multi-rate TVA 5.5%/10%/20% table, IBAN/BIC payment box, signature block, and 2-column CGV page 2",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 10259,
+      "elapsed_us": 6210,
       "bytes": 82031,
       "pages": 2,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 262,
       "deterministic": true,
-      "detail": "82031 B, 2p, 595.3x841.9pt, 262 vec, SSIM=0.9841, text=100.0%, 10.26ms vs 1328ms Chrome",
+      "detail": "82031 B, 2p, 595.3x841.9pt, 262 vec, SSIM=0.9841, text=100.0%, 6.21ms vs 523ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9841,
-        "rust_ms": 10.259,
-        "chromium_ms": 1327.514,
-        "chromium_peak_rss_mb": 212.53
+        "rust_ms": 6.21,
+        "chromium_ms": 522.505,
+        "chromium_peak_rss_mb": 214.02
       }
     },
     {
@@ -1103,23 +1103,23 @@
       "description": "Dense clinical hematology/biochemistry lab report with inline SVG reference-range highlight bars and colored status pills",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 9467,
+      "elapsed_us": 5441,
       "bytes": 64786,
       "pages": 1,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 247,
       "deterministic": true,
-      "detail": "64786 B, 1p, 595.3x841.9pt, 247 vec, SSIM=0.9523, text=100.0%, 9.47ms vs 1171ms Chrome",
+      "detail": "64786 B, 1p, 595.3x841.9pt, 247 vec, SSIM=0.9523, text=100.0%, 5.44ms vs 512ms Chrome",
       "oracle": {
         "chromium_pages": 1,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9523,
-        "rust_ms": 9.467,
-        "chromium_ms": 1170.581,
-        "chromium_peak_rss_mb": 211.46
+        "rust_ms": 5.441,
+        "chromium_ms": 511.784,
+        "chromium_peak_rss_mb": 211.98
       }
     },
     {
@@ -1127,23 +1127,23 @@
       "description": "A4 landscape 40-item logistics pallet manifest with weight/carton totals, inline SVG barcode, and repeating <thead>",
       "page_size": "A4 landscape",
       "passed": true,
-      "elapsed_us": 27494,
+      "elapsed_us": 16881,
       "bytes": 148798,
       "pages": 2,
       "width_pt": 841.89,
       "height_pt": 595.28,
       "vector_ops": 1403,
       "deterministic": true,
-      "detail": "148798 B, 2p, 841.9x595.3pt, 1403 vec, SSIM=0.9900, text=100.0%, 27.49ms vs 794ms Chrome",
+      "detail": "148798 B, 2p, 841.9x595.3pt, 1403 vec, SSIM=0.9900, text=100.0%, 16.88ms vs 515ms Chrome",
       "oracle": {
         "chromium_pages": 2,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.99,
-        "rust_ms": 27.494,
-        "chromium_ms": 793.705,
-        "chromium_peak_rss_mb": 214.89
+        "rust_ms": 16.881,
+        "chromium_ms": 515.354,
+        "chromium_peak_rss_mb": 214.63
       }
     },
     {
@@ -1151,23 +1151,95 @@
       "description": "6-page structured technical manual verifying hierarchical PDF /Outlines bookmark tree (h1/h2/h3) and clickable internal TOC links",
       "page_size": "A4",
       "passed": true,
-      "elapsed_us": 4197,
+      "elapsed_us": 4043,
       "bytes": 65266,
       "pages": 6,
       "width_pt": 595.28,
       "height_pt": 841.89,
       "vector_ops": 28,
       "deterministic": true,
-      "detail": "65266 B, 6p, 595.3x841.9pt, 28 vec, SSIM=0.9853, text=100.0%, 4.20ms vs 998ms Chrome",
+      "detail": "65266 B, 6p, 595.3x841.9pt, 28 vec, SSIM=0.9853, text=100.0%, 4.04ms vs 533ms Chrome",
       "oracle": {
         "chromium_pages": 6,
         "page_count_match": true,
         "mediabox_match": true,
         "text_recall_pct": 100.0,
         "ssim": 0.9853,
-        "rust_ms": 4.197,
-        "chromium_ms": 998.477,
-        "chromium_peak_rss_mb": 211.49
+        "rust_ms": 4.043,
+        "chromium_ms": 533.214,
+        "chromium_peak_rss_mb": 212.38
+      }
+    },
+    {
+      "id": "49_paginated_pos_rel_abs",
+      "description": "2-page paginated position:relative + position:absolute verification (shifted relative callout, multi-page container top/bottom stamps, and break-inside:avoid card badge)",
+      "page_size": "A4",
+      "passed": true,
+      "elapsed_us": 2163,
+      "bytes": 40546,
+      "pages": 2,
+      "width_pt": 595.28,
+      "height_pt": 841.89,
+      "vector_ops": 38,
+      "deterministic": true,
+      "detail": "40546 B, 2p, 595.3x841.9pt, 38 vec, SSIM=0.9575, text=100.0%, 2.16ms vs 478ms Chrome",
+      "oracle": {
+        "chromium_pages": 2,
+        "page_count_match": true,
+        "mediabox_match": true,
+        "text_recall_pct": 100.0,
+        "ssim": 0.9575,
+        "rust_ms": 2.163,
+        "chromium_ms": 478.097,
+        "chromium_peak_rss_mb": 212.31
+      }
+    },
+    {
+      "id": "50_calc_nth_child_zebra_iban_wrap",
+      "description": "CSS calc() box geometry, :nth-child() zebra table striping, and long unbroken IBAN/hash wrapping via overflow-wrap: break-word",
+      "page_size": "A4",
+      "passed": true,
+      "elapsed_us": 3927,
+      "bytes": 58631,
+      "pages": 1,
+      "width_pt": 595.28,
+      "height_pt": 841.89,
+      "vector_ops": 178,
+      "deterministic": true,
+      "detail": "58631 B, 1p, 595.3x841.9pt, 178 vec, SSIM=0.9790, text=100.0%, 3.93ms vs 551ms Chrome",
+      "oracle": {
+        "chromium_pages": 1,
+        "page_count_match": true,
+        "mediabox_match": true,
+        "text_recall_pct": 100.0,
+        "ssim": 0.979,
+        "rust_ms": 3.927,
+        "chromium_ms": 551.464,
+        "chromium_peak_rss_mb": 212.39
+      }
+    },
+    {
+      "id": "51_adversarial_resilience_corrupt_img_and_selectors",
+      "description": "Hardened ~ general-sibling & :not() selectors, corrupt PNG/JPEG graceful fallback (zero Poppler stderr), and obfuscated javascript: URI sanitization",
+      "page_size": "A4",
+      "passed": true,
+      "elapsed_us": 1778,
+      "bytes": 28315,
+      "pages": 1,
+      "width_pt": 595.28,
+      "height_pt": 841.89,
+      "vector_ops": 9,
+      "deterministic": true,
+      "detail": "28315 B, 1p, 595.3x841.9pt, 9 vec, SSIM=0.9872, text=96.8%, 1.78ms vs 451ms Chrome",
+      "oracle": {
+        "chromium_pages": 1,
+        "page_count_match": true,
+        "mediabox_match": true,
+        "text_recall_pct": 96.82539682539682,
+        "ssim": 0.9872,
+        "rust_ms": 1.778,
+        "chromium_ms": 450.736,
+        "chromium_peak_rss_mb": 211.1
       }
     }
   ]

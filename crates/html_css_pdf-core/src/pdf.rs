@@ -124,8 +124,18 @@ pub struct PdfInfo {
     pub outline_count: usize,
 }
 
+/// Largest magnitude emitted for any PDF number operand. Anything beyond ±10^7 pt (≈3.5 km)
+/// is far off-page; clamping keeps every operand a short, finite real well within the
+/// ISO 32000-1 Annex C / PDF/A implementation limits (adversarial CSS such as
+/// `rx="1e308"` or `scale(1e300)` would otherwise print 300-digit numbers).
+const MAX_PDF_NUMBER: f64 = 1.0e7;
+
 fn fmt_num(v: f64) -> String {
-    let v = if v.is_finite() { v } else { 0.0 };
+    let v = if v.is_finite() {
+        v.clamp(-MAX_PDF_NUMBER, MAX_PDF_NUMBER)
+    } else {
+        0.0
+    };
     let v = if v.abs() < 1e-6 { 0.0 } else { v };
     let s = format!("{v:.3}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');

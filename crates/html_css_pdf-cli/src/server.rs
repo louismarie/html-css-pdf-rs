@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use html_css_pdf_core::{render_html_to_pdf_with_cache, FontCache, RenderOptions};
+use html_css_pdf_core::{render_html_to_pdf_with_cache, FileAccess, FontCache, RenderOptions};
 
 /// Maximum accepted HTTP request body size (64 MiB).
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -145,6 +145,30 @@ fn read_request(stream: &TcpStream) -> Result<HttpRequest, (&'static str, String
         }
     }
 
+    // Validate Content-Length before honoring `Expect: 100-continue` so oversized bodies
+    // are rejected with 413 immediately without asking the client to upload them.
+    let is_chunked = headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let parsed_cl = if !is_chunked {
+        if let Some(cl_str) = headers.get("content-length") {
+            let cl: usize = cl_str
+                .parse()
+                .map_err(|_| ("400 Bad Request", "invalid Content-Length".to_string()))?;
+            if cl > MAX_BODY_BYTES {
+                return Err((
+                    "413 Payload Too Large",
+                    "body exceeds 64 MiB limit".to_string(),
+                ));
+            }
+            Some(cl)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // Honor `Expect: 100-continue` (sent by curl on multipart uploads > 1 KB).
     if headers
         .get("expect")
@@ -156,10 +180,6 @@ fn read_request(stream: &TcpStream) -> Result<HttpRequest, (&'static str, String
     }
 
     // Read body (either chunked or Content-Length).
-    let is_chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-
     let mut body = Vec::new();
     if is_chunked {
         loop {
@@ -171,8 +191,18 @@ fn read_request(stream: &TcpStream) -> Result<HttpRequest, (&'static str, String
                 break;
             }
             let size_hex = size_line.split(';').next().unwrap_or("").trim();
-            let chunk_len = usize::from_str_radix(size_hex, 16)
-                .map_err(|_| ("400 Bad Request", "invalid chunk size".to_string()))?;
+            if size_hex.is_empty() || !size_hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(("400 Bad Request", "invalid chunk size".to_string()));
+            }
+            let chunk_len = match usize::from_str_radix(size_hex, 16) {
+                Ok(n) => n,
+                Err(_) => {
+                    return Err((
+                        "413 Payload Too Large",
+                        "body exceeds 64 MiB limit".to_string(),
+                    ))
+                }
+            };
             if chunk_len == 0 {
                 // Consume trailing CRLF
                 let mut trailer = String::new();
@@ -193,16 +223,7 @@ fn read_request(stream: &TcpStream) -> Result<HttpRequest, (&'static str, String
             let mut crlf = [0u8; 2];
             let _ = reader.read_exact(&mut crlf);
         }
-    } else if let Some(cl_str) = headers.get("content-length") {
-        let cl: usize = cl_str
-            .parse()
-            .map_err(|_| ("400 Bad Request", "invalid Content-Length".to_string()))?;
-        if cl > MAX_BODY_BYTES {
-            return Err((
-                "413 Payload Too Large",
-                "body exceeds 64 MiB limit".to_string(),
-            ));
-        }
+    } else if let Some(cl) = parsed_cl {
         body.resize(cl, 0);
         reader
             .read_exact(&mut body)
@@ -271,8 +292,13 @@ fn handle_connection(mut stream: TcpStream, cache: &FontCache) -> io::Result<()>
                     )
                 }
             };
+            let opts = RenderOptions {
+                file_access: FileAccess::Deny,
+                base_dir: None,
+                ..RenderOptions::default()
+            };
             let t0 = Instant::now();
-            match render_html_to_pdf_with_cache(html, &RenderOptions::default(), cache) {
+            match render_html_to_pdf_with_cache(html, &opts, cache) {
                 Ok(art) => {
                     let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
                     write_response(
@@ -296,7 +322,12 @@ fn handle_connection(mut stream: TcpStream, cache: &FontCache) -> io::Result<()>
 
 /// Extract the `boundary=...` parameter from a `multipart/form-data` Content-Type header.
 fn extract_boundary(content_type: &str) -> Option<String> {
-    for part in content_type.split(';') {
+    let mut parts = content_type.split(';');
+    let media_type = parts.next()?.trim().to_ascii_lowercase();
+    if media_type != "multipart/form-data" {
+        return None;
+    }
+    for part in parts {
         let p = part.trim();
         let low = p.to_ascii_lowercase();
         if let Some(rest) = low.strip_prefix("boundary=") {
@@ -308,6 +339,23 @@ fn extract_boundary(content_type: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Normalize an uploaded multipart asset filename to a safe relative key (no traversal).
+fn sanitize_asset_filename(raw: &str) -> Option<String> {
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in raw.split(['/', '\\']) {
+        match seg {
+            "" | "." | ".." => {}
+            s if s.contains('\0') => return None,
+            s => segs.push(s),
+        }
+    }
+    if segs.is_empty() {
+        None
+    } else {
+        Some(segs.join("/"))
+    }
 }
 
 struct MultipartPart {
@@ -335,34 +383,36 @@ fn parse_disposition_param(disp: &str, key: &str) -> Option<String> {
     None
 }
 
-fn parse_multipart(body: &[u8], boundary: &str) -> Vec<MultipartPart> {
+fn parse_multipart(body: &[u8], boundary: &str) -> Result<Vec<MultipartPart>, &'static str> {
     let delim = format!("--{boundary}");
     let delim_bytes = delim.as_bytes();
     let mut parts = Vec::new();
     let Some(first) = find_bytes(body, delim_bytes) else {
-        return parts;
+        return Err("malformed multipart/form-data: missing opening boundary");
     };
     let mut cursor = first + delim_bytes.len();
+    let mut saw_closing = false;
 
     while cursor < body.len() {
         // Closing delimiter `--`
         if body.get(cursor..cursor + 2) == Some(b"--") {
+            saw_closing = true;
             break;
         }
-        // Skip CRLF or LF after delimiter
+        // Require CRLF or LF immediately after boundary line
         if body.get(cursor..cursor + 2) == Some(b"\r\n") {
             cursor += 2;
         } else if body.get(cursor) == Some(&b'\n') {
             cursor += 1;
+        } else {
+            return Err("malformed multipart/form-data: invalid boundary line ending");
         }
 
         let rest = &body[cursor..];
-        let next_pos = find_bytes(rest, delim_bytes);
-        let chunk_end = match next_pos {
-            Some(p) => p,
-            None => rest.len(),
+        let Some(next_pos) = find_bytes(rest, delim_bytes) else {
+            return Err("malformed multipart/form-data: missing closing boundary");
         };
-        let chunk = &rest[..chunk_end];
+        let chunk = &rest[..next_pos];
 
         // Split part headers and payload at `\r\n\r\n` or `\n\n`
         let (hdr_bytes, mut payload) = if let Some(p) = find_bytes(chunk, b"\r\n\r\n") {
@@ -370,8 +420,7 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<MultipartPart> {
         } else if let Some(p) = find_bytes(chunk, b"\n\n") {
             (&chunk[..p], &chunk[p + 2..])
         } else {
-            cursor += chunk_end + delim_bytes.len();
-            continue;
+            return Err("malformed multipart/form-data: missing part header separator");
         };
 
         // Strip single trailing CRLF / LF belonging to next boundary line
@@ -400,13 +449,14 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Vec<MultipartPart> {
             body: payload.to_vec(),
         });
 
-        match next_pos {
-            Some(p) => cursor += p + delim_bytes.len(),
-            None => break,
-        }
+        cursor += next_pos + delim_bytes.len();
     }
 
-    parts
+    if !saw_closing {
+        return Err("malformed multipart/form-data: missing closing boundary");
+    }
+
+    Ok(parts)
 }
 
 fn handle_gotenberg_html(
@@ -427,10 +477,17 @@ fn handle_gotenberg_html(
         );
     };
 
-    let parts = parse_multipart(&req.body, &boundary);
+    let parts = match parse_multipart(&req.body, &boundary) {
+        Ok(p) => p,
+        Err(msg) => return write_json_error(stream, "400 Bad Request", msg),
+    };
     let mut index_html: Option<Vec<u8>> = None;
     let mut fallback_html: Option<Vec<u8>> = None;
-    let mut opts = RenderOptions::default();
+    let mut opts = RenderOptions {
+        file_access: FileAccess::Deny,
+        base_dir: None,
+        ..RenderOptions::default()
+    };
     let mut got_paper_w = false;
     let mut got_paper_h = false;
     let mut got_margin = false;
@@ -442,6 +499,8 @@ fn handle_gotenberg_html(
                 index_html = Some(part.body);
             } else if fallback_html.is_none() && (low.ends_with(".html") || low.ends_with(".htm")) {
                 fallback_html = Some(part.body);
+            } else if let Some(key) = sanitize_asset_filename(fname) {
+                opts.assets.insert(key, part.body);
             }
             continue;
         }
@@ -677,6 +736,157 @@ mod tests {
         );
         assert_eq!(status, 404);
 
+        handle.stop();
+    }
+
+    #[test]
+    fn serve_mode_blocks_lfi_and_enforces_413_and_400() {
+        let cache = Arc::new(FontCache::new());
+        cache.preload_common();
+        let handle = start_server("127.0.0.1:0", Arc::clone(&cache)).expect("start server");
+        let addr = handle.local_addr();
+
+        // Create a real local 1x1 PNG file on disk to prove `serve` mode's `FileAccess::Deny`
+        // refuses local filesystem reads (both absolute path and `file://` URL) as well as `/etc/passwd`.
+        let tmp_png = std::env::temp_dir().join(format!("hcp-lfi-test-{}.png", std::process::id()));
+        let tiny_png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&tmp_png, tiny_png).expect("write temp png");
+        let png_path = tmp_png.to_string_lossy().to_string();
+
+        let lfi_html = format!(
+            "<!doctype html><html><head><style>\
+             @font-face {{ font-family: Leak; src: url(\"file:///etc/passwd\"); }}\
+             .bg {{ background-image: url(\"file://{png_path}\"); width: 20pt; height: 20pt; }}\
+             </style></head><body>\
+             <img src=\"/etc/passwd\" width=\"20\" height=\"20\">\
+             <img src=\"file:///etc/passwd\" width=\"20\" height=\"20\">\
+             <img src=\"{png_path}\" width=\"20\" height=\"20\">\
+             <img src=\"file://{png_path}\" width=\"20\" height=\"20\">\
+             <img src=\"/dev/zero\" width=\"20\" height=\"20\">\
+             <div class=\"bg\">LFI Sandbox Check</div>\
+             </body></html>"
+        );
+
+        // 1a. LFI blocked on POST /render
+        let req = format!(
+            "POST /render HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            lfi_html.len(),
+            lfi_html
+        );
+        let (status, _, pdf) = send_raw_http(addr, req.as_bytes());
+        assert_eq!(status, 200);
+        assert!(pdf.starts_with(b"%PDF-1.7\n"));
+        let lossy = String::from_utf8_lossy(&pdf);
+        assert!(
+            !lossy.contains("/Subtype /Image"),
+            "serve /render must NOT embed local host files via LFI"
+        );
+
+        // 1b. LFI blocked on POST /forms/chromium/convert/html, while uploaded multipart asset works
+        let boundary = "----SandboxTestBoundary777";
+        let mp_lfi = format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\n\
+             Content-Type: text/html\r\n\r\n\
+             {lfi_html}\r\n\
+             --{boundary}--\r\n"
+        );
+        let req = format!(
+            "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            mp_lfi.len(),
+            mp_lfi
+        );
+        let (status, _, pdf) = send_raw_http(addr, req.as_bytes());
+        assert_eq!(status, 200);
+        assert!(
+            !String::from_utf8_lossy(&pdf).contains("/Subtype /Image"),
+            "serve Gotenberg endpoint must NOT embed local host files via LFI"
+        );
+
+        // 1c. Uploaded in-memory asset in Gotenberg multipart DOES render safely
+        let mut mp_asset = Vec::new();
+        mp_asset.extend_from_slice(
+            format!(
+                "--{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\n\
+                 Content-Type: text/html\r\n\r\n\
+                 <!doctype html><html><body><img src=\"logo.png\" width=\"16\" height=\"16\"></body></html>\r\n\
+                 --{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"files\"; filename=\"logo.png\"\r\n\
+                 Content-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp_asset.extend_from_slice(tiny_png);
+        mp_asset.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut req_asset = format!(
+            "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            mp_asset.len()
+        )
+        .into_bytes();
+        req_asset.extend_from_slice(&mp_asset);
+        let (status, _, pdf) = send_raw_http(addr, &req_asset);
+        assert_eq!(status, 200);
+        assert!(
+            String::from_utf8_lossy(&pdf).contains("/Subtype /Image"),
+            "uploaded Gotenberg asset logo.png should render from memory"
+        );
+
+        // 2. Oversized bodies return 413 Payload Too Large (Content-Length + Expect: 100-continue + chunked)
+        let (status, _, _) = send_raw_http(
+            addr,
+            b"POST /render HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 70000000\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(status, 413);
+
+        let (status, _, _) = send_raw_http(
+            addr,
+            b"POST /render HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4000001\r\n",
+        );
+        assert_eq!(status, 413);
+
+        // 3. Bad multipart requests return 400 Bad Request
+        // 3a. Wrong Content-Type with fake boundary parameter
+        let (status, _, _) = send_raw_http(
+            addr,
+            b"POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain; boundary=abc\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(status, 400);
+
+        // 3b. Missing opening boundary in body
+        let (status, _, _) = send_raw_http(
+            addr,
+            b"POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=abc\r\nContent-Length: 11\r\nConnection: close\r\n\r\nnot-mp-body",
+        );
+        assert_eq!(status, 400);
+
+        // 3c. Truncated multipart (missing closing `--abc--`)
+        let trunc = "--abc\r\nContent-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\n\r\n<p>hi</p>\r\n";
+        let req_trunc = format!(
+            "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=abc\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            trunc.len(),
+            trunc
+        );
+        let (status, _, _) = send_raw_http(addr, req_trunc.as_bytes());
+        assert_eq!(status, 400);
+
+        // 3d. Valid multipart structure but missing index.html
+        let no_html = "--abc\r\nContent-Disposition: form-data; name=\"landscape\"\r\n\r\ntrue\r\n--abc--\r\n";
+        let req_no_html = format!(
+            "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=abc\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            no_html.len(),
+            no_html
+        );
+        let (status, _, _) = send_raw_http(addr, req_no_html.as_bytes());
+        assert_eq!(status, 400);
+
+        let _ = std::fs::remove_file(&tmp_png);
         handle.stop();
     }
 }

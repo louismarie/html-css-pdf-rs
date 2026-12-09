@@ -3,6 +3,8 @@
 //! dropped), and `@page` rules including margin-box at-rules such as
 //! `@bottom-center { content: "Page " counter(page) }`.
 
+use std::collections::BTreeMap;
+
 use crate::dom::{Document, NodeId};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -254,7 +256,20 @@ fn ident_end(s: &str) -> usize {
         .map_or(s.len(), |(i, _)| i)
 }
 
+/// Maximum `:not()` nesting depth accepted by the parser (deeper selectors are invalid and
+/// dropped, preventing stack exhaustion on adversarial `:not(:not(:not(...)))` chains).
+const MAX_NOT_NESTING: usize = 16;
+/// Maximum number of compound selectors in one complex selector.
+const MAX_SELECTOR_COMPOUNDS: usize = 256;
+
 fn parse_compound(s: &str) -> Option<Compound> {
+    parse_compound_depth(s, 0)
+}
+
+fn parse_compound_depth(s: &str, depth: usize) -> Option<Compound> {
+    if depth > MAX_NOT_NESTING {
+        return None;
+    }
     let mut c = Compound::default();
     let mut rest = s;
     if rest.starts_with('*') {
@@ -362,7 +377,9 @@ fn parse_compound(s: &str) -> Option<Compound> {
                             Some((x, y)) => Pseudo::NthLastChild(x, y),
                             None => return None,
                         },
-                        ("not", Some(a)) => Pseudo::Not(Box::new(parse_compound(a.trim())?)),
+                        ("not", Some(a)) => {
+                            Pseudo::Not(Box::new(parse_compound_depth(a.trim(), depth + 1)?))
+                        }
                         ("link" | "visited" | "hover" | "active" | "focus", None) => Pseudo::Never,
                         _ => Pseudo::Never,
                     }
@@ -382,11 +399,11 @@ fn compound_specificity(c: &Compound) -> Specificity {
         match p {
             Pseudo::Not(inner) => {
                 let i = compound_specificity(inner);
-                s.0 += i.0;
-                s.1 += i.1;
-                s.2 += i.2;
+                s.0 = s.0.saturating_add(i.0);
+                s.1 = s.1.saturating_add(i.1);
+                s.2 = s.2.saturating_add(i.2);
             }
-            _ => s.1 += 1,
+            _ => s.1 = s.1.saturating_add(1),
         }
     }
     if c.tag.is_some() {
@@ -497,7 +514,7 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
             }
         }
     }
-    if expect_compound || compounds.is_empty() {
+    if expect_compound || compounds.is_empty() || compounds.len() > MAX_SELECTOR_COMPOUNDS {
         return None;
     }
     let mut spec = Specificity(0, 0, 0);
@@ -772,16 +789,10 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
     sheet
 }
 
-fn element_index(doc: &Document, id: NodeId) -> (usize, usize) {
-    let Some(parent) = doc.parent(id) else {
-        return (1, 1);
-    };
-    let sibs: Vec<NodeId> = doc.element_children(parent).collect();
-    let pos = sibs.iter().position(|s| *s == id).unwrap_or(0);
-    (pos + 1, sibs.len() - pos)
-}
-
-fn nth_matches(a: i32, b: i32, idx: i32) -> bool {
+/// `an+b` membership test in 64-bit arithmetic (no overflow/`MIN % -1` panic for extreme
+/// author-supplied coefficients).
+fn nth_matches(a: i32, b: i32, idx: u32) -> bool {
+    let (a, b, idx) = (i64::from(a), i64::from(b), i64::from(idx));
     if a == 0 {
         return idx == b;
     }
@@ -827,11 +838,16 @@ pub fn compound_matches(doc: &Document, id: NodeId, c: &Compound) -> bool {
     for p in &c.pseudos {
         let ok = match p {
             Pseudo::Root => id == doc.html,
-            Pseudo::FirstChild => element_index(doc, id).0 == 1,
-            Pseudo::LastChild => element_index(doc, id).1 == 1,
-            Pseudo::OnlyChild => element_index(doc, id) == (1, 1),
-            Pseudo::NthChild(a, b) => nth_matches(*a, *b, element_index(doc, id).0 as i32),
-            Pseudo::NthLastChild(a, b) => nth_matches(*a, *b, element_index(doc, id).1 as i32),
+            Pseudo::FirstChild => doc.sibling_position(id).index == 1,
+            Pseudo::LastChild => doc.sibling_position(id).index_from_end == 1,
+            Pseudo::OnlyChild => {
+                let s = doc.sibling_position(id);
+                s.index == 1 && s.index_from_end == 1
+            }
+            Pseudo::NthChild(a, b) => nth_matches(*a, *b, doc.sibling_position(id).index),
+            Pseudo::NthLastChild(a, b) => {
+                nth_matches(*a, *b, doc.sibling_position(id).index_from_end)
+            }
             Pseudo::Not(inner) => !compound_matches(doc, id, inner),
             Pseudo::Never => false,
         };
@@ -842,61 +858,169 @@ pub fn compound_matches(doc: &Document, id: NodeId, c: &Compound) -> bool {
     true
 }
 
-fn prev_element_sibling(doc: &Document, id: NodeId) -> Option<NodeId> {
-    let parent = doc.parent(id)?;
-    let sibs: Vec<NodeId> = doc.element_children(parent).collect();
-    let pos = sibs.iter().position(|s| *s == id)?;
-    if pos == 0 {
-        None
-    } else {
-        sibs.get(pos - 1).copied()
+/// Outcome of matching a complex selector suffix, used to prune the search space
+/// (the classic Servo/WebKit strategy). Without it, descendant combinators backtrack
+/// exponentially: `div div div ... div` (N compounds) against a deep tree is `O(C(depth, N))`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchResult {
+    Matched,
+    /// Retry with a later sibling of the closest `~` anchor.
+    RestartFromClosestLaterSibling,
+    /// Give up the current `~`/`+` chain and retry from the closest descendant combinator.
+    RestartFromClosestDescendant,
+    /// No ancestor/sibling can satisfy the remaining selector: abort entirely.
+    NotMatchedGlobally,
+}
+
+impl MatchResult {
+    fn encode(self) -> u8 {
+        match self {
+            MatchResult::Matched => 1,
+            MatchResult::RestartFromClosestLaterSibling => 2,
+            MatchResult::RestartFromClosestDescendant => 3,
+            MatchResult::NotMatchedGlobally => 4,
+        }
+    }
+
+    fn decode(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(MatchResult::Matched),
+            2 => Some(MatchResult::RestartFromClosestLaterSibling),
+            3 => Some(MatchResult::RestartFromClosestDescendant),
+            4 => Some(MatchResult::NotMatchedGlobally),
+            _ => None,
+        }
     }
 }
 
-fn matches_from(doc: &Document, id: NodeId, parts: &[(Compound, Option<Combinator>)]) -> bool {
+/// Memo for `~` (subsequent-sibling) scans, keyed by `(selector suffix address, suffix length)`
+/// with a dense `NodeId`-indexed table per suffix. Turns `.x ~ p` over N siblings from `O(N^2)`
+/// into strict `O(N)` with O(1) lookups. Keys never influence output order, so pointer-derived
+/// keys keep rendering deterministic.
+#[derive(Debug, Default)]
+pub struct MatchCache {
+    sibling_scans: BTreeMap<(usize, usize), Vec<u8>>,
+}
+
+impl MatchCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get_sibling(&self, suffix_key: (usize, usize), node: NodeId) -> Option<MatchResult> {
+        self.sibling_scans
+            .get(&suffix_key)
+            .and_then(|slots| slots.get(node).copied())
+            .and_then(MatchResult::decode)
+    }
+
+    fn set_siblings(
+        &mut self,
+        suffix_key: (usize, usize),
+        doc_len: usize,
+        nodes: &[NodeId],
+        result: MatchResult,
+    ) {
+        let max_id = nodes.iter().copied().max().unwrap_or(0);
+        let needed = doc_len.max(max_id.saturating_add(1));
+        let slots = self
+            .sibling_scans
+            .entry(suffix_key)
+            .or_insert_with(|| vec![0u8; needed]);
+        if slots.len() < needed {
+            slots.resize(needed, 0);
+        }
+        let code = result.encode();
+        for &c in nodes {
+            if let Some(slot) = slots.get_mut(c) {
+                *slot = code;
+            }
+        }
+    }
+}
+
+type Parts = [(Compound, Option<Combinator>)];
+
+fn match_complex(doc: &Document, id: NodeId, parts: &Parts, cache: &mut MatchCache) -> MatchResult {
     let Some(((c, comb), rest)) = parts.split_first() else {
-        return true;
+        return MatchResult::Matched;
     };
     if !compound_matches(doc, id, c) {
-        return false;
+        return MatchResult::RestartFromClosestLaterSibling;
     }
+    let Some(comb) = comb else {
+        return MatchResult::Matched;
+    };
     match comb {
-        None => true,
-        Some(Combinator::Child) => doc
-            .parent(id)
-            .filter(|p| doc.element_name(*p).is_some())
-            .is_some_and(|p| matches_from(doc, p, rest)),
-        Some(Combinator::Descendant) => {
-            let mut cur = doc.parent(id);
-            while let Some(p) = cur {
-                if doc.element_name(p).is_none() {
-                    break;
+        Combinator::Sibling => sibling_scan(doc, id, rest, cache),
+        Combinator::Adjacent => match doc.sibling_position(id).prev_element {
+            Some(prev) => match_complex(doc, prev, rest, cache),
+            None => MatchResult::RestartFromClosestDescendant,
+        },
+        Combinator::Child => match doc.parent(id).filter(|p| doc.element_name(*p).is_some()) {
+            Some(parent) => match match_complex(doc, parent, rest, cache) {
+                r @ (MatchResult::Matched | MatchResult::NotMatchedGlobally) => r,
+                _ => MatchResult::RestartFromClosestDescendant,
+            },
+            None => MatchResult::NotMatchedGlobally,
+        },
+        Combinator::Descendant => {
+            let mut cur = id;
+            loop {
+                let Some(next) = doc.parent(cur).filter(|p| doc.element_name(*p).is_some()) else {
+                    return MatchResult::NotMatchedGlobally;
+                };
+                if let r @ (MatchResult::Matched | MatchResult::NotMatchedGlobally) =
+                    match_complex(doc, next, rest, cache)
+                {
+                    return r;
                 }
-                if matches_from(doc, p, rest) {
-                    return true;
-                }
-                cur = doc.parent(p);
+                cur = next;
             }
-            false
-        }
-        Some(Combinator::Adjacent) => {
-            prev_element_sibling(doc, id).is_some_and(|s| matches_from(doc, s, rest))
-        }
-        Some(Combinator::Sibling) => {
-            let mut cur = prev_element_sibling(doc, id);
-            while let Some(s) = cur {
-                if matches_from(doc, s, rest) {
-                    return true;
-                }
-                cur = prev_element_sibling(doc, s);
-            }
-            false
         }
     }
+}
+
+/// Scan previous element siblings of `anchor` for a match of `rest` (the `~` combinator),
+/// iteratively and memoized per anchor.
+fn sibling_scan(
+    doc: &Document,
+    anchor: NodeId,
+    rest: &Parts,
+    cache: &mut MatchCache,
+) -> MatchResult {
+    let suffix_key = (rest.as_ptr() as usize, rest.len());
+    let mut chain: Vec<NodeId> = Vec::new();
+    let mut n = anchor;
+    let result = loop {
+        if let Some(r) = cache.get_sibling(suffix_key, n) {
+            break r;
+        }
+        chain.push(n);
+        let Some(prev) = doc.sibling_position(n).prev_element else {
+            break MatchResult::RestartFromClosestDescendant;
+        };
+        match match_complex(doc, prev, rest, cache) {
+            MatchResult::RestartFromClosestLaterSibling => n = prev,
+            decisive => break decisive,
+        }
+    };
+    cache.set_siblings(suffix_key, doc.nodes.len(), &chain, result);
+    result
 }
 
 pub fn selector_matches(doc: &Document, id: NodeId, sel: &Selector) -> bool {
-    matches_from(doc, id, &sel.parts)
+    selector_matches_cached(doc, id, sel, &mut MatchCache::new())
+}
+
+/// [`selector_matches`] reusing a [`MatchCache`] across many elements of one cascade pass.
+pub fn selector_matches_cached(
+    doc: &Document,
+    id: NodeId,
+    sel: &Selector,
+    cache: &mut MatchCache,
+) -> bool {
+    match_complex(doc, id, &sel.parts, cache) == MatchResult::Matched
 }
 
 #[cfg(test)]

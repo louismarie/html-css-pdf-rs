@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    inspect_pdf, render_html_to_pdf, Attachment, FontCache, PageSize, RenderOptions,
+    inspect_pdf, render_html_to_pdf, Attachment, FileAccess, FontCache, PageSize, RenderOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -80,6 +80,10 @@ enum Command {
         /// Disable auto-generated PDF /Outlines bookmarks
         #[arg(long = "no-bookmarks", conflicts_with = "bookmarks")]
         no_bookmarks: bool,
+
+        /// Local filesystem access policy for external resources: unrestricted, base-dir, or deny
+        #[arg(long = "file-access")]
+        file_access: Option<String>,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -161,6 +165,7 @@ fn build_options(
     attachments: Vec<Attachment>,
     pdfa3: bool,
     bookmarks: bool,
+    file_access: Option<&str>,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -182,6 +187,14 @@ fn build_options(
         let pt = RenderOptions::parse_margin_pt(m_str).map_err(|e| e.to_string())?;
         opts.margin_pt = [pt; 4];
         opts.override_margins = true;
+    }
+
+    if let Some(fa_str) = file_access {
+        opts.file_access = FileAccess::parse(fa_str).ok_or_else(|| {
+            format!(
+                "unsupported --file-access '{fa_str}' (expected unrestricted, base-dir, or deny)"
+            )
+        })?;
     }
 
     opts.font_dir = font_dir;
@@ -215,6 +228,7 @@ fn run(cli: Cli) -> Result<(), String> {
             pdfa3,
             bookmarks,
             no_bookmarks,
+            file_access,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -242,6 +256,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 attachments,
                 pdfa3,
                 bookmarks && !no_bookmarks,
+                file_access.as_deref(),
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -371,6 +386,7 @@ mod tests {
             Vec::new(),
             true,
             false,
+            Some("base-dir"),
         );
         assert!(opts.is_ok());
         if let Ok(o) = opts {
@@ -381,6 +397,7 @@ mod tests {
             assert!(o.override_margins);
             assert!(o.pdfa3);
             assert!(!o.bookmarks);
+            assert_eq!(o.file_access, FileAccess::BaseDirOnly);
             assert!((o.margin_pt[0] - 42.5197).abs() < 0.05);
         }
     }
@@ -396,6 +413,7 @@ mod tests {
             Vec::new(),
             false,
             true,
+            None,
         )
         .is_err());
         assert!(build_options(
@@ -406,7 +424,20 @@ mod tests {
             None,
             Vec::new(),
             false,
-            true
+            true,
+            None,
+        )
+        .is_err());
+        assert!(build_options(
+            None,
+            false,
+            None,
+            None,
+            None,
+            Vec::new(),
+            false,
+            true,
+            Some("bogus"),
         )
         .is_err());
     }

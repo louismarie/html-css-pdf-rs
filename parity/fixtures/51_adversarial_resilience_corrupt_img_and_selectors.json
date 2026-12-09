@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Adversarial Resilience &amp; Combinators</title><style>\n@page { size: A4; margin: 18mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1e293b; margin: 0; line-height: 1.45; }\nh1 { font-size: 15pt; margin: 0 0 10pt 0; color: #0f172a; }\n.marker ~ p { border-left: 3pt solid #0284c7; padding-left: 8pt; margin: 6pt 0; }\n.marker ~ p:not(.muted) { color: #0f172a; font-weight: bold; }\n.muted { color: #64748b; }\n.panel { width: calc(100% - 10pt); border: 1pt solid #cbd5e1; border-radius: 4pt; padding: 10pt; background: #f8fafc; margin-top: 12pt; }\n.img-row { display: flex; gap: 10pt; align-items: center; margin-top: 8pt; }\n.note { font-size: 9pt; color: #475569; margin: 6pt 0 0 0; }\n</style></head><body>\n<h1>Hardened Selector &amp; Corrupt Media Resilience</h1>\n<div class=\"marker\" style=\"font-weight:bold; color:#0369a1; margin-bottom:6pt;\">General-Sibling Anchor (.marker)</div>\n<p>First highlighted sibling matched via .marker ~ p:not(.muted)</p>\n<p class=\"muted\">Muted sibling excluded by :not(.muted)</p>\n<p>Second highlighted sibling confirming memoized ~ combinator accuracy</p>\n<div class=\"panel\">\n  <div style=\"font-weight:bold;\">Graceful Corrupt Image Fallback (Zero Poppler Stderr)</div>\n  <div class=\"img-row\">\n    <img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==\" width=\"32\" height=\"32\" alt=\"corrupt-png\">\n    <img src=\"data:image/jpeg;base64,/9j/wAARCAADAAQDAxERAQIRAAER/9k=\" width=\"32\" height=\"32\" alt=\"sof-only-jpeg\">\n    <svg width=\"32\" height=\"32\" viewBox=\"0 0 32 32\"><rect x=\"2\" y=\"2\" width=\"28\" height=\"28\" rx=\"4\" fill=\"#0ea5e9\"/><circle cx=\"16\" cy=\"16\" r=\"7\" fill=\"#ffffff\"/></svg>\n    <div>Valid inline SVG renders beside rejected corrupt PNG/JPEG data URIs with zero PDF errors.</div>\n  </div>\n  <p class=\"note\">Link sanitization check: <a href=\"jav&#9;ascript:alert(1)\">Sanitized Script Link</a> and <a href=\"https://example.org/verified\">Valid HTTPS Link</a>.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Hardened Selector",
+    "General-Sibling Anchor",
+    "First highlighted sibling",
+    "Second highlighted sibling",
+    "Graceful Corrupt Image Fallback",
+    "Valid HTTPS Link"
+  ],
+  "expected_min_links": 1
+}

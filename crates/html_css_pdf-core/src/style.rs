@@ -74,6 +74,7 @@ pub enum Position {
 pub enum GridTrack {
     Pt(f64),
     Percent(f64),
+    Calc { pct: f64, pt: f64 },
     Fr(f64),
     Auto,
 }
@@ -138,6 +139,20 @@ impl WhiteSpace {
     pub fn wraps(self) -> bool {
         !matches!(self, WhiteSpace::NoWrap | WhiteSpace::Pre)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowWrap {
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordBreak {
+    Normal,
+    BreakAll,
+    BreakWord,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,6 +263,8 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     pub text_indent: Len,
     pub white_space: WhiteSpace,
+    pub overflow_wrap: OverflowWrap,
+    pub word_break: WordBreak,
     pub underline: bool,
     pub line_through: bool,
     pub overline: bool,
@@ -333,6 +350,8 @@ impl Default for ComputedStyle {
             text_transform: TextTransform::None,
             text_indent: Len::Pt(0.0),
             white_space: WhiteSpace::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
             underline: false,
             line_through: false,
             overline: false,
@@ -531,6 +550,9 @@ const INHERITED: &[&str] = &[
     "text-transform",
     "text-indent",
     "white-space",
+    "overflow-wrap",
+    "word-wrap",
+    "word-break",
     "visibility",
     "list-style-type",
     "border-collapse",
@@ -796,6 +818,7 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         "page-break-before" => vec![("break-before".into(), lower)],
         "page-break-after" => vec![("break-after".into(), lower)],
         "page-break-inside" => vec![("break-inside".into(), lower)],
+        "word-wrap" => vec![("overflow-wrap".into(), lower)],
         "overflow" => vec![
             ("overflow-x".into(), lower.clone()),
             ("overflow-y".into(), lower),
@@ -983,6 +1006,92 @@ pub fn compute_all(doc: &Document, author: &Stylesheet) -> Vec<ComputedStyle> {
     compute_all_with_fonts(doc, author, &BTreeMap::new())
 }
 
+/// Tag-bucketed rule index for fast selector lookup (preserves exact source rule order).
+struct RuleIndex {
+    by_tag: BTreeMap<String, Vec<usize>>,
+    universal: Vec<usize>,
+    is_empty: bool,
+}
+
+impl RuleIndex {
+    fn build(sheet: &Stylesheet, pseudo: Option<PseudoElement>) -> Self {
+        let mut by_tag: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut universal: Vec<usize> = Vec::new();
+        let mut count = 0usize;
+        for (ri, rule) in sheet.rules.iter().enumerate() {
+            let mut has_match = false;
+            let mut is_univ = false;
+            for sel in &rule.selectors {
+                if sel.pseudo_element != pseudo {
+                    continue;
+                }
+                has_match = true;
+                if sel
+                    .parts
+                    .first()
+                    .and_then(|(c, _)| c.tag.as_ref())
+                    .is_none()
+                {
+                    is_univ = true;
+                    break;
+                }
+            }
+            if !has_match {
+                continue;
+            }
+            count += 1;
+            if is_univ {
+                universal.push(ri);
+            } else {
+                for sel in &rule.selectors {
+                    if sel.pseudo_element != pseudo {
+                        continue;
+                    }
+                    if let Some(tag) = sel.parts.first().and_then(|(c, _)| c.tag.as_ref()) {
+                        let list = by_tag.entry(tag.clone()).or_default();
+                        if list.last() != Some(&ri) {
+                            list.push(ri);
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            by_tag,
+            universal,
+            is_empty: count == 0,
+        }
+    }
+
+    /// Invoke `f(rule_idx)` in ascending source order for every rule that could match `tag`.
+    fn for_each_candidate(&self, tag: &str, mut f: impl FnMut(usize)) {
+        let a = self.by_tag.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+        let b = self.universal.as_slice();
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < a.len() && j < b.len() {
+            let ra = a.get(i).copied().unwrap_or(usize::MAX);
+            let rb = b.get(j).copied().unwrap_or(usize::MAX);
+            if ra < rb {
+                f(ra);
+                i += 1;
+            } else if rb < ra {
+                f(rb);
+                j += 1;
+            } else {
+                f(ra);
+                i += 1;
+                j += 1;
+            }
+        }
+        for &ra in a.get(i..).unwrap_or(&[]) {
+            f(ra);
+        }
+        for &rb in b.get(j..).unwrap_or(&[]) {
+            f(rb);
+        }
+    }
+}
+
 /// Compute styles for every node, resolving `@font-face` custom families via `custom_families`.
 pub fn compute_all_with_fonts(
     doc: &Document,
@@ -992,6 +1101,14 @@ pub fn compute_all_with_fonts(
     let n = doc.nodes.len();
     let mut styles: Vec<ComputedStyle> = Vec::with_capacity(n);
     let ua = ua_sheet();
+    let ua_idx = RuleIndex::build(ua, None);
+    let quirks = if doc.quirks_mode {
+        Some(quirks_ua_sheet())
+    } else {
+        None
+    };
+    let quirks_idx = quirks.map(|q| RuleIndex::build(q, None));
+    let author_idx = RuleIndex::build(author, None);
     let root_default = ComputedStyle::default();
     // Inline style attributes parsed per element.
     let mut inline_decls: BTreeMap<NodeId, Vec<Declaration>> = BTreeMap::new();
@@ -1001,32 +1118,44 @@ pub fn compute_all_with_fonts(
         }
     }
     let mut root_font = 12.0;
+    let mut match_cache = css::MatchCache::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut specified: BTreeMap<String, String> = BTreeMap::new();
     for id in 0..n {
         let parent_style = doc
             .parent(id)
             .and_then(|p| styles.get(p))
             .cloned()
             .unwrap_or_else(|| root_default.clone());
-        if doc.element_name(id).is_none() {
+        let Some(tag) = doc.element_name(id) else {
             styles.push(parent_style);
             continue;
-        }
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut order = 0usize;
-        let quirks = if doc.quirks_mode {
-            Some(quirks_ua_sheet())
-        } else {
-            None
         };
-        let sheets: [(u8, Option<&Stylesheet>); 3] =
-            [(0u8, Some(ua)), (0u8, quirks), (1u8, Some(author))];
+        entries.clear();
+        let mut order = 0usize;
+        let sheets: [(u8, Option<(&Stylesheet, &RuleIndex)>); 3] = [
+            (0u8, Some((ua, &ua_idx))),
+            (0u8, quirks.zip(quirks_idx.as_ref())),
+            (1u8, Some((author, &author_idx))),
+        ];
         for (origin, sheet_opt) in sheets {
-            let Some(sheet) = sheet_opt else { continue };
-            for rule in &sheet.rules {
+            let Some((sheet, idx)) = sheet_opt else {
+                continue;
+            };
+            if idx.is_empty {
+                continue;
+            }
+            idx.for_each_candidate(tag, |ri| {
+                let Some(rule) = sheet.rules.get(ri) else {
+                    return;
+                };
                 let best = rule
                     .selectors
                     .iter()
-                    .filter(|s| s.pseudo_element.is_none() && css::selector_matches(doc, id, s))
+                    .filter(|s| {
+                        s.pseudo_element.is_none()
+                            && css::selector_matches_cached(doc, id, s, &mut match_cache)
+                    })
                     .map(|s| s.specificity.clone())
                     .max();
                 if let Some(spec) = best {
@@ -1041,7 +1170,7 @@ pub fn compute_all_with_fonts(
                         order += 1;
                     }
                 }
-            }
+            });
         }
         if let Some(decls) = inline_decls.get(&id) {
             for d in decls {
@@ -1072,9 +1201,15 @@ pub fn compute_all_with_fonts(
             }
         }
         // Expand shorthands with var() substitution, last wins.
-        let mut specified: BTreeMap<String, String> = BTreeMap::new();
+        specified.clear();
         for e in &entries {
             if e.decl.name.starts_with("--") {
+                continue;
+            }
+            if !e.decl.value.contains("var(") && !e.decl.value.contains("VAR(") {
+                for (k, val) in expand(&e.decl.name, &e.decl.value) {
+                    specified.insert(k, val);
+                }
                 continue;
             }
             match substitute_vars(&e.decl.value, &vars, 0) {
@@ -1193,6 +1328,7 @@ fn parse_single_grid_track(tok: &str, em: f64, rem: f64) -> Option<GridTrack> {
     match parse_length(&t, em, rem) {
         Some(Len::Pt(pt)) if pt >= 0.0 => Some(GridTrack::Pt(pt)),
         Some(Len::Percent(p)) if p >= 0.0 => Some(GridTrack::Percent(p)),
+        Some(Len::Calc { pct, pt }) => Some(GridTrack::Calc { pct, pt }),
         Some(Len::Auto) => Some(GridTrack::Auto),
         _ => None,
     }
@@ -1560,6 +1696,8 @@ fn compute(
         text_transform: parent.text_transform,
         text_indent: parent.text_indent,
         white_space: parent.white_space,
+        overflow_wrap: parent.overflow_wrap,
+        word_break: parent.word_break,
         underline: parent.underline,
         line_through: parent.line_through,
         overline: parent.overline,
@@ -1604,6 +1742,14 @@ fn compute(
                         Some(Len::Pt(p)) if p >= 0.0 => (Some(p), true),
                         Some(Len::Percent(p)) if p >= 0.0 => {
                             (Some(parent.font_size * p / 100.0), true)
+                        }
+                        Some(Len::Calc { pct, pt }) => {
+                            let val = parent.font_size * pct / 100.0 + pt;
+                            if val >= 0.0 {
+                                (Some(val), true)
+                            } else {
+                                (Some(0.0), true)
+                            }
                         }
                         _ => (None, parent.font_size_explicit),
                     }
@@ -1680,6 +1826,12 @@ fn compute(
                         Some(Len::Percent(p)) if p >= 0.0 => {
                             cs.line_height = LineHeight::Pt(em * p / 100.0)
                         }
+                        Some(Len::Calc { pct, pt }) => {
+                            let val = em * pct / 100.0 + pt;
+                            if val >= 0.0 {
+                                cs.line_height = LineHeight::Pt(val);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1717,6 +1869,22 @@ fn compute(
             "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,
             "pre-line" => WhiteSpace::PreLine,
             _ => WhiteSpace::Normal,
+        };
+    }
+    if let Some(v) = get("overflow-wrap") {
+        cs.overflow_wrap = match v.to_ascii_lowercase().as_str() {
+            "inherit" => parent.overflow_wrap,
+            "break-word" => OverflowWrap::BreakWord,
+            "anywhere" => OverflowWrap::Anywhere,
+            _ => OverflowWrap::Normal,
+        };
+    }
+    if let Some(v) = get("word-break") {
+        cs.word_break = match v.to_ascii_lowercase().as_str() {
+            "inherit" => parent.word_break,
+            "break-all" => WordBreak::BreakAll,
+            "break-word" => WordBreak::BreakWord,
+            _ => WordBreak::Normal,
         };
     }
     if let Some(v) = get("text-decoration-line") {
@@ -2463,22 +2631,35 @@ fn eval_content_expr(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_pseudo_style_for(
     doc: &Document,
     author: &Stylesheet,
+    idx: &RuleIndex,
+    tag: &str,
     id: NodeId,
     pseudo: PseudoElement,
     parent_style: &ComputedStyle,
     root_font: f64,
     custom_families: &BTreeMap<String, u16>,
+    match_cache: &mut css::MatchCache,
 ) -> Option<ComputedStyle> {
+    if idx.is_empty {
+        return None;
+    }
     let mut entries: Vec<Entry> = Vec::new();
     let mut order = 0usize;
-    for rule in &author.rules {
+    idx.for_each_candidate(tag, |ri| {
+        let Some(rule) = author.rules.get(ri) else {
+            return;
+        };
         let best = rule
             .selectors
             .iter()
-            .filter(|s| s.pseudo_element == Some(pseudo) && css::selector_matches(doc, id, s))
+            .filter(|s| {
+                s.pseudo_element == Some(pseudo)
+                    && css::selector_matches_cached(doc, id, s, match_cache)
+            })
             .map(|s| s.specificity.clone())
             .max();
         if let Some(spec) = best {
@@ -2493,7 +2674,7 @@ fn compute_pseudo_style_for(
                 order += 1;
             }
         }
-    }
+    });
     if entries.is_empty() {
         return None;
     }
@@ -2536,27 +2717,29 @@ pub fn compute_pseudo_and_counters(
     styles: &[ComputedStyle],
     custom_families: &BTreeMap<String, u16>,
 ) -> PseudoStyles {
-    let has_pseudo_rules = author
-        .rules
-        .iter()
-        .any(|r| r.selectors.iter().any(|s| s.pseudo_element.is_some()));
-    if !has_pseudo_rules {
+    let before_idx = RuleIndex::build(author, Some(PseudoElement::Before));
+    let after_idx = RuleIndex::build(author, Some(PseudoElement::After));
+    if before_idx.is_empty && after_idx.is_empty {
         return PseudoStyles::default();
     }
     let root_font = styles.get(doc.html).map_or(12.0, |s| s.font_size);
     let mut out = PseudoStyles::default();
     let mut scopes: Vec<Vec<(String, i32)>> = vec![Vec::new()];
+    let mut match_cache = css::MatchCache::new();
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
         doc: &Document,
         author: &Stylesheet,
+        before_idx: &RuleIndex,
+        after_idx: &RuleIndex,
         styles: &[ComputedStyle],
         custom_families: &BTreeMap<String, u16>,
         root_font: f64,
         id: NodeId,
         scopes: &mut Vec<Vec<(String, i32)>>,
         out: &mut PseudoStyles,
+        match_cache: &mut css::MatchCache,
         depth: usize,
     ) {
         if depth > 192 {
@@ -2565,7 +2748,7 @@ pub fn compute_pseudo_and_counters(
         let Some(st) = styles.get(id) else {
             return;
         };
-        if doc.element_name(id).is_some() {
+        if let Some(tag) = doc.element_name(id) {
             if st.display == Display::None {
                 return;
             }
@@ -2580,11 +2763,14 @@ pub fn compute_pseudo_and_counters(
             if let Some(before_st) = compute_pseudo_style_for(
                 doc,
                 author,
+                before_idx,
+                tag,
                 id,
                 PseudoElement::Before,
                 st,
                 root_font,
                 custom_families,
+                match_cache,
             ) {
                 apply_counter_ops(
                     scopes,
@@ -2603,23 +2789,29 @@ pub fn compute_pseudo_and_counters(
                 walk(
                     doc,
                     author,
+                    before_idx,
+                    after_idx,
                     styles,
                     custom_families,
                     root_font,
                     child,
                     scopes,
                     out,
+                    match_cache,
                     depth + 1,
                 );
             }
             if let Some(after_st) = compute_pseudo_style_for(
                 doc,
                 author,
+                after_idx,
+                tag,
                 id,
                 PseudoElement::After,
                 st,
                 root_font,
                 custom_families,
+                match_cache,
             ) {
                 apply_counter_ops(
                     scopes,
@@ -2641,12 +2833,15 @@ pub fn compute_pseudo_and_counters(
     walk(
         doc,
         author,
+        &before_idx,
+        &after_idx,
         styles,
         custom_families,
         root_font,
         doc.html,
         &mut scopes,
         &mut out,
+        &mut match_cache,
         0,
     );
     out

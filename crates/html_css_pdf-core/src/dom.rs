@@ -52,6 +52,22 @@ pub struct Document {
     pub meta: DocumentMeta,
     /// True when no `<!doctype ...>` declaration was encountered (HTML5 Quirks Mode).
     pub quirks_mode: bool,
+    /// Per-node element-sibling index used by selector matching in O(1):
+    /// `(1-based position among element siblings, position from the end, previous element
+    /// sibling)`. Filled by [`parse`]; empty for hand-built documents (callers fall back to
+    /// scanning).
+    pub sibling_info: Vec<SiblingInfo>,
+}
+
+/// Precomputed element-sibling position of a node (see [`Document::sibling_info`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SiblingInfo {
+    /// 1-based index among element siblings (`:nth-child`).
+    pub index: u32,
+    /// 1-based index counted from the last element sibling (`:nth-last-child`).
+    pub index_from_end: u32,
+    /// Previous element sibling (`+` / `~` combinators).
+    pub prev_element: Option<NodeId>,
 }
 
 const VOID: &[&str] = &[
@@ -142,6 +158,72 @@ impl Document {
     }
 
     /// Element children only (skipping text).
+    /// Element-sibling position of `id`: `(index, index_from_end, prev_element_sibling)`.
+    /// O(1) when [`Document::sibling_info`] is populated, O(siblings) otherwise.
+    pub fn sibling_position(&self, id: NodeId) -> SiblingInfo {
+        if let Some(info) = self.sibling_info.get(id) {
+            if info.index > 0 {
+                return *info;
+            }
+        }
+        let Some(parent) = self.parent(id) else {
+            return SiblingInfo {
+                index: 1,
+                index_from_end: 1,
+                prev_element: None,
+            };
+        };
+        let mut index = 0u32;
+        let mut total = 0u32;
+        let mut prev = None;
+        let mut last_elem = None;
+        for c in self.element_children(parent) {
+            total = total.saturating_add(1);
+            if c == id {
+                index = total;
+                prev = last_elem;
+            }
+            last_elem = Some(c);
+        }
+        SiblingInfo {
+            index: index.max(1),
+            index_from_end: total.saturating_sub(index).saturating_add(1),
+            prev_element: prev,
+        }
+    }
+
+    fn build_sibling_info(&mut self) {
+        let mut info = vec![SiblingInfo::default(); self.nodes.len()];
+        for node in &self.nodes {
+            let elems: Vec<NodeId> = node
+                .children
+                .iter()
+                .copied()
+                .filter(|c| self.element_name(*c).is_some())
+                .collect();
+            let total = u32::try_from(elems.len()).unwrap_or(u32::MAX);
+            let mut prev = None;
+            for (i, c) in elems.iter().enumerate() {
+                let index = u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1);
+                if let Some(slot) = info.get_mut(*c) {
+                    *slot = SiblingInfo {
+                        index,
+                        index_from_end: total.saturating_sub(index).saturating_add(1),
+                        prev_element: prev,
+                    };
+                }
+                prev = Some(*c);
+            }
+        }
+        if let Some(root) = info.get_mut(self.html) {
+            if root.index == 0 {
+                root.index = 1;
+                root.index_from_end = 1;
+            }
+        }
+        self.sibling_info = info;
+    }
+
     pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.children(id)
             .iter()
@@ -424,6 +506,7 @@ impl Builder {
                 title: None,
                 meta: DocumentMeta::default(),
                 quirks_mode: false,
+                sibling_info: Vec::new(),
             },
             stack: vec![html, body],
             in_body: false,
@@ -735,6 +818,7 @@ pub fn parse(html: &str) -> Document {
         }
     }
     b.doc.quirks_mode = !tok.saw_doctype;
+    b.doc.build_sibling_info();
     b.doc
 }
 

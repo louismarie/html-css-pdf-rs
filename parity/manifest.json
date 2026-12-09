@@ -242,6 +242,21 @@
       "id": "48_bookmarks_technical_manual",
       "description": "6-page structured technical manual verifying hierarchical PDF /Outlines bookmark tree (h1/h2/h3) and clickable internal TOC links",
       "fixture": "fixtures/48_bookmarks_technical_manual.json"
+    },
+    {
+      "id": "49_paginated_pos_rel_abs",
+      "description": "2-page paginated position:relative + position:absolute verification (shifted relative callout, multi-page container top/bottom stamps, and break-inside:avoid card badge)",
+      "fixture": "fixtures/49_paginated_pos_rel_abs.json"
+    },
+    {
+      "id": "50_calc_nth_child_zebra_iban_wrap",
+      "description": "CSS calc() box geometry, :nth-child() zebra table striping, and long unbroken IBAN/hash wrapping via overflow-wrap: break-word",
+      "fixture": "fixtures/50_calc_nth_child_zebra_iban_wrap.json"
+    },
+    {
+      "id": "51_adversarial_resilience_corrupt_img_and_selectors",
+      "description": "Hardened ~ general-sibling & :not() selectors, corrupt PNG/JPEG graceful fallback (zero Poppler stderr), and obfuscated javascript: URI sanitization",
+      "fixture": "fixtures/51_adversarial_resilience_corrupt_img_and_selectors.json"
     }
   ]
 }

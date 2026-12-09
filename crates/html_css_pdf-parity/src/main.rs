@@ -265,15 +265,70 @@ print(f"{elapsed_ms:.3f} {rss_mb:.2f}")
     Ok((ms, rss_mb))
 }
 
-fn extract_pdftotext(pdf_path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+fn extract_pdftotext(
+    pdf_path: &Path,
+    require_zero_stderr: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
     let out = SysCommand::new("pdftotext")
         .arg(pdf_path)
         .arg("-")
         .output()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
-        return Err(format!("pdftotext failed: {}", String::from_utf8_lossy(&out.stderr)).into());
+        return Err(format!("pdftotext failed: {stderr}").into());
+    }
+    if require_zero_stderr && !stderr.trim().is_empty() {
+        return Err(format!("pdftotext emitted Poppler stderr: {}", stderr.trim()).into());
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn has_tool(name: &str) -> bool {
+    SysCommand::new("which")
+        .arg(name)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Validate a rendered PDF with Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`) and require
+/// exit code 0 + completely empty stderr (catches syntax errors, broken xref, corrupt JPEG/PNG
+/// streams, invalid PDF numbers, or broken fonts that a permissive parser might hide).
+fn validate_poppler_zero_stderr(pdf_path: &Path, work_dir: &Path) -> Result<(), String> {
+    if has_tool("pdfinfo") {
+        let out = SysCommand::new("pdfinfo")
+            .arg(pdf_path)
+            .output()
+            .map_err(|e| format!("pdfinfo spawn failed: {e}"))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() || !stderr.trim().is_empty() {
+            return Err(format!("pdfinfo error/stderr: {}", stderr.trim()));
+        }
+    }
+    if has_tool("pdftotext") {
+        let out = SysCommand::new("pdftotext")
+            .arg(pdf_path)
+            .arg("-")
+            .output()
+            .map_err(|e| format!("pdftotext spawn failed: {e}"))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() || !stderr.trim().is_empty() {
+            return Err(format!("pdftotext error/stderr: {}", stderr.trim()));
+        }
+    }
+    if has_tool("pdftoppm") {
+        let prefix = work_dir.join("poppler_check");
+        let out = SysCommand::new("pdftoppm")
+            .args(["-png", "-r", "72", "-f", "1", "-l", "2"])
+            .arg(pdf_path)
+            .arg(&prefix)
+            .output()
+            .map_err(|e| format!("pdftoppm spawn failed: {e}"))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() || !stderr.trim().is_empty() {
+            return Err(format!("pdftoppm error/stderr: {}", stderr.trim()));
+        }
+    }
+    Ok(())
 }
 
 fn compute_ssim_via_pil(
@@ -289,12 +344,12 @@ fn compute_ssim_via_pil(
         .arg(rust_pdf)
         .arg(&rust_prefix)
         .output()?;
+    let r1_err = String::from_utf8_lossy(&r1.stderr);
     if !r1.status.success() {
-        return Err(format!(
-            "pdftoppm (rust) failed: {}",
-            String::from_utf8_lossy(&r1.stderr)
-        )
-        .into());
+        return Err(format!("pdftoppm (rust) failed: {r1_err}").into());
+    }
+    if !r1_err.trim().is_empty() {
+        return Err(format!("pdftoppm (rust) emitted Poppler stderr: {}", r1_err.trim()).into());
     }
     let r2 = SysCommand::new("pdftoppm")
         .args(["-png", "-r", "96"])
@@ -614,8 +669,15 @@ fn eval_fixture(
             (cw - art.page_width_pt).abs() <= 1.0 && (ch - art.page_height_pt).abs() <= 1.0
         });
 
-        let rust_pdftotext = extract_pdftotext(&rust_pdf)?;
-        let chrome_pdftotext = extract_pdftotext(&chrome_pdf)?;
+        let rust_pdftotext = extract_pdftotext(&rust_pdf, true)?;
+        let chrome_pdftotext = extract_pdftotext(&chrome_pdf, false)?;
+        if has_tool("pdfinfo") {
+            let out = SysCommand::new("pdfinfo").arg(&rust_pdf).output()?;
+            let err = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success() || !err.trim().is_empty() {
+                failures.push(format!("pdfinfo(rust.pdf) stderr: {}", err.trim()));
+            }
+        }
         let text_recall_pct = if fixture.skip_oracle_margin_box_text {
             // Margin boxes exist in Rust Paged Media output even when headless Chromium omits them
             token_recall_pct(&rust_pdftotext, &chrome_pdftotext)
@@ -680,6 +742,19 @@ fn eval_fixture(
             chromium_peak_rss_mb,
         });
 
+        let _ = fs::remove_dir_all(&work_dir);
+    } else if has_tool("pdftotext") || has_tool("pdftoppm") || has_tool("pdfinfo") {
+        let work_dir = std::env::temp_dir().join(format!(
+            "html-css-pdf-poppler-{}-{case_id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&work_dir);
+        fs::create_dir_all(&work_dir)?;
+        let rust_pdf = work_dir.join("rust.pdf");
+        fs::write(&rust_pdf, &art.bytes)?;
+        if let Err(msg) = validate_poppler_zero_stderr(&rust_pdf, &work_dir) {
+            failures.push(format!("Poppler validation failed: {msg}"));
+        }
         let _ = fs::remove_dir_all(&work_dir);
     }
 

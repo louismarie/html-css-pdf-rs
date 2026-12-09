@@ -17,13 +17,14 @@ pub mod images;
 pub mod layout;
 pub mod metrics_data;
 pub mod pdf;
+pub mod resources;
 pub mod style;
 pub mod svg;
 pub mod ttf;
 pub mod values;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -33,6 +34,8 @@ use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
 use crate::pdf::PageGeometry;
 pub use crate::pdf::{Attachment, PdfInfo, PdfMetadata};
+pub use crate::resources::FileAccess;
+use crate::resources::ResourceLoader;
 pub use crate::ttf::FontCache;
 use crate::ttf::FontRegistry;
 use crate::values::{parse_color, parse_length, split_components, Color, Len};
@@ -107,6 +110,14 @@ pub struct RenderOptions {
     /// (enabled by default when headings are present).
     #[serde(default = "default_bookmarks")]
     pub bookmarks: bool,
+    /// Local filesystem access policy for `<img>`, `background-image`, and `@font-face`
+    /// (`Unrestricted` for the CLI; `Deny` for the HTTP server rendering untrusted HTML).
+    #[serde(default)]
+    pub file_access: FileAccess,
+    /// In-memory assets (e.g. Gotenberg multipart uploads such as `logo.png`, `font.ttf`)
+    /// resolvable by relative name or basename from `<img src>` / `url()` references.
+    #[serde(default)]
+    pub assets: BTreeMap<String, Vec<u8>>,
 }
 
 fn default_bookmarks() -> bool {
@@ -130,6 +141,8 @@ impl Default for RenderOptions {
             attachments: Vec::new(),
             pdfa3: false,
             bookmarks: true,
+            file_access: FileAccess::Unrestricted,
+            assets: BTreeMap::new(),
         }
     }
 }
@@ -536,26 +549,6 @@ pub fn render_html_to_pdf(html: &str, opts: &RenderOptions) -> Result<PdfArtifac
     render_html_to_pdf_with_cache(html, opts, &cache)
 }
 
-fn resolve_font_face_path(src: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
-    let s = src.trim();
-    if s.is_empty()
-        || s.starts_with("http://")
-        || s.starts_with("https://")
-        || s.starts_with("data:")
-    {
-        return None;
-    }
-    let stripped = s.strip_prefix("file://").unwrap_or(s);
-    let p = PathBuf::from(stripped);
-    if p.is_absolute() {
-        Some(p)
-    } else if let Some(base) = base_dir {
-        Some(base.join(p))
-    } else {
-        Some(p)
-    }
-}
-
 /// Render an HTML/CSS document into a deterministic PDF 1.7 [`PdfArtifact`]
 /// using an explicit reusable [`FontCache`] (recommended for batch workers and
 /// HTTP servers).
@@ -575,13 +568,21 @@ pub fn render_html_to_pdf_with_cache(
     let combined_css = doc.styles.join("\n");
     let sheet = css::parse_stylesheet(&combined_css);
 
-    // Load any local `@font-face` TTF faces via the shared `FontCache`.
+    // Every external read (fonts + images) goes through the sandboxed resource loader.
+    let resources = ResourceLoader::new(
+        opts.file_access,
+        opts.base_dir.as_deref(),
+        Some(&opts.assets),
+    );
+
+    // Load any `@font-face` TTF faces (in-memory assets or policy-allowed local files)
+    // via the shared `FontCache`.
     let mut custom_families: BTreeMap<String, u16> = BTreeMap::new();
     for ff in &sheet.font_faces {
-        let Some(path) = resolve_font_face_path(&ff.src, opts.base_dir.as_deref()) else {
+        let Some((key, bytes)) = resources.fetch(&ff.src, resources::MAX_FONT_FILE_BYTES) else {
             continue;
         };
-        if let Some(loaded) = cache.load_font_file(&path, &ff.family) {
+        if let Some(loaded) = cache.load_font_bytes(key, &bytes, &ff.family) {
             let key = ff.family.to_ascii_lowercase();
             let next_id = custom_families.len() as u16;
             let fam_id = *custom_families.entry(key).or_insert(next_id);
@@ -593,13 +594,8 @@ pub fn render_html_to_pdf_with_cache(
     let styles = style::compute_all_with_fonts(&doc, &sheet, &custom_families);
     let pseudos = style::compute_pseudo_and_counters(&doc, &sheet, &styles, &custom_families);
 
-    let mut engine = LayoutEngine::new_with_pseudos(
-        &doc,
-        &styles,
-        Some(&pseudos),
-        &fonts,
-        opts.base_dir.as_deref(),
-    );
+    let mut engine =
+        LayoutEngine::new_with_resources(&doc, &styles, Some(&pseudos), &fonts, resources);
     let slices = engine.layout_root_sized(geom.content_width(), geom.content_height());
     let mut paged = engine.paginate(&slices, geom.content_height());
     if paged.pages.is_empty() {
@@ -644,6 +640,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use proptest::prelude::*;
 
@@ -797,10 +795,7 @@ mod tests {
             out
         };
         let png_b64 = b64_encode(&png_bytes);
-        let jpeg_bytes: [u8; 23] = [
-            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x04, 0x00, 0x04, 0x03, 0x01, 0x11,
-            0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
-        ];
+        let jpeg_bytes = crate::images::tests::minimal_jpeg(4, 4);
         let jpg_b64 = b64_encode(&jpeg_bytes);
         let html = format!(
             "<!doctype html><html><body>\
@@ -1540,6 +1535,293 @@ mod tests {
         assert!(
             lossy.contains("/Subtype /Image"),
             "expected embedded background-image XObject"
+        );
+    }
+
+    #[test]
+    fn selector_bomb_completes_under_100ms() {
+        // Classic exponential-backtracking descendant selector bomb + deep `:not()` + extreme `nth-child`.
+        let mut html = String::from("<!doctype html><html><head><style>");
+        html.push_str(
+            "div div div div div div div div div div div div div div div div div div div div .never { color: red; }\n",
+        );
+        html.push_str("div:nth-child(2147483647n-2147483648) { color: blue; }\n");
+        let deep_not = format!(
+            "{}div{} {{ color: green; }}\n",
+            ":not(".repeat(40),
+            ")".repeat(40)
+        );
+        html.push_str(&deep_not);
+        html.push_str("</style></head><body>");
+        for _ in 0..120 {
+            html.push_str("<div>");
+        }
+        html.push_str("Selector Bomb Survived");
+        for _ in 0..120 {
+            html.push_str("</div>");
+        }
+        html.push_str("</body></html>");
+
+        let t0 = std::time::Instant::now();
+        let art = must_render(&html, &RenderOptions::default());
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            elapsed_ms < 100.0,
+            "selector bomb took {elapsed_ms:.2}ms (expected < 100ms)"
+        );
+        assert!(art.extracted_text.contains("Selector Bomb Survived"));
+    }
+
+    #[test]
+    fn general_sibling_20k_nodes_under_100ms() {
+        let mut html = String::with_capacity(20_000 * 10 + 512);
+        html.push_str(
+            "<!doctype html><html><head><style>\
+             .trigger ~ p { color: #123456; }\
+             .missing ~ p { background: #ff0000; }\
+             .missing ~ p::before { content: \"X\"; }\
+             </style></head><body><div><span class=\"trigger\"></span>",
+        );
+        for _ in 0..20_000 {
+            html.push_str("<p></p>");
+        }
+        html.push_str("</div></body></html>");
+
+        let doc = dom::parse(&html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let custom = BTreeMap::new();
+
+        let t0 = std::time::Instant::now();
+        let mut mc = css::MatchCache::new();
+        let mut raw_matches = 0usize;
+        for id in 0..doc.nodes.len() {
+            for r in &sheet.rules {
+                for s in &r.selectors {
+                    if css::selector_matches_cached(&doc, id, s, &mut mc) {
+                        raw_matches += 1;
+                    }
+                }
+            }
+        }
+        let sel_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(raw_matches, 20_000);
+        assert!(
+            sel_ms < 100.0,
+            "20k general-sibling selector pass took {sel_ms:.2}ms (expected < 100ms)"
+        );
+        let styles = style::compute_all_with_fonts(&doc, &sheet, &custom);
+        let t2 = std::time::Instant::now();
+        let pseudos = style::compute_pseudo_and_counters(&doc, &sheet, &styles, &custom);
+        let pseudo_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            pseudo_ms < 100.0,
+            "20k general-sibling pseudo pass took {pseudo_ms:.2}ms (expected < 100ms)"
+        );
+        assert!(pseudos.before.is_empty());
+        let target_color = Color::rgb8(0x12, 0x34, 0x56);
+        let matched_ps = (0..doc.nodes.len())
+            .filter(|&id| {
+                doc.element_name(id) == Some("p")
+                    && styles.get(id).is_some_and(|s| s.color == target_color)
+            })
+            .count();
+        assert_eq!(matched_ps, 20_000);
+    }
+
+    #[test]
+    fn deep_2000_nested_divs_no_stack_overflow() {
+        let mut html = String::with_capacity(2000 * 12 + 128);
+        html.push_str("<!doctype html><html><body>");
+        for _ in 0..2000 {
+            html.push_str("<div>");
+        }
+        html.push_str("Deep Nesting Leaf");
+        for _ in 0..2000 {
+            html.push_str("</div>");
+        }
+        html.push_str("</body></html>");
+
+        let art = must_render(&html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("valid PDF expected for 2000-deep divs");
+        };
+        assert!(info.has_xref && info.has_eof);
+        assert!(info.page_count >= 1);
+    }
+
+    #[test]
+    fn corrupt_png_and_jpeg_graceful_fallback() {
+        let html = "<!doctype html><html><body>\
+            <p>Before corrupt images</p>\
+            <img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==\" width=\"40\" height=\"40\">\
+            <img src=\"data:image/jpeg;base64,/9j/wAARCAADAAQDAxERAQIRAAER/9k=\" width=\"40\" height=\"40\">\
+            <img src=\"data:image/jpeg;base64,/9j/2w==\" width=\"40\" height=\"40\">\
+            <p>After corrupt images</p>\
+            </body></html>";
+        let art = must_render(html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("valid PDF expected");
+        };
+        assert!(info.has_xref && info.has_eof);
+        assert!(art.extracted_text.contains("Before corrupt images"));
+        assert!(art.extracted_text.contains("After corrupt images"));
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            !lossy.contains("/DCTDecode"),
+            "corrupt JPEG must not be embedded as /DCTDecode"
+        );
+        assert!(
+            !lossy.contains("/Subtype /Image"),
+            "corrupt PNG/JPEG must not be embedded as /XObject /Image"
+        );
+    }
+
+    #[test]
+    fn paginated_pos_rel_abs_offsets_and_multipage() {
+        // 1. Multi-page `position: relative` container with `top` landing on page 2 and `bottom` on page 2.
+        let mut items_html = String::new();
+        for i in 1..=35 {
+            items_html.push_str(&format!("<p style=\"margin:0 0 18pt 0;\">Row {i:02}</p>"));
+        }
+        let html = format!(
+            "<!doctype html><html><head><style>\
+             @page {{ size: A4; margin: 20mm; }}\
+             body {{ margin: 0; font-family: sans-serif; font-size: 10pt; }}\
+             .shifted {{ position: relative; top: 20pt; border: 1pt solid #000; background: #eee; padding: 8pt; }}\
+             .shifted-badge {{ position: absolute; top: 4pt; right: 4pt; }}\
+             .multi {{ position: relative; border: 1pt solid #333; padding: 8pt; }}\
+             .top-p1 {{ position: absolute; top: 4pt; right: 4pt; }}\
+             .mid-p2 {{ position: absolute; top: 800pt; right: 4pt; }}\
+             .bot-p2 {{ position: absolute; bottom: 4pt; right: 4pt; }}\
+             </style></head><body>\
+             <div class=\"shifted\"><div class=\"shifted-badge\">SHIFTED_BADGE</div>Shifted Text</div>\
+             <div class=\"multi\">\
+               <div class=\"top-p1\">TOP_P1</div>\
+               <div class=\"mid-p2\">MID_P2</div>\
+               <div class=\"bot-p2\">BOT_P2</div>\
+               {items_html}\
+             </div>\
+             </body></html>"
+        );
+        let doc = dom::parse(&html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let custom = BTreeMap::new();
+        let styles = style::compute_all_with_fonts(&doc, &sheet, &custom);
+        let fonts = FontRegistry::default();
+        let mut eng = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let page_h = 728.0;
+        let slices = eng.layout_root_sized(480.0, page_h);
+        let paged = eng.paginate(&slices, page_h);
+        assert!(
+            paged.pages.len() >= 2,
+            "expected >= 2 pages, got {}",
+            paged.pages.len()
+        );
+        let page_has = |pi: usize, needle: &str| -> Option<f64> {
+            paged.pages.get(pi)?.iter().find_map(|it| match it {
+                Item::Text { text, y, .. } if text.contains(needle) => Some(*y),
+                _ => None,
+            })
+        };
+        assert!(page_has(0, "TOP_P1").is_some(), "TOP_P1 must be on page 1");
+        let mid_y = page_has(1, "MID_P2");
+        assert!(
+            mid_y.is_some_and(|y| y >= 0.0 && y < page_h),
+            "MID_P2 (top: 800pt) must paginate onto page 2 within bounds, got {mid_y:?}"
+        );
+        let bot_y = page_has(1, "BOT_P2");
+        assert!(
+            bot_y.is_some_and(|y| y > 0.0 && y < page_h),
+            "BOT_P2 (bottom: 4pt) must land on page 2, got {bot_y:?}"
+        );
+        // Check `shifted` background rect and `SHIFTED_BADGE` both include the +20pt relative offset.
+        let shifted_badge_y = page_has(0, "SHIFTED_BADGE");
+        assert!(
+            shifted_badge_y.is_some_and(|y| y > 24.0),
+            "SHIFTED_BADGE must include parent position:relative top:20pt offset, got {shifted_badge_y:?}"
+        );
+    }
+
+    #[test]
+    fn calc_nth_child_zebra_and_long_iban_break_word() {
+        let html = "<!doctype html><html><head><style>\
+            @page { size: A4; margin: 16mm; }\
+            body { margin: 0; font-family: sans-serif; font-size: 10pt; }\
+            .box { width: calc(100% - 40pt); margin-left: calc(20pt + 0px); }\
+            .iban { width: 80pt; font-family: monospace; font-size: 9pt; overflow-wrap: break-word; }\
+            tr:nth-child(even) { background: #e2e8f0; }\
+            </style></head><body>\
+            <div class=\"box\">\
+              <div class=\"iban\">FR7630006000011234567890189EXTRA9999</div>\
+              <table><tr><td>R1</td></tr><tr><td>R2</td></tr><tr><td>R3</td></tr><tr><td>R4</td></tr></table>\
+            </div>\
+            </body></html>";
+        let doc = dom::parse(html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let custom = BTreeMap::new();
+        let styles = style::compute_all_with_fonts(&doc, &sheet, &custom);
+        let fonts = FontRegistry::default();
+        let mut eng = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let slices = eng.layout_root_sized(500.0, 750.0);
+        let paged = eng.paginate(&slices, 750.0);
+        let Some(p0) = paged.pages.first() else {
+            panic!("expected page 0");
+        };
+        // The 36-char monospace IBAN inside an 80pt box must wrap onto >= 2 distinct lines.
+        let mut iban_ys: Vec<f64> = Vec::new();
+        let mut reconstructed = String::new();
+        for it in p0 {
+            if let Item::Text { text, y, x, .. } = it {
+                if text.starts_with("FR76") || text.contains("1234") || text.contains("EXTRA") {
+                    assert!(
+                        *x >= 19.5 && *x <= 21.0,
+                        "expected calc(20pt) left offset, got x={x}"
+                    );
+                    if !iban_ys.iter().any(|py| (py - y).abs() < 1.0) {
+                        iban_ys.push(*y);
+                    }
+                    reconstructed.push_str(text);
+                }
+            }
+        }
+        assert!(
+            iban_ys.len() >= 2,
+            "expected long IBAN to wrap onto >= 2 lines with overflow-wrap: break-word, got {} lines ({reconstructed})",
+            iban_ys.len()
+        );
+        // Verify :nth-child(even) zebra background matched 2 rows (R2, R4).
+        let zebra = Color::rgb8(0xe2, 0xe8, 0xf0);
+        let zebra_rows = (0..doc.nodes.len())
+            .filter(|&id| {
+                doc.element_name(id) == Some("tr")
+                    && styles.get(id).is_some_and(|s| s.background == Some(zebra))
+            })
+            .count();
+        assert_eq!(zebra_rows, 2);
+    }
+
+    #[test]
+    fn obfuscated_javascript_uri_and_extreme_pdf_numbers_clamped() {
+        let html = "<!doctype html><html><body>\
+            <a href=\"jav&#9;ascript:alert(1)\">Bad1</a>\
+            <a href=\" \tVBScript:msgbox(1)\">Bad2</a>\
+            <a href=\"https://example.org/ok\">Good</a>\
+            <svg width=\"40\" height=\"40\"><rect x=\"0\" y=\"0\" width=\"20\" height=\"20\" rx=\"1e308\" fill=\"#000\"/></svg>\
+            <div style=\"transform: scale(1e300);\">Scaled</div>\
+            </body></html>";
+        let art = must_render(html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("valid PDF expected");
+        };
+        assert!(info.has_xref && info.has_eof);
+        assert_eq!(
+            info.link_count, 1,
+            "only the https link should be emitted; obfuscated javascript:/vbscript: must be stripped"
+        );
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            !lossy.contains("00000000000000000000"),
+            "extreme SVG/CSS numbers must be clamped in PDF stream"
         );
     }
 }

@@ -44,6 +44,11 @@ pub enum Len {
     Auto,
     Pt(f64),
     Percent(f64),
+    /// Linear combination `base * pct / 100.0 + pt` produced by CSS `calc(...)`.
+    Calc {
+        pct: f64,
+        pt: f64,
+    },
 }
 
 impl Len {
@@ -52,6 +57,7 @@ impl Len {
             Len::Auto => None,
             Len::Pt(v) => Some(v),
             Len::Percent(p) => Some(base * p / 100.0),
+            Len::Calc { pct, pt } => Some(base * pct / 100.0 + pt),
         }
     }
 
@@ -67,12 +73,299 @@ impl Len {
 pub const PX: f64 = 0.75;
 pub const MM: f64 = 72.0 / 25.4;
 
+/// Maximum parenthesis / nested `calc()` depth accepted by the expression parser.
+const MAX_CALC_DEPTH: usize = 32;
+
+#[derive(Debug, Clone, Copy)]
+enum CalcVal {
+    Number(f64),
+    Length { pct: f64, pt: f64 },
+}
+
+struct CalcParser<'a> {
+    bytes: &'a [u8],
+    src: &'a str,
+    pos: usize,
+    em: f64,
+    rem: f64,
+}
+
+impl<'a> CalcParser<'a> {
+    fn new(src: &'a str, em: f64, rem: f64) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            src,
+            pos: 0,
+            em,
+            rem,
+        }
+    }
+
+    fn skip_ws(&mut self) -> bool {
+        let start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        self.pos > start
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_sum(&mut self, depth: usize) -> Option<CalcVal> {
+        if depth > MAX_CALC_DEPTH {
+            return None;
+        }
+        let mut lhs = self.parse_product(depth)?;
+        loop {
+            let ws_before = self.skip_ws();
+            let op = match self.peek() {
+                Some(b'+') => b'+',
+                Some(b'-') => b'-',
+                _ => break,
+            };
+            // CSS Values & Units Level 3: `+` and `-` must be surrounded by whitespace.
+            if !ws_before {
+                return None;
+            }
+            self.pos += 1;
+            let ws_after = self.skip_ws();
+            if !ws_after {
+                return None;
+            }
+            let rhs = self.parse_product(depth)?;
+            lhs = match (lhs, rhs) {
+                (CalcVal::Length { pct: p1, pt: t1 }, CalcVal::Length { pct: p2, pt: t2 }) => {
+                    let (pct, pt) = if op == b'+' {
+                        (p1 + p2, t1 + t2)
+                    } else {
+                        (p1 - p2, t1 - t2)
+                    };
+                    if !pct.is_finite() || !pt.is_finite() {
+                        return None;
+                    }
+                    CalcVal::Length { pct, pt }
+                }
+                (CalcVal::Number(a), CalcVal::Number(b)) => {
+                    let v = if op == b'+' { a + b } else { a - b };
+                    if !v.is_finite() {
+                        return None;
+                    }
+                    CalcVal::Number(v)
+                }
+                _ => return None,
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_product(&mut self, depth: usize) -> Option<CalcVal> {
+        if depth > MAX_CALC_DEPTH {
+            return None;
+        }
+        let mut lhs = self.parse_primary(depth)?;
+        loop {
+            let saved = self.pos;
+            self.skip_ws();
+            let op = match self.peek() {
+                Some(b'*') => b'*',
+                Some(b'/') => b'/',
+                _ => {
+                    self.pos = saved;
+                    break;
+                }
+            };
+            self.pos += 1;
+            self.skip_ws();
+            let rhs = self.parse_primary(depth)?;
+            lhs = match (op, lhs, rhs) {
+                (b'*', CalcVal::Number(a), CalcVal::Number(b)) => {
+                    let v = a * b;
+                    if !v.is_finite() {
+                        return None;
+                    }
+                    CalcVal::Number(v)
+                }
+                (b'*', CalcVal::Length { pct, pt }, CalcVal::Number(n))
+                | (b'*', CalcVal::Number(n), CalcVal::Length { pct, pt }) => {
+                    let (pct, pt) = (pct * n, pt * n);
+                    if !pct.is_finite() || !pt.is_finite() {
+                        return None;
+                    }
+                    CalcVal::Length { pct, pt }
+                }
+                (b'/', CalcVal::Number(a), CalcVal::Number(b)) => {
+                    if b == 0.0 {
+                        return None;
+                    }
+                    let v = a / b;
+                    if !v.is_finite() {
+                        return None;
+                    }
+                    CalcVal::Number(v)
+                }
+                (b'/', CalcVal::Length { pct, pt }, CalcVal::Number(n)) => {
+                    if n == 0.0 {
+                        return None;
+                    }
+                    let (pct, pt) = (pct / n, pt / n);
+                    if !pct.is_finite() || !pt.is_finite() {
+                        return None;
+                    }
+                    CalcVal::Length { pct, pt }
+                }
+                _ => return None,
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_primary(&mut self, depth: usize) -> Option<CalcVal> {
+        if depth > MAX_CALC_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        // Nested `calc(...)`
+        if self
+            .src
+            .get(self.pos..)
+            .is_some_and(|s| s.starts_with("calc("))
+        {
+            self.pos += 5;
+            let v = self.parse_sum(depth + 1)?;
+            self.skip_ws();
+            if self.peek() != Some(b')') {
+                return None;
+            }
+            self.pos += 1;
+            return Some(v);
+        }
+        // Parenthesized sub-expression `(...)`
+        if self.peek() == Some(b'(') {
+            self.pos += 1;
+            let v = self.parse_sum(depth + 1)?;
+            self.skip_ws();
+            if self.peek() != Some(b')') {
+                return None;
+            }
+            self.pos += 1;
+            return Some(v);
+        }
+        // Unary sign + number + optional unit / `%`
+        let start = self.pos;
+        if matches!(self.peek(), Some(b'+') | Some(b'-')) {
+            self.pos += 1;
+        }
+        let mut saw_digit = false;
+        while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+            saw_digit = true;
+            self.pos += 1;
+        }
+        if self.peek() == Some(b'.')
+            && self
+                .bytes
+                .get(self.pos + 1)
+                .is_some_and(|b| b.is_ascii_digit())
+        {
+            self.pos += 1;
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                saw_digit = true;
+                self.pos += 1;
+            }
+        }
+        if !saw_digit {
+            return None;
+        }
+        // Optional scientific exponent only when followed by digit or +/- digit (not `em`/`ex`).
+        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
+            let exp_start = self.pos;
+            let mut j = exp_start + 1;
+            if matches!(self.bytes.get(j), Some(b'+') | Some(b'-')) {
+                j += 1;
+            }
+            if self.bytes.get(j).is_some_and(|b| b.is_ascii_digit()) {
+                j += 1;
+                while self.bytes.get(j).is_some_and(|b| b.is_ascii_digit()) {
+                    j += 1;
+                }
+                self.pos = j;
+            }
+        }
+        let num_str = self.src.get(start..self.pos)?;
+        let num: f64 = num_str.parse().ok()?;
+        if !num.is_finite() {
+            return None;
+        }
+        if self.peek() == Some(b'%') {
+            self.pos += 1;
+            return Some(CalcVal::Length { pct: num, pt: 0.0 });
+        }
+        let unit_start = self.pos;
+        while self.peek().is_some_and(|b| b.is_ascii_alphabetic()) {
+            self.pos += 1;
+        }
+        let unit = self.src.get(unit_start..self.pos)?;
+        if unit.is_empty() {
+            return Some(CalcVal::Number(num));
+        }
+        let pt = length_unit_to_pt(num, unit, self.em, self.rem)?;
+        Some(CalcVal::Length { pct: 0.0, pt })
+    }
+}
+
+fn length_unit_to_pt(num: f64, unit: &str, em: f64, rem: f64) -> Option<f64> {
+    let pt = match unit {
+        "px" => num * PX,
+        "pt" => num,
+        "pc" => num * 12.0,
+        "in" => num * 72.0,
+        "cm" => num * 72.0 / 2.54,
+        "mm" => num * MM,
+        "q" => num * MM / 4.0,
+        "em" => num * em,
+        "rem" => num * rem,
+        "ex" => num * em * 0.5,
+        "ch" => num * em * 0.5,
+        _ => return None,
+    };
+    pt.is_finite().then_some(pt)
+}
+
+fn parse_calc(inner: &str, em: f64, rem: f64) -> Option<Len> {
+    let mut p = CalcParser::new(inner, em, rem);
+    let val = p.parse_sum(0)?;
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return None;
+    }
+    match val {
+        CalcVal::Length { pct, pt } if pct.is_finite() && pt.is_finite() => {
+            if pct.abs() < 1e-12 {
+                Some(Len::Pt(pt))
+            } else if pt.abs() < 1e-12 {
+                Some(Len::Percent(pct))
+            } else {
+                Some(Len::Calc { pct, pt })
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Parse a length. `em` is the font size (pt) used for `em`/`ex`/`ch`,
 /// `rem` the root font size.
 pub fn parse_length(v: &str, em: f64, rem: f64) -> Option<Len> {
     let v = v.trim().to_ascii_lowercase();
     if v == "auto" {
         return Some(Len::Auto);
+    }
+    if let Some(inner) = v.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
+        return parse_calc(inner, em, rem);
     }
     if let Some(p) = v.strip_suffix('%') {
         return p
@@ -91,28 +384,15 @@ pub fn parse_length(v: &str, em: f64, rem: f64) -> Option<Len> {
         return None;
     }
     let unit = v.get(split..).unwrap_or("");
-    let pt = match unit {
-        "" => {
-            if num == 0.0 {
-                0.0
-            } else {
-                // Unitless non-zero lengths are invalid in standards mode.
-                return None;
-            }
+    let pt = if unit.is_empty() {
+        if num == 0.0 {
+            0.0
+        } else {
+            // Unitless non-zero lengths are invalid in standards mode.
+            return None;
         }
-        "px" => num * PX,
-        "pt" => num,
-        "pc" => num * 12.0,
-        "in" => num * 72.0,
-        "cm" => num * 72.0 / 2.54,
-        "mm" => num * MM,
-        "q" => num * MM / 4.0,
-        "em" => num * em,
-        "rem" => num * rem,
-        "ex" => num * em * 0.5,
-        "ch" => num * em * 0.5,
-        "vw" | "vh" => return None,
-        _ => return None,
+    } else {
+        length_unit_to_pt(num, unit, em, rem)?
     };
     Some(Len::Pt(pt))
 }
@@ -569,5 +849,44 @@ mod tests {
             matches!(parse_length("25.4mm", 1.0, 1.0), Some(Len::Pt(v)) if (v - 72.0).abs() < 1e-9)
         );
         assert_eq!(parse_length("abc", 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn parses_calc_lengths_and_rejects_invalid() {
+        assert_eq!(
+            parse_length("calc(10px + 20px)", 12.0, 12.0),
+            Some(Len::Pt(22.5))
+        );
+        assert_eq!(
+            parse_length("calc(2em + 4pt)", 10.0, 12.0),
+            Some(Len::Pt(24.0))
+        );
+        assert_eq!(
+            parse_length("calc(50% + 25%)", 12.0, 12.0),
+            Some(Len::Percent(75.0))
+        );
+        let c = parse_length("calc(100% - 24pt)", 12.0, 12.0);
+        assert_eq!(
+            c,
+            Some(Len::Calc {
+                pct: 100.0,
+                pt: -24.0
+            })
+        );
+        assert_eq!(c.and_then(|l| l.resolve(400.0)), Some(376.0));
+        let nested = parse_length("calc((100% - 16pt) / 2)", 12.0, 12.0);
+        assert_eq!(nested.and_then(|l| l.resolve(216.0)), Some(100.0));
+        let double_calc = parse_length("calc(calc(50% + 10pt) * 2)", 12.0, 12.0);
+        assert_eq!(double_calc.and_then(|l| l.resolve(200.0)), Some(220.0));
+
+        // Invalid calc() forms must return None without panicking.
+        assert_eq!(parse_length("calc(10px / 0)", 12.0, 12.0), None);
+        assert_eq!(parse_length("calc(10px * 10px)", 12.0, 12.0), None);
+        assert_eq!(parse_length("calc(10px / 2px)", 12.0, 12.0), None);
+        assert_eq!(parse_length("calc(10px + 5)", 12.0, 12.0), None);
+        assert_eq!(parse_length("calc(100%-20px)", 12.0, 12.0), None);
+        assert_eq!(parse_length("calc(1e308pt + 1e308pt)", 12.0, 12.0), None);
+        let deep = format!("calc({}10px{})", "(".repeat(100), ")".repeat(100));
+        assert_eq!(parse_length(&deep, 12.0, 12.0), None);
     }
 }

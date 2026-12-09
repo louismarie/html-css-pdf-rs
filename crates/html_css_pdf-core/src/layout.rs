@@ -18,10 +18,11 @@ use std::path::Path;
 use crate::dom::{Document, NodeData, NodeId};
 use crate::fonts::{Family, FontKey};
 use crate::images::{self, DecodedImage};
+use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
     Align, BackgroundSize, BorderStyle, BoxShadow, ComputedStyle, Display, GradientStop, GridTrack,
-    Justify, LineHeight, LinearGradient, ListStyle, Position, PseudoStyles, TextAlign,
-    TextTransform, TransformOp, TransformOrigin, VAlign, WhiteSpace,
+    Justify, LineHeight, LinearGradient, ListStyle, OverflowWrap, Position, PseudoStyles,
+    TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -267,6 +268,8 @@ pub enum Slice {
         h: f64,
         truncate: bool,
     },
+    /// Explicit `height` / `min-height` filler gap that fragments across pages when it overflows `page_h`.
+    HeightGap(f64),
     BoxStart(usize),
     BoxEnd(usize),
     Anchor(String),
@@ -323,6 +326,7 @@ pub struct Deco {
     pub transform_origin: TransformOrigin,
     pub overflow_hidden: bool,
     pub is_root: bool,
+    pub rel_dy: f64,
     pub overlays: Vec<AbsOverlay>,
 }
 
@@ -607,6 +611,7 @@ impl Flow {
             .iter()
             .map(|s| match s {
                 Slice::Content { h, .. } | Slice::Gap { h, .. } => *h,
+                Slice::HeightGap(h) => *h,
                 _ => 0.0,
             })
             .sum()
@@ -782,18 +787,33 @@ impl<'a> Pager<'a> {
         // Paint any `position: absolute` overlays anchored to this containing block BEFORE end_seq
         // so they participate in this box's opacity, transform, and overflow clipping.
         if !deco.overlays.is_empty() {
-            let box_h = if p0 == p1 {
+            let bt = deco.widths[0];
+            let bb = deco.widths[2];
+            let total_border_h = if p0 == p1 || !self.page_h.is_finite() {
                 (y1 - y0).max(0.0)
             } else {
                 (self.page_h - y0).max(0.0)
+                    + ((p1 - p0).saturating_sub(1) as f64) * self.page_h
+                    + y1.max(0.0)
             };
+            let pad_h = (total_border_h - bt - bb).max(0.0);
             for ov in &deco.overlays {
-                let (target_page, base_y) = match (ov.top.resolve(box_h), ov.bottom.resolve(box_h))
-                {
-                    (Some(t), _) => (p0, y0 + t),
-                    (None, Some(b)) => (p1, (y1 - b - ov.height).max(0.0)),
-                    (None, None) => (p0, y0),
-                };
+                let (mut target_page, mut base_y) =
+                    match (ov.top.resolve(pad_h), ov.bottom.resolve(pad_h)) {
+                        (Some(t), _) => (p0, y0 + bt + t + deco.rel_dy),
+                        (None, Some(b)) => (p1, y1 - bb - b - ov.height + deco.rel_dy),
+                        (None, None) => (p0, y0 + bt + deco.rel_dy),
+                    };
+                if self.page_h.is_finite() && self.page_h > 0.0 {
+                    while base_y >= self.page_h && target_page + 1 < self.pages.len() {
+                        base_y -= self.page_h;
+                        target_page += 1;
+                    }
+                    while base_y < 0.0 && target_page > p0 {
+                        target_page -= 1;
+                        base_y += self.page_h;
+                    }
+                }
                 for it in &ov.items {
                     let mut it = it.clone();
                     it.translate(0.0, base_y);
@@ -808,8 +828,14 @@ impl<'a> Pager<'a> {
         let end_seq = self.next_seq();
 
         for p in p0..=p1 {
-            let top = if p == p0 { y0 } else { 0.0 };
-            let bottom = if p == p1 { y1 } else { self.page_h.max(top) };
+            let raw_top = if p == p0 { y0 } else { 0.0 };
+            let raw_bottom = if p == p1 {
+                y1
+            } else {
+                self.page_h.max(raw_top)
+            };
+            let top = raw_top + deco.rel_dy;
+            let bottom = raw_bottom + deco.rel_dy;
             let h = (bottom - top).max(0.0);
             let r = if p0 == p1 { deco.radius } else { 0.0 };
             let mut start_items = Vec::new();
@@ -892,11 +918,13 @@ impl<'a> Pager<'a> {
                     let pos_x = match bgi.position.0 {
                         Len::Percent(pct) => deco.x + (deco.w - draw_w) * (pct / 100.0),
                         Len::Pt(px) => deco.x + px,
+                        Len::Calc { pct, pt } => deco.x + (deco.w - draw_w) * (pct / 100.0) + pt,
                         Len::Auto => deco.x + (deco.w - draw_w) * 0.5,
                     };
                     let pos_y = match bgi.position.1 {
                         Len::Percent(pct) => top + (h - draw_h) * (pct / 100.0),
                         Len::Pt(py) => top + py,
+                        Len::Calc { pct, pt } => top + (h - draw_h) * (pct / 100.0) + pt,
                         Len::Auto => top + (h - draw_h) * 0.5,
                     };
                     if r > 0.0 {
@@ -1009,6 +1037,13 @@ impl<'a> Pager<'a> {
                         }
                     }
                 }
+                Slice::HeightGap(h) => {
+                    for k in &stack {
+                        if let Some(v) = keep_h.get_mut(*k) {
+                            *v += h;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1018,6 +1053,13 @@ impl<'a> Pager<'a> {
             match s {
                 Slice::Content { h, .. } => acc = *h,
                 Slice::Gap { h, .. } => acc += h.max(0.0),
+                Slice::HeightGap(h) => acc += h.max(0.0),
+                Slice::KeepStart => {
+                    let kh = keep_h.get(i).copied().unwrap_or(0.0);
+                    if kh <= self.page_h {
+                        acc = acc.max(kh);
+                    }
+                }
                 Slice::Forced => acc = 0.0,
                 _ => {}
             }
@@ -1037,6 +1079,25 @@ impl<'a> Pager<'a> {
                     self.y = (self.y + h).max(0.0);
                     if self.y > self.page_h {
                         self.y = self.page_h;
+                    }
+                }
+                Slice::HeightGap(h) => {
+                    if *h <= 0.0 || !self.page_h.is_finite() {
+                        self.y = (self.y + h).max(0.0);
+                    } else {
+                        let mut rem = *h;
+                        let mut guard = 0usize;
+                        while rem > 0.0 && guard < 1000 {
+                            guard += 1;
+                            let avail = (self.page_h - self.y).max(0.0);
+                            if rem <= avail + 1.0 {
+                                self.y = (self.y + rem).min(self.page_h);
+                                self.placed = true;
+                                break;
+                            }
+                            rem -= avail;
+                            self.new_page();
+                        }
                     }
                 }
                 Slice::BoxStart(d) => {
@@ -1122,6 +1183,9 @@ struct RunStyle {
     line_height: f64,
     shift: f64,
     visible: bool,
+    break_word: bool,
+    break_all: bool,
+    min_break_chars: bool,
     href: Option<String>,
 }
 
@@ -1145,6 +1209,12 @@ impl RunStyle {
             LineHeight::Factor(f) => f * s.font_size,
             LineHeight::Pt(v) => v,
         };
+        let wraps = s.white_space.wraps();
+        let break_all = wraps && s.word_break == WordBreak::BreakAll;
+        let break_word =
+            wraps && (s.overflow_wrap != OverflowWrap::Normal || s.word_break != WordBreak::Normal);
+        let min_break_chars = wraps
+            && (s.overflow_wrap == OverflowWrap::Anywhere || s.word_break == WordBreak::BreakAll);
         RunStyle {
             font: s.font(),
             size: s.font_size,
@@ -1156,6 +1226,9 @@ impl RunStyle {
             line_height,
             shift,
             visible: !s.visibility_hidden,
+            break_word,
+            break_all,
+            min_break_chars,
             href,
         }
     }
@@ -1608,7 +1681,7 @@ pub struct LayoutEngine<'a> {
     styles: &'a [ComputedStyle],
     pseudos: Option<&'a PseudoStyles>,
     fonts: &'a FontRegistry,
-    base_dir: Option<&'a Path>,
+    resources: ResourceLoader<'a>,
     pub decos: Vec<Deco>,
     pub headers: BTreeMap<usize, Vec<Slice>>,
     pub footers: BTreeMap<usize, (f64, Vec<Slice>)>,
@@ -1619,8 +1692,10 @@ pub struct LayoutEngine<'a> {
     intrinsic_cache: BTreeMap<NodeId, (f64, f64)>,
     marker: Option<Marker>,
     depth: usize,
-    /// Stack of containing-block `(deco_id, box_x, box_w)` for `position: absolute`.
-    cb_stack: Vec<(usize, f64, f64)>,
+    /// Stack of containing-block `(deco_id, box_x, box_w, optional_box_h)` for `position: absolute`.
+    cb_stack: Vec<(usize, f64, f64, Option<f64>)>,
+    /// Cumulative vertical offset from enclosing `position: relative` ancestors.
+    rel_dy: f64,
     page_w: f64,
     page_h: f64,
 }
@@ -1641,6 +1716,20 @@ impl<'a> LayoutEngine<'a> {
         Self::new_with_pseudos(doc, styles, None, fonts, base_dir)
     }
 
+    /// Build an engine whose `<img>` / `background-image` loads go through an explicit
+    /// sandboxed [`ResourceLoader`] (file-access policy + in-memory assets).
+    pub fn new_with_resources(
+        doc: &'a Document,
+        styles: &'a [ComputedStyle],
+        pseudos: Option<&'a PseudoStyles>,
+        fonts: &'a FontRegistry,
+        resources: ResourceLoader<'a>,
+    ) -> Self {
+        let mut engine = Self::new_with_pseudos(doc, styles, pseudos, fonts, None);
+        engine.resources = resources;
+        engine
+    }
+
     pub fn new_with_pseudos(
         doc: &'a Document,
         styles: &'a [ComputedStyle],
@@ -1653,7 +1742,7 @@ impl<'a> LayoutEngine<'a> {
             styles,
             pseudos,
             fonts,
-            base_dir,
+            resources: ResourceLoader::new(FileAccess::Unrestricted, base_dir, None),
             decos: Vec::new(),
             headers: BTreeMap::new(),
             footers: BTreeMap::new(),
@@ -1665,6 +1754,7 @@ impl<'a> LayoutEngine<'a> {
             marker: None,
             depth: 0,
             cb_stack: Vec::new(),
+            rel_dy: 0.0,
             page_w: 538.58,
             page_h: 785.19,
         }
@@ -1684,7 +1774,7 @@ impl<'a> LayoutEngine<'a> {
             let img = self.images.get(idx)?;
             return Some((idx, img.width, img.height));
         }
-        let decoded = images::load_image_src(src, self.base_dir);
+        let decoded = images::load_image_src(src, &self.resources);
         match decoded {
             Some(img) => {
                 let idx = self.images.len();
@@ -1948,6 +2038,7 @@ impl<'a> LayoutEngine<'a> {
             transform_origin: s.transform_origin,
             overflow_hidden: s.overflow_hidden,
             is_root,
+            rel_dy: self.rel_dy,
             overlays: Vec::new(),
         });
         Some(self.decos.len() - 1)
@@ -2023,6 +2114,7 @@ impl<'a> LayoutEngine<'a> {
         };
         let mut sub = Flow::default();
         let saved_marker = self.marker.take();
+        let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
         self.layout_block(
             node,
             abs_x - ml,
@@ -2030,6 +2122,7 @@ impl<'a> LayoutEngine<'a> {
             &mut sub,
             Forced { bw: Some(bw), bh },
         );
+        self.rel_dy = saved_rel_dy;
         self.marker = saved_marker;
         let (items, fixed_h) = self.flatten(sub);
         self.fixed_overlays.push(FixedOverlay {
@@ -2049,17 +2142,27 @@ impl<'a> LayoutEngine<'a> {
             self.layout_fixed(node);
             return;
         }
-        let Some(&(cb_deco, cb_x, cb_w)) = self.cb_stack.last() else {
+        let Some(&(cb_deco, cb_x, cb_w, cb_h)) = self.cb_stack.last() else {
             return;
         };
         let ml = s.margin_side(3, cb_w);
         let mr = s.margin_side(1, cb_w);
+        let mt = s.margin_side(0, cb_w);
+        let mb = s.margin_side(2, cb_w);
         let frame_h = s.padding_side(1, cb_w) + s.padding_side(3, cb_w) + s.bw(1) + s.bw(3);
+        let frame_v = s.padding_side(0, cb_w) + s.padding_side(2, cb_w) + s.bw(0) + s.bw(2);
         let to_bb = |w: f64| {
             if s.border_box {
                 w.max(frame_h)
             } else {
                 w + frame_h
+            }
+        };
+        let to_bb_h = |h: f64| {
+            if s.border_box {
+                h.max(frame_v)
+            } else {
+                h + frame_v
             }
         };
         let left_v = s.left.resolve(cb_w);
@@ -2086,18 +2189,24 @@ impl<'a> LayoutEngine<'a> {
             (None, Some(r)) => cb_x + cb_w - r - mr - bw,
             (None, None) => cb_x + ml,
         };
+        let bh = cb_h.and_then(|ch| match s.height.resolve(ch) {
+            Some(h) => Some(to_bb_h(h.max(0.0))),
+            None => match (s.top.resolve(ch), s.bottom.resolve(ch)) {
+                (Some(t), Some(b)) => Some((ch - t - b - mt - mb).max(0.0)),
+                _ => None,
+            },
+        });
         let mut sub = Flow::default();
         let saved_marker = self.marker.take();
+        let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
         self.layout_block(
             node,
             abs_x - ml,
             bw + ml + mr,
             &mut sub,
-            Forced {
-                bw: Some(bw),
-                bh: None,
-            },
+            Forced { bw: Some(bw), bh },
         );
+        self.rel_dy = saved_rel_dy;
         self.marker = saved_marker;
         let (items, abs_h) = self.flatten(sub);
         if let Some(deco) = self.decos.get_mut(cb_deco) {
@@ -2425,9 +2534,10 @@ impl<'a> LayoutEngine<'a> {
             0.0
         };
         let rel_dy = if s.position == Position::Relative {
+            let parent_cb_h = self.cb_stack.last().and_then(|cb| cb.3).unwrap_or(0.0);
             s.top
-                .resolve(0.0)
-                .or_else(|| s.bottom.resolve(0.0).map(|b| -b))
+                .resolve(parent_cb_h)
+                .or_else(|| s.bottom.resolve(parent_cb_h).map(|b| -b))
                 .unwrap_or(0.0)
         } else {
             0.0
@@ -2435,6 +2545,9 @@ impl<'a> LayoutEngine<'a> {
         let box_x = x + ml + rel_dx;
         let content_x = box_x + bl + pl;
         let content_w = (box_w - frame_h).max(0.0);
+
+        let saved_rel_dy = self.rel_dy;
+        self.rel_dy += rel_dy;
 
         let is_root = node == self.doc.html || node == self.doc.body;
         let is_cb = s.position != Position::Static || node == self.doc.body;
@@ -2509,8 +2622,9 @@ impl<'a> LayoutEngine<'a> {
         let pushed_cb = if is_cb {
             if let Some(d) = deco {
                 // Containing block for `position: absolute` is the padding box.
+                let cb_h = explicit_h.map(|ch| ch + pt + pb);
                 self.cb_stack
-                    .push((d, box_x + bl, (box_w - bl - br).max(0.0)));
+                    .push((d, box_x + bl, (box_w - bl - br).max(0.0), cb_h));
                 true
             } else {
                 false
@@ -2557,10 +2671,7 @@ impl<'a> LayoutEngine<'a> {
             }
             let diff = target - content_h;
             if diff.abs() > 1e-9 {
-                flow.slices.push(Slice::Gap {
-                    h: diff,
-                    truncate: false,
-                });
+                flow.slices.push(Slice::HeightGap(diff));
             }
         }
         let separated_bottom =
@@ -2579,6 +2690,7 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
         }
+        self.rel_dy = saved_rel_dy;
         if let Some(d) = deco {
             if flow.starts.contains(&d) {
                 flow.flush();
@@ -2730,12 +2842,20 @@ impl<'a> LayoutEngine<'a> {
             let id = cur?;
             if self.doc.element_name(id) == Some("a") {
                 if let Some(raw) = self.doc.attr(id, "href") {
-                    let trimmed = raw.trim();
+                    // WHATWG URL parsing strips leading/trailing C0 controls + spaces and removes
+                    // every ASCII tab/newline, so `jav&#9;ascript:` is still `javascript:`.
+                    let cleaned: String = raw
+                        .trim_matches(|c: char| c <= ' ')
+                        .chars()
+                        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                        .collect();
+                    let trimmed = cleaned.as_str();
                     let low = trimmed.to_ascii_lowercase();
                     let valid_anchor = trimmed.starts_with('#') && trimmed.len() > 1;
                     let valid_uri = !trimmed.is_empty()
                         && !trimmed.starts_with('#')
-                        && !low.starts_with("javascript:");
+                        && !low.starts_with("javascript:")
+                        && !low.starts_with("vbscript:");
                     if valid_anchor || valid_uri {
                         return Some(trimmed.to_string());
                     }
@@ -2941,6 +3061,7 @@ impl<'a> LayoutEngine<'a> {
         }
         let mut sub = Flow::default();
         let saved = self.marker.take();
+        let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
         self.layout_block(
             node,
             0.0,
@@ -2951,6 +3072,7 @@ impl<'a> LayoutEngine<'a> {
                 bh: None,
             },
         );
+        self.rel_dy = saved_rel_dy;
         self.marker = saved;
         let (items, h) = self.flatten(sub);
         let baseline = items
@@ -3235,22 +3357,114 @@ impl<'a> LayoutEngine<'a> {
             line.push(p);
             width += pw;
             if is_content && width > w + EPS {
-                if let Some(lb) = last_break {
-                    let rest = line.split_off(lb + 1);
-                    lines.push((std::mem::take(&mut line), false));
-                    // drop leading collapsible spaces of rest
-                    let rest: Vec<Piece> = rest;
-                    width = rest.iter().map(|q| inl.piece_width(q)).sum();
-                    last_break = rest.iter().rposition(|q| {
-                        matches!(
-                            q,
-                            Piece::Space {
-                                breakable: true,
-                                ..
-                            } | Piece::Opportunity
-                        )
-                    });
-                    line = rest;
+                let word_break_all = matches!(
+                    line.last(),
+                    Some(Piece::Word { st, .. }) if inl.runs.get(*st).is_some_and(|r| r.break_all)
+                );
+                if !word_break_all {
+                    if let Some(lb) = last_break {
+                        let rest = line.split_off(lb + 1);
+                        lines.push((std::mem::take(&mut line), false));
+                        width = rest.iter().map(|q| inl.piece_width(q)).sum();
+                        last_break = rest.iter().rposition(|q| {
+                            matches!(
+                                q,
+                                Piece::Space {
+                                    breakable: true,
+                                    ..
+                                } | Piece::Opportunity
+                            )
+                        });
+                        line = rest;
+                    }
+                }
+                // `overflow-wrap: break-word` / `anywhere` or `word-break: break-all` / `break-word`:
+                // split an overflowing word across lines at character boundaries.
+                if width > w + EPS {
+                    let can_break = matches!(
+                        line.last(),
+                        Some(Piece::Word { st, .. })
+                            if inl.runs.get(*st).is_some_and(|r| r.break_word)
+                    );
+                    if can_break {
+                        if let Some(Piece::Word {
+                            text,
+                            w: word_w,
+                            st,
+                        }) = line.pop()
+                        {
+                            let Some(rs) = inl.runs.get(st).cloned() else {
+                                line.push(Piece::Word {
+                                    text,
+                                    w: word_w,
+                                    st,
+                                });
+                                continue;
+                            };
+                            let mut prefix_w = (width - word_w).max(0.0);
+                            let chars: Vec<char> = text.chars().collect();
+                            let mut pos = 0usize;
+                            let measure = |lo: usize, hi: usize| -> f64 {
+                                let seg: String = chars.get(lo..hi).unwrap_or(&[]).iter().collect();
+                                self.fonts.text_width(rs.font, &seg, rs.size)
+                                    + ((hi - lo) as f64) * rs.letter_spacing
+                            };
+                            while pos < chars.len() {
+                                let avail = (w - prefix_w).max(0.0);
+                                // Fast exponential + binary search for the longest prefix fitting `avail`.
+                                let mut lo = pos;
+                                let rem_len = chars.len() - pos;
+                                let mut step = 1usize;
+                                while step < rem_len && measure(pos, pos + step) <= avail + EPS {
+                                    lo = pos + step;
+                                    step = step.saturating_mul(2);
+                                }
+                                let mut hi = (pos + step).min(chars.len());
+                                if measure(pos, hi) <= avail + EPS {
+                                    lo = hi;
+                                } else {
+                                    while lo + 1 < hi {
+                                        let mid = lo + (hi - lo) / 2;
+                                        if measure(pos, mid) <= avail + EPS {
+                                            lo = mid;
+                                        } else {
+                                            hi = mid;
+                                        }
+                                    }
+                                }
+                                let mut best = lo;
+                                if best == pos {
+                                    let has_prior_content = line.iter().any(|q| {
+                                        matches!(q, Piece::Word { .. } | Piece::Atomic { .. })
+                                    });
+                                    if has_prior_content {
+                                        lines.push((std::mem::take(&mut line), false));
+                                        prefix_w = 0.0;
+                                        width = 0.0;
+                                        last_break = None;
+                                        continue;
+                                    }
+                                    best = pos + 1;
+                                }
+                                let seg: String =
+                                    chars.get(pos..best).unwrap_or(&[]).iter().collect();
+                                let seg_w = measure(pos, best);
+                                line.push(Piece::Word {
+                                    text: seg,
+                                    w: seg_w,
+                                    st,
+                                });
+                                width = prefix_w + seg_w;
+                                pos = best;
+                                if pos < chars.len() {
+                                    lines.push((std::mem::take(&mut line), false));
+                                    prefix_w = 0.0;
+                                    width = 0.0;
+                                    last_break = None;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if breakable {
@@ -3651,6 +3865,7 @@ impl<'a> LayoutEngine<'a> {
         flow: &mut Flow,
     ) {
         let mut sub = Flow::default();
+        let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
         let mut run: Vec<NodeId> = Vec::new();
         for &c in children {
             if self.is_block_level(c) {
@@ -3665,6 +3880,7 @@ impl<'a> LayoutEngine<'a> {
         if !run.is_empty() {
             self.layout_inline_run(parent, &run, 0.0, col_w, &mut sub);
         }
+        self.rel_dy = saved_rel_dy;
         sub.flush();
         if sub.slices.is_empty() {
             return;
@@ -3910,6 +4126,13 @@ impl<'a> LayoutEngine<'a> {
                 }
                 GridTrack::Percent(pct) => {
                     let val = (w * pct / 100.0).max(0.0);
+                    if let Some(slot) = col_w.get_mut(i) {
+                        *slot = val;
+                    }
+                    used += val;
+                }
+                GridTrack::Calc { pct, pt } => {
+                    let val = (w * pct / 100.0 + pt).max(0.0);
                     if let Some(slot) = col_w.get_mut(i) {
                         *slot = val;
                     }
@@ -4668,6 +4891,7 @@ impl<'a> LayoutEngine<'a> {
     ) -> (Vec<Item>, f64) {
         let mut sub = Flow::default();
         let saved = self.marker.take();
+        let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
         match el {
             Some(e) => {
                 let cs = self.style(e);
@@ -4683,6 +4907,7 @@ impl<'a> LayoutEngine<'a> {
             }
             None => self.layout_inline_run(container, texts, x, bw, &mut sub),
         }
+        self.rel_dy = saved_rel_dy;
         self.marker = saved;
         self.flatten(sub)
     }
@@ -5480,7 +5705,9 @@ impl<'a> LayoutEngine<'a> {
             let content_w = (cw - inset[1] - inset[3] - pad[1] - pad[3]).max(0.0);
             let mut sub = Flow::default();
             let saved = self.marker.take();
+            let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
             self.layout_children(cell.node, content_x, content_w, &mut sub);
+            self.rel_dy = saved_rel_dy;
             self.marker = saved;
             let (items, ch) = self.flatten(sub);
             let mut h = ch + pad[0] + pad[2] + inset[0] + inset[2];
@@ -5695,7 +5922,9 @@ impl<'a> LayoutEngine<'a> {
                 let content_w = (cw - inset[1] - inset[3] - pad[1] - pad[3]).max(0.0);
                 let mut sub = Flow::default();
                 let saved = self.marker.take();
+                let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
                 self.layout_children(cell.node, content_x, content_w, &mut sub);
+                self.rel_dy = saved_rel_dy;
                 self.marker = saved;
                 let (mut items, ch) = self.flatten(sub);
                 let mut h = ch + pad[0] + pad[2] + inset[0] + inset[2];
@@ -6121,6 +6350,22 @@ impl<'a> LayoutEngine<'a> {
                 Piece::Atomic { min_w, .. } => {
                     line += w;
                     word += min_w;
+                    trailing_space = 0.0;
+                    at_line_start = false;
+                }
+                Piece::Word { text, st, .. } => {
+                    line += w;
+                    if let Some(rs) = inl.runs.get(*st).filter(|r| r.min_break_chars) {
+                        mn = mn.max(word);
+                        word = 0.0;
+                        for ch in text.chars() {
+                            let cw =
+                                self.fonts.char_width(rs.font, ch, rs.size) + rs.letter_spacing;
+                            mn = mn.max(cw);
+                        }
+                    } else {
+                        word += w;
+                    }
                     trailing_space = 0.0;
                     at_line_start = false;
                 }

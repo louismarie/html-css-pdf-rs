@@ -571,7 +571,7 @@ impl Default for FontRegistry {
 #[derive(Debug)]
 pub struct FontCache {
     base: FontRegistry,
-    custom_files: Mutex<BTreeMap<PathBuf, Option<Arc<TtfFont>>>>,
+    custom_files: Mutex<BTreeMap<crate::resources::ResourceKey, Option<Arc<TtfFont>>>>,
 }
 
 impl Default for FontCache {
@@ -638,19 +638,36 @@ impl FontCache {
     }
 
     /// Load and cache a custom TrueType font file (used by `@font-face`).
+    ///
+    /// Only regular files up to [`crate::resources::MAX_FONT_FILE_BYTES`] are read, so device
+    /// nodes such as `/dev/zero` or FIFOs can never hang the render or exhaust memory.
     pub fn load_font_file(&self, path: &Path, fallback_name: &str) -> Option<Arc<TtfFont>> {
-        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let loader = crate::resources::ResourceLoader::default();
+        let src = path.to_string_lossy();
+        let (key, bytes) = loader.fetch(&src, crate::resources::MAX_FONT_FILE_BYTES)?;
+        self.load_font_bytes(key, &bytes, fallback_name)
+    }
+
+    /// Parse and cache a custom TrueType font from already-fetched bytes keyed by `key`
+    /// (canonical path or in-memory asset name).
+    pub fn load_font_bytes(
+        &self,
+        key: crate::resources::ResourceKey,
+        bytes: &[u8],
+        fallback_name: &str,
+    ) -> Option<Arc<TtfFont>> {
         if let Ok(guard) = self.custom_files.lock() {
             if let Some(entry) = guard.get(&key) {
                 return entry.clone();
             }
         }
-        let loaded = fs::read(path)
-            .ok()
-            .and_then(|bytes| TtfFont::from_bytes(&bytes, fallback_name))
-            .map(Arc::new);
-        if let Ok(mut guard) = self.custom_files.lock() {
-            guard.insert(key, loaded.clone());
+        let loaded = TtfFont::from_bytes(bytes, fallback_name).map(Arc::new);
+        // In-memory assets are per-request and untrusted: never let them pollute the shared
+        // cache (a later request could otherwise reuse another tenant's font by name).
+        if matches!(key, crate::resources::ResourceKey::File(_)) {
+            if let Ok(mut guard) = self.custom_files.lock() {
+                guard.insert(key, loaded.clone());
+            }
         }
         loaded
     }

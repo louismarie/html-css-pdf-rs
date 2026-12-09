@@ -4,7 +4,7 @@
 > Not affiliated with or endorsed by the upstream project or trademark holders.
 
 Browser-free HTML/CSS Paged Media to PDF 1.7 / **PDF/A-3b** rendering engine & Gotenberg-compatible HTTP microservice in pure Rust (`#![forbid(unsafe_code)]`, zero `.unwrap()`/`.expect()` in library code, deterministic byte-for-byte output).
-**Why:** SaaS backends run 500 MB–1 GB Chromium/Gotenberg containers or slow Python WeasyPrint workers just to render invoices, quotes, contracts, and reports to PDF. `html-css-pdf-rs` renders subsetted Unicode, bookmarked (`/Outlines`), and PDF/A-3b Factur-X PDFs at up to **1,278 PDFs/sec** (or **488 PDFs/sec** under heavy load) using **11–16 MB peak RSS** with a drop-in `/forms/chromium/convert/html` HTTP endpoint and **0.9902 mean visual SSIM** across **48 live headless `google-chrome` fixtures**.
+**Why:** SaaS backends run 500 MB–1 GB Chromium/Gotenberg containers or slow Python WeasyPrint workers just to render invoices, quotes, contracts, and reports to PDF. `html-css-pdf-rs` renders subsetted Unicode, bookmarked (`/Outlines`), and PDF/A-3b Factur-X PDFs at up to **1,278 PDFs/sec** (or **488 PDFs/sec** under heavy load) using **11–16 MB peak RSS** with a sandboxed, drop-in `/forms/chromium/convert/html` HTTP endpoint and **0.9894 mean visual SSIM** across **51 live headless `google-chrome` fixtures**.
 
 ---
 
@@ -29,20 +29,21 @@ Clone and work on https://github.com/louismarie/html-css-pdf-rs.
 
 ## Measured Parity & Performance (vs Real Headless Chromium)
 
-Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-footer --print-to-pdf` across the **48-fixture print-to-PDF corpus** (`parity/manifest.json`), with `pdftotext` Unicode text extraction and 96-DPI `pdftoppm` windowed SSIM visual diffing:
+Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-footer --print-to-pdf` across the **51-fixture print-to-PDF corpus** (`parity/manifest.json`), with `pdftotext` Unicode text extraction, Poppler zero-stderr validation (`pdfinfo`/`pdftotext`/`pdftoppm`), and 96-DPI `pdftoppm` windowed SSIM visual diffing:
 
 ### Differential Parity Summary
 
 | Metric | Measured Result |
 |---|---|
-| Structural & text corpus gate (`verify --strict`) | **48/48 (100.0%)** |
-| Page count parity vs Headless Chromium | **48/48 (100.0%)** |
-| MediaBox dimension parity (±1.0 pt) | **48/48 (100.0%)** |
-| `pdftotext` Unicode token recall vs Headless Chromium | **99.94%** across all 48 fixtures (100.0% on 47/48; rotated diagonal watermark splits letters vertically in Poppler in both Chrome & Rust) |
-| Rasterized 96-DPI visual SSIM (mean across 48 fixtures) | **0.9902** (min **0.9523** across entire corpus) |
+| Structural, Poppler zero-stderr & text corpus gate (`verify --strict`) | **51/51 (100.0%)** |
+| Page count parity vs Headless Chromium | **51/51 (100.0%)** |
+| MediaBox dimension parity (±1.0 pt) | **51/51 (100.0%)** |
+| `pdftotext` Unicode token recall vs Headless Chromium | **99.88%** across all 51 fixtures (100.0% on 49/51; rotated diagonal watermark splits letters vertically in Poppler and broken `<img>` fallback omits `alt` text) |
+| Rasterized 96-DPI visual SSIM (mean across 51 fixtures) | **0.9894** (min **0.9523** across entire corpus) |
 | Auto-generated PDF Bookmarks (`/Outlines`) | Hierarchical `<h1>`–`<h3>` outline tree with exact page & Y `/Dest`, UTF-16BE Unicode titles, toggleable via `--bookmarks` / `--no-bookmarks` |
 | PDF/A-3b e-invoicing compliance (`--pdfa3`) | XMP `/Metadata` (`pdfaid:part=3`, `conformance=B`, Factur-X extension schema), sRGB ICC v2.1 `/OutputIntents`, `/MarkInfo`, `/AF` + `/AFRelationship`, deterministic `/ID`, 0 unembedded fonts |
-| Byte-for-byte determinism | **48/48 (100.0%)** |
+| Security & DoS hardening | `ResourceLoader` LFI/size-cap/regular-file sandbox (`FileAccess::Deny` in `serve` mode), Servo-style linear selector matcher + memoized `~` sibling cache, bounded `:not()` / `calc()` / DOM depth, overflow-safe `:nth-child`, PDF operand clamping, strict HTTP `413`/`400` validation |
+| Byte-for-byte determinism | **51/51 (100.0%)** |
 | Memory safety & panic safety | `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` in `html_css_pdf-core`, `proptest` fuzz-tested |
 
 ### Visual SSIM & TrueType Subsetting Size Impact
@@ -78,6 +79,9 @@ Pure-Rust TrueType glyph subsetting (`subsetter`, `#![forbid(unsafe_code)]` comp
 | `46_medical_lab_report` (Clinical lab tabular report) | **64.8 KB** | **0.9523** | Dense clinical table with 14 inline SVG range bars & status pills |
 | `47_logistics_packing_manifest` (A4 landscape 40-item) | **148.8 KB** | **0.9900** | A4 landscape 40 rows, SVG barcode, totals & repeating `<thead>` |
 | `48_bookmarks_technical_manual` (6-page reference manual) | **65.3 KB** | **0.9853** | 17 hierarchical PDF `/Outlines` (`h1`–`h3`) + 10 internal TOC links |
+| `49_paginated_pos_rel_abs` (2-page paginated `pos:rel` + `pos:abs`) | **40.5 KB** | **0.9575** | Multi-page `position: relative` container + shifted callout + corner stamps |
+| `50_calc_nth_child_zebra_iban_wrap` (SEPA wire sheet) | **58.6 KB** | **0.9790** | CSS `calc()` geometry, `:nth-child()` zebra rows & `overflow-wrap: break-word` IBANs |
+| `51_adversarial_resilience_corrupt_img_and_selectors` (Resilience suite) | **28.3 KB** | **0.9872** | Memoized `~` + `:not()`, corrupt PNG/JPEG fallback (0 Poppler stderr), URI sanitization |
 
 ### Latency, Throughput & Peak RSS Benchmarks (`bench-server` & `./scripts/bench.sh`)
 
@@ -131,9 +135,9 @@ cargo run --release -p html_css_pdf-cli -- render invoice.html -o invoice.pdf --
 cargo run --release -p html_css_pdf-cli -- render invoice.html -o facturx.pdf \
   --pdfa3 --attach factur-x.xml --attach-mime application/xml
 
-# Override page size, orientation, uniform margin, or custom TrueType font directory
+# Override page size, orientation, uniform margin, filesystem policy, or custom TrueType font directory
 cargo run --release -p html_css_pdf-cli -- render report.html -o report.pdf \
-  --page-size Letter --landscape --margin 15mm --font-dir /usr/share/fonts/truetype/liberation
+  --page-size Letter --landscape --margin 15mm --file-access base-dir --font-dir /usr/share/fonts/truetype/liberation
 
 # Inspect any PDF's structure (version, MediaBox, pages, links, attachments, xref/EOF, vector & text ops)
 cargo run --release -p html_css_pdf-cli -- inspect facturx.pdf
@@ -176,7 +180,7 @@ Every feature in this repository is gated by a **differential parity harness** (
 
 - **Oracle:** Headless Chromium (`--print-to-pdf`) + `pdftotext` extraction + `pdftoppm` 96-DPI rasterization + windowed SSIM visual diff + PDF 1.7 structure/MediaBox/links/attachments/vector verification
 - **Modes:**
-  - `cargo run -p html_css_pdf-parity -- verify --strict` — runs the Rust engine against all 48 recorded fixtures & invariants, regenerates `PARITY.md` and `parity/parity-report.json`.
+  - `cargo run -p html_css_pdf-parity -- verify --strict` — runs the Rust engine against all 51 recorded fixtures, Poppler zero-stderr checks, & invariants, regenerates `PARITY.md` and `parity/parity-report.json`.
   - `cargo run --release -p html_css_pdf-parity -- verify --strict --live-oracle` — runs both headless Chromium and the Rust engine side-by-side and compares page count, MediaBox, `pdftotext` recall, 96-DPI SSIM, latency, and peak RSS.
   - `cargo run --release -p html_css_pdf-parity -- bench-server` — boots `html-css-pdf-rs serve`, fires 200 concurrent Gotenberg multipart requests across 8 threads, validates every returned PDF, and measures throughput, p50/p99 latency, and peak server RSS.
   - `./scripts/verify-parity.sh` — full local & CI quality gate (`fmt`, `clippy -D warnings`, unit tests, live HTTP server integration tests, `proptest` fuzzing, parity harness, release build).
@@ -184,13 +188,13 @@ Every feature in this repository is gated by a **differential parity harness** (
 
 ### Parity Matrix Status
 
-- [x] HTML5 parsing (implied tags, entity decoding, malformed recovery, Quirks Mode table/margin rules) + CSS selector cascade, specificity, `!important`, inheritance, `var()` custom properties, shorthands, `@media print` vs `@media screen` (including `<style media="...">` and `@media not screen`), `::before` / `::after` pseudo-elements, and **CSS Counters** (`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`)
+- [x] HTML5 parsing (implied tags, entity decoding, malformed recovery, bounded nesting depth, Quirks Mode table/margin rules) + Servo-style linear CSS selector cascade with memoized `~` sibling cache, tag-bucketed `RuleIndex`, specificity, `!important`, inheritance, `var()` custom properties, **`calc()` expressions**, shorthands, `@media print` vs `@media screen` (including `<style media="...">` and `@media not screen`), `::before` / `::after` pseudo-elements, and **CSS Counters** (`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`)
 - [x] CSS Paged Media (`@page`, size A4/Letter/Legal/A3/A5, margins, landscape/portrait, margin boxes `@top-left`/`@top-center`/`@top-right`/`@bottom-left`/`@bottom-center`/`@bottom-right` with `counter(page)`/`counter(pages)`, `page-break-before`/`break-after`, `break-inside: avoid`)
-- [x] Modern CSS Layout & Visual Effects: Block, Inline, full **Flexbox** (`flex-direction: row | column`, `flex-wrap: wrap`, `justify-content`, `align-items`, `align-self`, `gap`, `margin: auto`), **CSS Multi-Column** (`column-count`, `column-gap`, `column-rule`, `column-span: all`), CSS Grid (`grid-template-columns` with `fr`/`px`/`mm`/`%`/`auto`/`repeat()`, `gap`), `position: relative` / `position: absolute` / **`position: fixed`** (repeated on every page), Table (collapsed & **`border-collapse: separate` + `border-spacing`**, `colspan` + **`rowspan`**, **`table-layout: fixed`** vs `auto`, repeating `<thead>` & `<tfoot>`), **dashed/dotted/double borders** (native PDF `[4 3] 0 d` / `[1 2] 0 d` dash operators), **`background-image: url(...)`** (`cover` / `contain`), **`linear-gradient(...)`** (native PDF Type 2 Axial `/Shading`), **`box-shadow`** (soft layered `/ExtGState` alpha), **`transform`** (`rotate`, `scale`, `translate` via PDF `cm`), **`opacity`** (`/ExtGState` `/ca` & `/CA`), **`overflow: hidden`** (PDF `W n` clipping paths including rounded corners)
-- [x] Typography & Text Control: TrueType glyph subsetting via pure-Rust `subsetter` (15x–27x smaller PDFs), `/Type0` + `/CIDFontType2` + `/Identity-H` + remapped `/W` & `/ToUnicode` CMap, OpenType **`GPOS` PairPos (Format 1 & 2)** + legacy `kern` Format 0 kerning (`TJ`), reusable thread-safe `FontCache`, local `@font-face` `.ttf` loading, `--font-dir`, **`text-decoration: underline | line-through | overline`**, **`text-transform`**, **`letter-spacing`** (PDF `Tc`), **`white-space: pre | pre-wrap | nowrap`**, and **`text-overflow: ellipsis`**
-- [x] Embedded Raster Images & Inline Vector Graphics: PNG (`/FlateDecode` RGB + `/SMask` alpha) & JPEG (`/DCTDecode` zero-recompression) via base64 data URIs or local paths with `object-fit` and `background-size`; native inline `<svg>` (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` including cubic/quadratic Beziers & arcs, `g transform`, `text`)
-- [x] Production B2B PDF 1.7 & **PDF/A-3b** Features: **auto-generated hierarchical PDF Bookmarks / Document Outline (`/Outlines`)** from `<h1>`–`<h3>` (`--bookmarks` / `--no-bookmarks`), clickable `<a href="...">` external `/URI` and internal `<a href="#id">` **`/Dest`** page anchor links, PDF `/Info` metadata, full **PDF/A-3b** mode (`--pdfa3` / `pdfa=PDF/A-3b`: XMP `/Metadata` with Factur-X extension schema, embedded sRGB ICC v2.1 `/OutputIntents`, `/MarkInfo`, deterministic `/ID`, `/AF` + `/EmbeddedFiles` + `/AFRelationship /Alternative`, 100% embedded fonts), and drop-in Gotenberg HTTP microservice mode (`serve`)
-- [ ] WOFF2/OTF web font decoding, radial CSS gradients, CSS `calc()` expressions
+- [x] Modern CSS Layout & Visual Effects: Block, Inline, full **Flexbox** (`flex-direction: row | column`, `flex-wrap: wrap`, `justify-content`, `align-items`, `align-self`, `gap`, `margin: auto`), **CSS Multi-Column** (`column-count`, `column-gap`, `column-rule`, `column-span: all`), CSS Grid (`grid-template-columns` with `fr`/`px`/`mm`/`%`/`calc()`/`auto`/`repeat()`, `gap`), paginated `position: relative` / `position: absolute` / **`position: fixed`** (repeated on every page), Table (collapsed & **`border-collapse: separate` + `border-spacing`**, `colspan` + **`rowspan`**, **`table-layout: fixed`** vs `auto`, repeating `<thead>` & `<tfoot>`), **dashed/dotted/double borders** (native PDF `[4 3] 0 d` / `[1 2] 0 d` dash operators), **`background-image: url(...)`** (`cover` / `contain`), **`linear-gradient(...)`** (native PDF Type 2 Axial `/Shading`), **`box-shadow`** (soft layered `/ExtGState` alpha), **`transform`** (`rotate`, `scale`, `translate` via PDF `cm`), **`opacity`** (`/ExtGState` `/ca` & `/CA`), **`overflow: hidden`** (PDF `W n` clipping paths including rounded corners)
+- [x] Typography & Text Control: TrueType glyph subsetting via pure-Rust `subsetter` (15x–27x smaller PDFs), `/Type0` + `/CIDFontType2` + `/Identity-H` + remapped `/W` & `/ToUnicode` CMap, OpenType **`GPOS` PairPos (Format 1 & 2)** + legacy `kern` Format 0 kerning (`TJ`), reusable thread-safe `FontCache`, local `@font-face` `.ttf` loading, `--font-dir`, **`text-decoration: underline | line-through | overline`**, **`text-transform`**, **`letter-spacing`** (PDF `Tc`), **`white-space: pre | pre-wrap | nowrap`**, **`overflow-wrap: break-word | anywhere`** / **`word-break: break-all`**, and **`text-overflow: ellipsis`**
+- [x] Embedded Raster Images, Sandbox & Inline Vector Graphics: PNG (`/FlateDecode` RGB + `/SMask` alpha) & structurally validated JPEG (`/DCTDecode` zero-recompression) via base64 data URIs, in-memory multipart assets, or policy-sandboxed local paths (`FileAccess::Unrestricted | BaseDirOnly | Deny`, regular files only, size-capped) with `object-fit` and `background-size`; native inline `<svg>` (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path` including cubic/quadratic Beziers & arcs, `g transform`, `text`)
+- [x] Production B2B PDF 1.7 & **PDF/A-3b** Features: **auto-generated hierarchical PDF Bookmarks / Document Outline (`/Outlines`)** from `<h1>`–`<h3>` (`--bookmarks` / `--no-bookmarks`), sanitized clickable `<a href="...">` external `/URI` and internal `<a href="#id">` **`/Dest`** page anchor links, PDF `/Info` metadata, full **PDF/A-3b** mode (`--pdfa3` / `pdfa=PDF/A-3b`: XMP `/Metadata` with Factur-X extension schema, embedded sRGB ICC v2.1 `/OutputIntents`, `/MarkInfo`, deterministic `/ID`, `/AF` + `/EmbeddedFiles` + `/AFRelationship /Alternative`, 100% embedded fonts), and sandboxed drop-in Gotenberg HTTP microservice mode (`serve`, `FileAccess::Deny`, `413`/`400` validation)
+- [ ] WOFF2/OTF web font decoding, radial CSS gradients
 
 ## Workspace Layout
 
@@ -201,7 +205,7 @@ html-css-pdf-rs/
 │   ├── html_css_pdf-cli/      # CLI binary (`render`, `serve` Gotenberg-compatible HTTP server, `inspect`)
 │   └── html_css_pdf-parity/   # Differential Chromium oracle runner, SSIM diff, PARITY.md generator
 ├── parity/
-│   ├── manifest.json          # 48-fixture registry, descriptions, oracle command
+│   ├── manifest.json          # 51-fixture registry, descriptions, oracle command
 │   └── fixtures/              # Realistic B2B HTML/CSS Paged Media fixtures (PDF/A-3b, outlines, multi-column, counters, borders, flexbox, SVG, TOC, 50p stress)
 ├── scripts/
 │   ├── verify-parity.sh       # Complete verification gate (used by CI & agents)
