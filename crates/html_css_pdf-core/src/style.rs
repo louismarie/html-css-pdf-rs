@@ -9,7 +9,24 @@ use std::sync::OnceLock;
 use crate::css::{self, Declaration, Specificity, Stylesheet};
 use crate::dom::{Document, NodeId};
 use crate::fonts::{self, Family, FontKey};
+use crate::images::ObjectFit;
 use crate::values::{parse_color, parse_length, split_components, Color, Len, PX};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GridTrack {
+    Pt(f64),
+    Percent(f64),
+    Fr(f64),
+    Auto,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -19,6 +36,7 @@ pub enum Display {
     InlineBlock,
     ListItem,
     Flex,
+    Grid,
     Table,
     TableRowGroup,
     TableHeaderGroup,
@@ -176,6 +194,14 @@ pub struct ComputedStyle {
     pub flex_basis: Len,
     pub row_gap: f64,
     pub column_gap: f64,
+    pub grid_template_columns: Vec<GridTrack>,
+    pub grid_column_span: usize,
+    pub position: Position,
+    pub top: Len,
+    pub right: Len,
+    pub bottom: Len,
+    pub left: Len,
+    pub object_fit: ObjectFit,
     pub break_before: bool,
     pub break_after: bool,
     pub break_inside_avoid: bool,
@@ -228,6 +254,14 @@ impl Default for ComputedStyle {
             flex_basis: Len::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            grid_template_columns: Vec::new(),
+            grid_column_span: 1,
+            position: Position::Static,
+            top: Len::Auto,
+            right: Len::Auto,
+            bottom: Len::Auto,
+            left: Len::Auto,
+            object_fit: ObjectFit::Fill,
             break_before: false,
             break_after: false,
             break_inside_avoid: false,
@@ -293,7 +327,11 @@ impl ComputedStyle {
             || self.flow_root
             || matches!(
                 self.display,
-                Display::Flex | Display::InlineBlock | Display::TableCell | Display::Table
+                Display::Flex
+                    | Display::Grid
+                    | Display::InlineBlock
+                    | Display::TableCell
+                    | Display::Table
             )
     }
 }
@@ -400,7 +438,23 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             }
             four(name, "", value)
         }
-        "inset" => vec![],
+        "inset" => {
+            let parts = split_components(value);
+            if parts.is_empty() {
+                return vec![];
+            }
+            let pick: [usize; 4] = match parts.len() {
+                1 => [0, 0, 0, 0],
+                2 => [0, 1, 0, 1],
+                3 => [0, 1, 2, 1],
+                _ => [0, 1, 2, 3],
+            };
+            sides
+                .iter()
+                .zip(pick)
+                .map(|(s, i)| (s.to_string(), parts.get(i).cloned().unwrap_or_default()))
+                .collect()
+        }
         "border-width" => four("border", "-width", value),
         "border-style" => four("border", "-style", value),
         "border-color" => four("border", "-color", value),
@@ -856,6 +910,86 @@ fn parse_align(v: &str) -> Option<Align> {
     })
 }
 
+fn parse_single_grid_track(tok: &str, em: f64, rem: f64) -> Option<GridTrack> {
+    let t = tok.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    if t == "auto" || t == "min-content" || t == "max-content" {
+        return Some(GridTrack::Auto);
+    }
+    if let Some(fr_str) = t.strip_suffix("fr") {
+        let f: f64 = fr_str.trim().parse().ok()?;
+        if f.is_finite() && f >= 0.0 {
+            return Some(GridTrack::Fr(f));
+        }
+        return None;
+    }
+    if let Some(inner) = t.strip_prefix("minmax(").and_then(|s| s.strip_suffix(')')) {
+        if let Some((_, max_part)) = inner.split_once(',') {
+            return parse_single_grid_track(max_part, em, rem);
+        }
+        return Some(GridTrack::Auto);
+    }
+    match parse_length(&t, em, rem) {
+        Some(Len::Pt(pt)) if pt >= 0.0 => Some(GridTrack::Pt(pt)),
+        Some(Len::Percent(p)) if p >= 0.0 => Some(GridTrack::Percent(p)),
+        Some(Len::Auto) => Some(GridTrack::Auto),
+        _ => None,
+    }
+}
+
+fn parse_grid_tracks(v: &str, em: f64, rem: f64) -> Vec<GridTrack> {
+    let mut out = Vec::new();
+    for tok in split_components(v) {
+        let low = tok.trim().to_ascii_lowercase();
+        if let Some(inner) = low
+            .strip_prefix("repeat(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            if let Some((count_str, pattern_str)) = inner.split_once(',') {
+                let count: usize = count_str.trim().parse().unwrap_or(0).min(64);
+                let pattern: Vec<GridTrack> = split_components(pattern_str)
+                    .into_iter()
+                    .filter_map(|p| parse_single_grid_track(&p, em, rem))
+                    .collect();
+                if count > 0 && !pattern.is_empty() {
+                    for _ in 0..count {
+                        if out.len() >= 128 {
+                            break;
+                        }
+                        out.extend(pattern.iter().cloned());
+                    }
+                }
+            }
+        } else if let Some(track) = parse_single_grid_track(&tok, em, rem) {
+            if out.len() < 128 {
+                out.push(track);
+            }
+        }
+    }
+    out
+}
+
+fn parse_grid_span(v: &str) -> usize {
+    let low = v.trim().to_ascii_lowercase();
+    if let Some(rest) = low.strip_prefix("span") {
+        return rest.trim().parse::<usize>().unwrap_or(1).clamp(1, 64);
+    }
+    if let Some((a, b)) = low.split_once('/') {
+        let b_trim = b.trim();
+        if let Some(rest) = b_trim.strip_prefix("span") {
+            return rest.trim().parse::<usize>().unwrap_or(1).clamp(1, 64);
+        }
+        if let (Ok(start), Ok(end)) = (a.trim().parse::<i32>(), b_trim.parse::<i32>()) {
+            if end > start {
+                return usize::try_from(end - start).unwrap_or(1).clamp(1, 64);
+            }
+        }
+    }
+    1
+}
+
 /// Compute a style from specified longhands and the parent style.
 fn compute(
     sp: &BTreeMap<String, String>,
@@ -1059,7 +1193,8 @@ fn compute(
     if let Some(v) = get("display") {
         cs.display = match v.to_ascii_lowercase().as_str() {
             "none" => Display::None,
-            "block" | "flow-root" | "grid" | "contents" | "run-in" => Display::Block,
+            "block" | "flow-root" | "contents" | "run-in" => Display::Block,
+            "grid" => Display::Grid,
             "inline" => Display::Inline,
             "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => Display::InlineBlock,
             "list-item" => Display::ListItem,
@@ -1220,6 +1355,37 @@ fn compute(
             if let Some(Len::Pt(p)) = len(&v) {
                 *slot = p.max(0.0);
             }
+        }
+    }
+    if let Some(v) = get("grid-template-columns") {
+        cs.grid_template_columns = parse_grid_tracks(&v, em, rem);
+    }
+    if let Some(v) = get("grid-column") {
+        cs.grid_column_span = parse_grid_span(&v);
+    }
+    if let Some(v) = get("position") {
+        cs.position = match v.to_ascii_lowercase().as_str() {
+            "relative" => Position::Relative,
+            "absolute" => Position::Absolute,
+            "fixed" => Position::Fixed,
+            _ => Position::Static,
+        };
+    }
+    for (name, slot) in [
+        ("top", &mut cs.top),
+        ("right", &mut cs.right),
+        ("bottom", &mut cs.bottom),
+        ("left", &mut cs.left),
+    ] {
+        if let Some(v) = get(name) {
+            if let Some(x) = len(&v) {
+                *slot = x;
+            }
+        }
+    }
+    if let Some(v) = get("object-fit") {
+        if let Some(fit) = ObjectFit::parse(&v) {
+            cs.object_fit = fit;
         }
     }
     let is_page_break = |v: &str| {

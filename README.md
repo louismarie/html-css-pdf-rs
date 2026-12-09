@@ -29,26 +29,26 @@ Clone and work on https://github.com/louismarie/html-css-pdf-rs.
 
 ## Measured Parity & Performance (vs Real Headless Chromium)
 
-Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-footer --print-to-pdf` across the 16-fixture corpus (`parity/manifest.json`), with `pdftotext` text extraction and 96-DPI `pdftoppm` windowed SSIM visual diffing:
+Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-footer --print-to-pdf` across the 22-fixture corpus (`parity/manifest.json`), with `pdftotext` Unicode text extraction and 96-DPI `pdftoppm` windowed SSIM visual diffing:
 
 ### Differential Parity Summary
 
 | Metric | Measured Result |
 |---|---|
-| Structural & text corpus gate (`verify --strict`) | **16/16 (100.0%)** |
-| Page count parity vs Headless Chromium | **16/16 (100.0%)** |
-| MediaBox dimension parity (±1.0 pt) | **16/16 (100.0%)** |
-| `pdftotext` token recall vs Headless Chromium | **100.00%** across all 16 fixtures |
-| Rasterized 96-DPI visual SSIM (mean across 16 fixtures) | **0.9263** (A4 B2B invoice: **0.9763**, Flexbox: **0.9841**, Colspan table: **0.9805**, 20-page batch: **0.9713**, Page breaks: **0.9918**) |
-| Byte-for-byte determinism | **16/16 (100.0%)** |
+| Structural & text corpus gate (`verify --strict`) | **22/22 (100.0%)** |
+| Page count parity vs Headless Chromium | **22/22 (100.0%)** |
+| MediaBox dimension parity (±1.0 pt) | **22/22 (100.0%)** |
+| `pdftotext` Unicode token recall vs Headless Chromium | **100.00%** across all 22 fixtures (FR/DE/ES/PL/CS/EL + `€£¥—«»•✓±×÷`) |
+| Rasterized 96-DPI visual SSIM (mean across 22 fixtures) | **0.9525** (A4 invoice: **0.9681**, PNG+SVG invoice: **0.9643**, CSS Grid KPI: **0.9573**, JPEG catalog: **0.9550**, `@page` + absolute badges: **0.9716**, Page breaks: **0.9975**) |
+| Byte-for-byte determinism | **22/22 (100.0%)** |
 | Memory safety & panic safety | `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` in `html_css_pdf-core`, `proptest` fuzz-tested |
 
 ### Latency & Peak RSS Benchmark (`./scripts/bench.sh`)
 
 | Workload | `html-css-pdf-rs` (In-Process) | `html-css-pdf-rs` (Cold CLI) | Headless Chromium | Speedup / RAM Savings |
 |---|---:|---:|---:|---|
-| 1-page A4 B2B Invoice (100x mean) | **1.26 ms** (796 PDFs/s) | **2.87 ms** / **11.4 MB RSS** | 787.5 ms / 210.8 MB RSS | **627x faster** in-process · **274x faster** CLI · **18.5x less RAM** |
-| 20-page Invoice Batch Stress | **20.07 ms** (1.00 ms/page) | **29.32 ms** / **11.4 MB RSS** | 845.4 ms / 216.7 MB RSS | **42x faster** in-process · **28.8x faster** CLI · **19.0x less RAM** |
+| 1-page A4 B2B Invoice (100x mean, embedded TTF) | **2.58 ms** (388 PDFs/s) | **12.20 ms** / **11.4 MB RSS** | 547.3 ms / 209.7 MB RSS | **212x faster** in-process · **44.9x faster** CLI · **18.4x less RAM** |
+| 20-page Invoice Batch Stress (embedded TTF) | **17.42 ms** (0.87 ms/page) | **27.60 ms** / **11.4 MB RSS** | 587.2 ms / 213.8 MB RSS | **34x faster** in-process · **21.3x faster** CLI · **18.8x less RAM** |
 
 See [PARITY.md](./PARITY.md) for the live auto-generated per-fixture scoreboard.
 
@@ -62,9 +62,9 @@ See [PARITY.md](./PARITY.md) for the live auto-generated per-fixture scoreboard.
 # Render an HTML/CSS document to PDF 1.7 (honors @page size & margins)
 cargo run --release -p html_css_pdf-cli -- render invoice.html -o invoice.pdf
 
-# Override page size, orientation, or uniform margin
+# Override page size, orientation, uniform margin, or custom TrueType font directory
 cargo run --release -p html_css_pdf-cli -- render report.html -o report.pdf \
-  --page-size Letter --landscape --margin 15mm
+  --page-size Letter --landscape --margin 15mm --font-dir /usr/share/fonts/truetype/liberation
 
 # Inspect any PDF's structure (version, MediaBox, pages, xref/EOF, vector & text ops)
 cargo run --release -p html_css_pdf-cli -- inspect invoice.pdf
@@ -90,7 +90,7 @@ Every feature in this repository is gated by a **differential parity harness** (
 
 - **Oracle:** Headless Chromium (`--print-to-pdf`) + `pdftotext` extraction + `pdftoppm` 96-DPI rasterization + windowed SSIM visual diff + PDF 1.7 structure/MediaBox/vector verification
 - **Modes:**
-  - `cargo run -p html_css_pdf-parity -- verify --strict` — runs the Rust engine against all 16 recorded fixtures & invariants, regenerates `PARITY.md` and `parity/parity-report.json`.
+  - `cargo run -p html_css_pdf-parity -- verify --strict` — runs the Rust engine against all 22 recorded fixtures & invariants, regenerates `PARITY.md` and `parity/parity-report.json`.
   - `cargo run -p html_css_pdf-parity -- verify --strict --live-oracle` — runs both headless Chromium and the Rust engine side-by-side and compares page count, MediaBox, `pdftotext` recall, 96-DPI SSIM, latency, and peak RSS.
   - `./scripts/verify-parity.sh` — full local & CI quality gate (`fmt`, `clippy -D warnings`, unit tests, `proptest` fuzzing, parity harness, release build).
   - `./scripts/bench.sh` — reproducible 100-render latency, 20-page stress, and peak-RSS comparison against headless Chromium.
@@ -98,23 +98,24 @@ Every feature in this repository is gated by a **differential parity harness** (
 ### Parity Matrix Status
 
 - [x] HTML5 parsing (implied tags, entity decoding, malformed recovery) + CSS selector cascade, specificity, `!important`, inheritance, `var()` custom properties, shorthands, `@media print`
-- [x] CSS Paged Media (`@page`, size A4/Letter/Legal/A3/A5, margins, landscape/portrait, margin boxes `@top-*`/`@bottom-*` with `counter(page)`/`counter(pages)`, `page-break-before`/`break-after`, `break-inside: avoid`)
-- [x] Layout parity: Block, Inline, Flexbox (`flex`, `justify-content`, `align-items`, `gap`), Table (border-collapse, `colspan`, repeating `<thead>` across pages), lists, vector borders/backgrounds/rounded corners
-- [x] Typography: metric-compatible Liberation font tables (Sans/Serif/Mono × Regular/Bold/Italic/BoldItalic), WinAnsi encoding for European accents & currency symbols (`éàç€£—–’`)
-- [x] PDF 1.7 output validity: ISO 32000-1 `%PDF-1.7`, exact MediaBox pt, valid 20-byte `xref` + `%%EOF`, selectable text (`pdftotext`), vector graphics, deterministic byte-for-byte output
-- [ ] Embedded custom TTF/OTF/WOFF2 font subsetting, inline SVG, PNG/JPEG image XObjects, CSS Grid, interactive PDF link annotations
+- [x] CSS Paged Media (`@page`, size A4/Letter/Legal/A3/A5, margins, landscape/portrait, margin boxes `@top-left`/`@top-center`/`@top-right`/`@bottom-left`/`@bottom-center`/`@bottom-right` with `counter(page)`/`counter(pages)`, `page-break-before`/`break-after`, `break-inside: avoid`)
+- [x] Layout parity: Block, Inline, Flexbox (`flex`, `justify-content`, `align-items`, `gap`), CSS Grid (`grid-template-columns` with `fr`/`px`/`mm`/`%`/`auto`/`repeat()`, `gap`), `position: relative` / `position: absolute`, Table (border-collapse, `colspan`, repeating `<thead>` and `<tfoot>` across pages), lists, vector borders/backgrounds/Bezier `border-radius`
+- [x] Embedded TrueType Unicode Typography: `/Type0` + `/CIDFontType2` + `/Identity-H` + `/CIDToGIDMap /Identity` + exact `/W` glyph widths + zlib-compressed `/FontFile2` + complete `/ToUnicode` CMap (French/German/Spanish/Polish/Czech/Greek/Cyrillic + `€£¥—«»•✓±×÷` with 100% `pdftotext` recall), `--font-dir`, and graceful Type1 WinAnsi fallback in minimal containers
+- [x] Embedded Raster Images & Inline Vector Graphics: PNG (`/FlateDecode` RGB + `/SMask` alpha) & JPEG (`/DCTDecode` zero-recompression) via base64 data URIs or local paths with `object-fit`; native inline `<svg>` (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path`, `g transform`, `text`)
+- [x] PDF 1.7 output validity: ISO 32000-1 `%PDF-1.7`, exact MediaBox pt, valid 20-byte `xref` + `%%EOF`, selectable Unicode text (`pdftotext`), vector graphics, deterministic byte-for-byte output
+- [ ] TTF font subsetting (glyph-level table pruning), `@font-face` WOFF2/OTF web fonts, interactive PDF link/bookmark annotations, CSS transforms & box-shadow
 
 ## Workspace Layout
 
 ```text
 html-css-pdf-rs/
 ├── crates/
-│   ├── html_css_pdf-core/     # Pure Rust HTML/CSS layout & PDF 1.7 engine + proptest fuzzing
+│   ├── html_css_pdf-core/     # Pure Rust HTML/CSS layout, TTF/PNG/JPEG/SVG & PDF 1.7 engine + proptest fuzzing
 │   ├── html_css_pdf-cli/      # Drop-in CLI binary (`html-css-pdf-rs render|inspect`)
 │   └── html_css_pdf-parity/   # Differential Chromium oracle runner, SSIM diff, PARITY.md generator
 ├── parity/
-│   ├── manifest.json          # 16-fixture registry, descriptions, oracle command
-│   └── fixtures/              # Realistic HTML/CSS Paged Media fixtures (incl. 60-row PO & 20-page stress)
+│   ├── manifest.json          # 22-fixture registry, descriptions, oracle command
+│   └── fixtures/              # Realistic B2B HTML/CSS Paged Media fixtures (PNG/JPEG/SVG/Grid/Unicode/100-row ledger/20-page stress)
 ├── scripts/
 │   ├── verify-parity.sh       # Complete verification gate (used by CI & agents)
 │   ├── bench.sh               # Headless Chromium vs Rust performance & peak RSS benchmark

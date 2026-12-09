@@ -82,6 +82,36 @@
       "id": "16_stress_20page_invoice_batch",
       "description": "20-page B2B invoice batch stress fixture (20 full invoices with Flexbox headers & VAT tables)",
       "fixture": "fixtures/16_stress_20page_invoice_batch.json"
+    },
+    {
+      "id": "17_invoice_png_logo_and_svg_chart",
+      "description": "Invoice with embedded base64 RGBA PNG logo (Flate + SMask alpha), inline SVG bar chart, and VAT table",
+      "fixture": "fixtures/17_invoice_png_logo_and_svg_chart.json"
+    },
+    {
+      "id": "18_jpeg_photo_catalog",
+      "description": "2-column CSS Grid product catalog with embedded base64 JPEG thumbnails (DCTDecode zero-recompression)",
+      "fixture": "fixtures/18_jpeg_photo_catalog.json"
+    },
+    {
+      "id": "19_css_grid_kpi_dashboard",
+      "description": "KPI dashboard using CSS Grid repeat(3, 1fr) and 2fr 1fr fractional tracks, gap, and border-radius",
+      "fixture": "fixtures/19_css_grid_kpi_dashboard.json"
+    },
+    {
+      "id": "20_position_absolute_stamp_and_page_counters",
+      "description": "Multi-page statement with @page running headers/Page X / Y counters and position: absolute status badges",
+      "fixture": "fixtures/20_position_absolute_stamp_and_page_counters.json"
+    },
+    {
+      "id": "21_unicode_multilingual_ttf",
+      "description": "Multilingual UTF-8 document (FR/DE/ES/PL/CS/EL + €£¥—«»•✓±×÷) via embedded TrueType Type0 & ToUnicode CMap",
+      "fixture": "fixtures/21_unicode_multilingual_ttf.json"
+    },
+    {
+      "id": "22_multipage_100row_ledger_thead_tfoot",
+      "description": "100-row multi-page accounting ledger with repeating <thead> and summary <tfoot>",
+      "fixture": "fixtures/22_multipage_100row_ledger_thead_tfoot.json"
     }
   ]
 }

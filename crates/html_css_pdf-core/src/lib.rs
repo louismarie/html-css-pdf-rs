@@ -13,11 +13,16 @@ pub mod css;
 pub mod dom;
 pub mod entities;
 pub mod fonts;
+pub mod images;
 pub mod layout;
 pub mod metrics_data;
 pub mod pdf;
 pub mod style;
+pub mod svg;
+pub mod ttf;
 pub mod values;
+
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -26,6 +31,7 @@ use crate::css::{Declaration, PageRule, Stylesheet};
 use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
 use crate::pdf::{PageGeometry, PdfInfo};
+use crate::ttf::FontRegistry;
 use crate::values::{parse_color, parse_length, split_components, Color, Len};
 
 #[derive(Debug, Error)]
@@ -81,6 +87,12 @@ pub struct RenderOptions {
     pub override_page_size: bool,
     /// When `true`, `margin_pt` overrides `@page { margin: ... }`.
     pub override_margins: bool,
+    /// Optional explicit directory searched first for TrueType (`.ttf`) fonts.
+    #[serde(default)]
+    pub font_dir: Option<PathBuf>,
+    /// Optional base directory for resolving relative `<img src="...">` file paths.
+    #[serde(default)]
+    pub base_dir: Option<PathBuf>,
 }
 
 impl Default for RenderOptions {
@@ -95,6 +107,8 @@ impl Default for RenderOptions {
             landscape: false,
             override_page_size: false,
             override_margins: false,
+            font_dir: None,
+            base_dir: None,
         }
     }
 }
@@ -349,6 +363,11 @@ fn resolve_page_config(
         std::mem::swap(&mut width, &mut height);
     }
 
+    // Snap page margins to whole CSS pixels (0.75 pt) to match Chromium's Paged Media box rounding.
+    for m in &mut margins {
+        *m = (*m / values::PX).round() * values::PX;
+    }
+
     // Clamp margins so content area stays positive.
     if margins[1] + margins[3] >= width - 10.0 {
         let scale = (width - 10.0).max(0.0) / (margins[1] + margins[3]).max(1.0);
@@ -409,6 +428,7 @@ fn build_margin_box_items(
     specs: &[MarginBoxSpec],
     geom: PageGeometry,
     page_count: usize,
+    fonts: &FontRegistry,
 ) -> Vec<Vec<Item>> {
     if specs.is_empty() {
         return Vec::new();
@@ -422,7 +442,7 @@ fn build_margin_box_items(
             if text.is_empty() {
                 continue;
             }
-            let tw = spec.font.text_width(&text, spec.size);
+            let tw = fonts.text_width(spec.font, &text, spec.size);
             let is_top = spec.slot.starts_with("top-");
             let is_bottom = spec.slot.starts_with("bottom-");
             if !is_top && !is_bottom {
@@ -493,13 +513,14 @@ pub fn render_html_to_pdf(html: &str, opts: &RenderOptions) -> Result<PdfArtifac
         ));
     }
 
+    let fonts = FontRegistry::for_font_dir(opts.font_dir.as_deref());
     let doc = dom::parse(html);
     let combined_css = doc.styles.join("\n");
     let sheet = css::parse_stylesheet(&combined_css);
     let (geom, margin_specs) = resolve_page_config(&sheet, opts);
     let styles = style::compute_all(&doc, &sheet);
 
-    let mut engine = LayoutEngine::new(&doc, &styles);
+    let mut engine = LayoutEngine::new(&doc, &styles, &fonts, opts.base_dir.as_deref());
     let slices = engine.layout_root(geom.content_width());
     let mut paged = engine.paginate(&slices, geom.content_height());
     if paged.pages.is_empty() {
@@ -507,9 +528,16 @@ pub fn render_html_to_pdf(html: &str, opts: &RenderOptions) -> Result<PdfArtifac
     }
 
     let page_count = paged.pages.len();
-    let margin_items = build_margin_box_items(&margin_specs, geom, page_count);
+    let margin_items = build_margin_box_items(&margin_specs, geom, page_count, &fonts);
     let extracted_text = collect_extracted_text(&paged.pages, &margin_items);
-    let written = pdf::write_pdf(&paged.pages, &margin_items, geom, doc.title.as_deref());
+    let written = pdf::write_pdf(
+        &paged.pages,
+        &margin_items,
+        &engine.images,
+        &fonts,
+        geom,
+        doc.title.as_deref(),
+    );
 
     Ok(PdfArtifact {
         bytes: written.bytes,
@@ -642,6 +670,141 @@ mod tests {
         assert!((art.page_height_pt - 612.0).abs() < 0.05);
     }
 
+    #[test]
+    fn embeds_png_with_alpha_smask_and_jpeg_dctdecode() {
+        // 2x2 RGBA PNG with transparency + minimal valid JPEG header
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut w) = enc.write_header() {
+                let _ = w.write_image_data(&[
+                    255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 255, 0,
+                ]);
+            }
+        }
+        let b64_encode = |data: &[u8]| -> String {
+            const TBL: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in data.chunks(3) {
+                let b0 = u32::from(chunk.first().copied().unwrap_or(0));
+                let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+                let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(char::from(TBL[((n >> 18) & 63) as usize]));
+                out.push(char::from(TBL[((n >> 12) & 63) as usize]));
+                out.push(if chunk.len() > 1 {
+                    char::from(TBL[((n >> 6) & 63) as usize])
+                } else {
+                    '='
+                });
+                out.push(if chunk.len() > 2 {
+                    char::from(TBL[(n & 63) as usize])
+                } else {
+                    '='
+                });
+            }
+            out
+        };
+        let png_b64 = b64_encode(&png_bytes);
+        let jpeg_bytes: [u8; 23] = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x04, 0x00, 0x04, 0x03, 0x01, 0x11,
+            0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xFF, 0xD9,
+        ];
+        let jpg_b64 = b64_encode(&jpeg_bytes);
+        let html = format!(
+            "<!doctype html><html><body>\
+             <img src=\"data:image/png;base64,{png_b64}\" width=\"60\" height=\"40\">\
+             <img src=\"data:image/jpeg;base64,{jpg_b64}\" style=\"width:80px;height:60px;object-fit:cover\">\
+             </body></html>"
+        );
+        let art = must_render(&html, &RenderOptions::default());
+        let art2 = must_render(&html, &RenderOptions::default());
+        assert_eq!(art.bytes, art2.bytes);
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("/Subtype /Image"));
+        assert!(lossy.contains("/SMask "));
+        assert!(lossy.contains("/Filter /DCTDecode"));
+        assert!(lossy.contains("/Im0 Do"));
+        assert!(lossy.contains("/Im1 Do"));
+    }
+
+    #[test]
+    fn renders_inline_svg_vectors_and_text() {
+        let html = r##"<!doctype html><html><body>
+            <svg width="240" height="100" viewBox="0 0 240 100">
+                <rect x="4" y="4" width="232" height="92" rx="6" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>
+                <g transform="translate(12, 12)">
+                    <circle cx="20" cy="20" r="14" fill="#2563eb"/>
+                    <ellipse cx="70" cy="20" rx="18" ry="10" fill="#16a34a"/>
+                    <line x1="0" y1="55" x2="210" y2="55" stroke="#94a3b8" stroke-width="1"/>
+                    <polyline points="10,45 50,25 90,38 140,12" fill="none" stroke="#f59e0b" stroke-width="2"/>
+                    <polygon points="180,10 200,40 160,40" fill="#7c3aed"/>
+                    <path d="M 10 70 Q 100 50 200 70" fill="none" stroke="#0f172a" stroke-width="1.5"/>
+                    <text x="110" y="78" text-anchor="middle" font-size="11" fill="#0f172a">SVG Vector Chart</text>
+                </g>
+            </svg>
+        </body></html>"##;
+        let art = must_render(html, &RenderOptions::default());
+        assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+        assert!(art.vector_op_count >= 7);
+        assert!(art.extracted_text.contains("SVG Vector Chart"));
+    }
+
+    #[test]
+    fn renders_css_grid_position_absolute_and_page_counters() {
+        let html = r##"<!doctype html><html><head><style>
+            @page {
+                size: A4;
+                margin: 20mm;
+                @top-left { content: "HEADER-LEFT"; }
+                @bottom-right { content: "Page " counter(page) " / " counter(pages); }
+            }
+            .hdr { position: relative; border: 1px solid #333; border-radius: 6pt; padding: 12pt; }
+            .stamp { position: absolute; top: 6pt; right: 8pt; background: #dcfce7; padding: 3pt 6pt; border-radius: 3pt; }
+            .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; margin-top: 10pt; }
+            .card { border: 1px solid #94a3b8; border-radius: 4pt; padding: 8pt; }
+        </style></head><body>
+            <div class="hdr"><h1>Dashboard</h1><div class="stamp">APPROVED</div></div>
+            <div class="grid">
+                <div class="card">KPI One</div>
+                <div class="card">KPI Two</div>
+                <div class="card">KPI Three</div>
+            </div>
+        </body></html>"##;
+        let art = must_render(html, &RenderOptions::default());
+        assert_eq!(art.page_count, 1);
+        assert!(art.extracted_text.contains("HEADER-LEFT"));
+        assert!(art.extracted_text.contains("Page 1 / 1"));
+        assert!(art.extracted_text.contains("APPROVED"));
+        assert!(art.extracted_text.contains("KPI Three"));
+    }
+
+    #[test]
+    fn renders_unicode_multilingual_with_ttf_or_clean_fallback() {
+        let html = "<!doctype html><html><head><meta charset=\"utf-8\"></head>\
+                    <body><p>Éclair €120 £95 ¥500 — «qualité» Łódź Ω ✓ ± × ÷</p></body></html>";
+        let art = must_render(html, &RenderOptions::default());
+        assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+        assert!(art.extracted_text.contains("Łódź"));
+        assert!(art.extracted_text.contains("✓"));
+        let reg = FontRegistry::system_default();
+        if reg.has_ttf(FontKey {
+            family: Family::Serif,
+            bold: false,
+            italic: false,
+        }) {
+            let lossy = String::from_utf8_lossy(&art.bytes);
+            assert!(lossy.contains("/Subtype /Type0"));
+            assert!(lossy.contains("/Subtype /CIDFontType2"));
+            assert!(lossy.contains("/Encoding /Identity-H"));
+            assert!(lossy.contains("/ToUnicode "));
+            assert!(lossy.contains("/FontFile2 "));
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
@@ -682,6 +845,60 @@ mod tests {
             let art = must_render(&html, &RenderOptions::default());
             prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
             prop_assert!(art.page_count >= 1);
+        }
+
+        #[test]
+        fn malformed_png_and_jpeg_data_uris_never_panic(
+            mime in prop_oneof!["image/png", "image/jpeg", "image/jpg", "image/unknown"],
+            payload in "[A-Za-z0-9+/= \\n!@#]{0,200}",
+            fit in prop_oneof!["fill", "contain", "cover", "none", "scale-down", "bogus"]
+        ) {
+            let html = format!(
+                "<img src=\"data:{mime};base64,{payload}\" style=\"width:100px;height:60px;object-fit:{fit}\">"
+            );
+            let art = must_render(&html, &RenderOptions::default());
+            prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+            prop_assert!(art.page_count >= 1);
+            let info = inspect_pdf(&art.bytes);
+            prop_assert!(info.is_ok());
+        }
+
+        #[test]
+        fn malformed_svg_paths_and_transforms_never_panic(
+            vb in "[0-9 .\\-,a-z]{0,40}",
+            tf in "[a-zA-Z0-9(),.\\- ]{0,60}",
+            d in "[MLHVCSQTAZmlhvcsqtaz0-9.,\\- eE+]{0,160}"
+        ) {
+            let html = format!(
+                "<svg width=\"200\" height=\"100\" viewBox=\"{vb}\"><g transform=\"{tf}\"><path d=\"{d}\" fill=\"#123456\" stroke=\"#000\"/></g></svg>"
+            );
+            let art = must_render(&html, &RenderOptions::default());
+            prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+            prop_assert!(art.page_count >= 1);
+            let info = inspect_pdf(&art.bytes);
+            prop_assert!(info.is_ok());
+        }
+
+        #[test]
+        fn arbitrary_grid_position_and_at_page_counters_never_panic(
+            cols in "[0-9a-zA-Z(),.% \\-]{0,60}",
+            gap in "[0-9.%a-z\\-]{0,16}",
+            top in "[0-9.%a-z\\-]{0,16}",
+            right in "[0-9.%a-z\\-]{0,16}",
+            radius in "[0-9.%a-z\\-]{0,16}",
+            page_content in "[a-zA-Z0-9 ()\"'/:\\-]{0,60}"
+        ) {
+            let html = format!(
+                "<style>@page {{ size: A4; margin: 15mm; @bottom-right {{ content: {page_content}; }} }}\
+                 .g {{ display: grid; grid-template-columns: {cols}; gap: {gap}; position: relative; border-radius: {radius}; }}\
+                 .a {{ position: absolute; top: {top}; right: {right}; }}\
+                 </style><div class=\"g\"><div>1</div><div>2</div><div class=\"a\">Badge</div></div>"
+            );
+            let art = must_render(&html, &RenderOptions::default());
+            prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+            prop_assert!(art.page_count >= 1);
+            let info = inspect_pdf(&art.bytes);
+            prop_assert!(info.is_ok());
         }
     }
 }

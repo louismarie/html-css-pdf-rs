@@ -1,10 +1,16 @@
 //! Deterministic PDF 1.7 writer and structural PDF inspector.
 //!
-//! Emits ISO 32000-1 (PDF 1.7) documents using the standard 14 Type1 fonts
-//! with `/WinAnsiEncoding` and explicit `/Widths` arrays derived from the
-//! Liberation metric tables in [`crate::metrics_data`], vector graphics
-//! primitives (`re`, `m`, `l`, `c`, `f`, `S`), exact MediaBox dimensions,
-//! and strict 20-byte `xref` entries.
+//! Emits ISO 32000-1 (PDF 1.7) documents with:
+//! - Embedded TrueType fonts (`/Type0`, `/CIDFontType2`, `/Identity-H`,
+//!   `/CIDToGIDMap /Identity`, exact `/W` glyph widths, zlib-compressed
+//!   `/FontFile2`, and complete `/ToUnicode` CMaps for 100% Unicode text
+//!   extraction), with graceful fallback to standard Type1 WinAnsi fonts.
+//! - Embedded raster images (`/XObject` `/Subtype /Image`): `/FlateDecode`
+//!   RGB + optional `/SMask` alpha for PNG, and zero-recompression `/DCTDecode`
+//!   for JPEG.
+//! - Native vector paths (`re`, `m`, `l`, `c`, `h`, `f`, `f*`, `S`, `B`, `B*`)
+//!   for CSS boxes, rounded borders, and inline `<svg>`.
+//! - Exact MediaBox dimensions and strict 20-byte `xref` entries.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -12,7 +18,9 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use crate::fonts::{self, Family, FontKey};
-use crate::layout::Item;
+use crate::images::{DecodedImage, ImageEncoding};
+use crate::layout::{Item, PathOp};
+use crate::ttf::{self, FontRegistry, PdfFontRef, ShapedPayload};
 use crate::values::Color;
 use crate::RenderError;
 
@@ -119,9 +127,7 @@ fn push_round_rect_path(stream: &mut String, x: f64, y: f64, w: f64, h: f64, r: 
     let y0 = y;
     let y1 = y + h;
 
-    // Start at bottom-left + r, moving counter-clockwise.
     let _ = writeln!(stream, "{} {} m", fmt_num(x0 + r), fmt_num(y0));
-    // Bottom edge -> bottom-right corner
     let _ = writeln!(stream, "{} {} l", fmt_num(x1 - r), fmt_num(y0));
     let _ = writeln!(
         stream,
@@ -133,7 +139,6 @@ fn push_round_rect_path(stream: &mut String, x: f64, y: f64, w: f64, h: f64, r: 
         fmt_num(x1),
         fmt_num(y0 + r)
     );
-    // Right edge -> top-right corner
     let _ = writeln!(stream, "{} {} l", fmt_num(x1), fmt_num(y1 - r));
     let _ = writeln!(
         stream,
@@ -145,7 +150,6 @@ fn push_round_rect_path(stream: &mut String, x: f64, y: f64, w: f64, h: f64, r: 
         fmt_num(x1 - r),
         fmt_num(y1)
     );
-    // Top edge -> top-left corner
     let _ = writeln!(stream, "{} {} l", fmt_num(x0 + r), fmt_num(y1));
     let _ = writeln!(
         stream,
@@ -157,7 +161,6 @@ fn push_round_rect_path(stream: &mut String, x: f64, y: f64, w: f64, h: f64, r: 
         fmt_num(x0),
         fmt_num(y1 - r)
     );
-    // Left edge -> bottom-left corner
     let _ = writeln!(stream, "{} {} l", fmt_num(x0), fmt_num(y0 + r));
     let _ = writeln!(
         stream,
@@ -218,12 +221,15 @@ fn push_circle_path(stream: &mut String, cx: f64, cy: f64, r: f64) {
     stream.push_str("h\n");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_item(
     stream: &mut String,
     item: &Item,
     origin_x: f64,
     origin_y_top: f64,
-    font_map: &BTreeMap<FontKey, usize>,
+    fonts: &FontRegistry,
+    font_map: &BTreeMap<PdfFontRef, usize>,
+    image_map: &BTreeMap<usize, usize>,
     vector_ops: &mut usize,
 ) {
     let tx = |x: f64| origin_x + x;
@@ -326,6 +332,120 @@ fn render_item(
             }
             *vector_ops += 1;
         }
+        Item::Path {
+            ops,
+            fill,
+            fill_even_odd,
+            stroke,
+            clip,
+        } => {
+            if ops.is_empty() || (fill.is_none() && stroke.is_none()) {
+                return;
+            }
+            stream.push_str("q\n");
+            if let Some([cx, cy, cw, ch]) = clip {
+                if *cw > 0.0 && *ch > 0.0 {
+                    let _ = writeln!(
+                        stream,
+                        "{} {} {} {} re W n",
+                        fmt_num(tx(*cx)),
+                        fmt_num(ty(*cy + *ch)),
+                        fmt_num(*cw),
+                        fmt_num(*ch)
+                    );
+                }
+            }
+            if let Some(fc) = fill {
+                let _ = writeln!(stream, "{} rg", fmt_color(*fc));
+            }
+            if let Some((sc, sw, dash)) = stroke {
+                let _ = write!(stream, "{} RG {} w", fmt_color(*sc), fmt_num(*sw));
+                if let Some(d) = dash {
+                    if !d.is_empty() {
+                        stream.push_str(" [");
+                        for (idx, v) in d.iter().enumerate() {
+                            if idx > 0 {
+                                stream.push(' ');
+                            }
+                            let _ = write!(stream, "{}", fmt_num(*v));
+                        }
+                        stream.push_str("] 0 d");
+                    }
+                }
+                stream.push('\n');
+            }
+            for op in ops {
+                match op {
+                    PathOp::MoveTo(x, y) => {
+                        let _ = writeln!(stream, "{} {} m", fmt_num(tx(*x)), fmt_num(ty(*y)));
+                    }
+                    PathOp::LineTo(x, y) => {
+                        let _ = writeln!(stream, "{} {} l", fmt_num(tx(*x)), fmt_num(ty(*y)));
+                    }
+                    PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                        let _ = writeln!(
+                            stream,
+                            "{} {} {} {} {} {} c",
+                            fmt_num(tx(*x1)),
+                            fmt_num(ty(*y1)),
+                            fmt_num(tx(*x2)),
+                            fmt_num(ty(*y2)),
+                            fmt_num(tx(*x3)),
+                            fmt_num(ty(*y3))
+                        );
+                    }
+                    PathOp::Close => stream.push_str("h\n"),
+                }
+            }
+            let paint_op = match (fill.is_some(), stroke.is_some(), *fill_even_odd) {
+                (true, true, true) => "B*",
+                (true, true, false) => "B",
+                (true, false, true) => "f*",
+                (true, false, false) => "f",
+                (false, true, _) => "S",
+                (false, false, _) => "n",
+            };
+            let _ = writeln!(stream, "{paint_op} Q");
+            *vector_ops += 1;
+        }
+        Item::Image {
+            x,
+            y,
+            w,
+            h,
+            image_id,
+            clip,
+        } => {
+            if *w <= 0.0 || *h <= 0.0 {
+                return;
+            }
+            let Some(&res_idx) = image_map.get(image_id) else {
+                return;
+            };
+            stream.push_str("q ");
+            if let Some([cx, cy, cw, ch]) = clip {
+                if *cw > 0.0 && *ch > 0.0 {
+                    let _ = write!(
+                        stream,
+                        "{} {} {} {} re W n ",
+                        fmt_num(tx(*cx)),
+                        fmt_num(ty(*cy + *ch)),
+                        fmt_num(*cw),
+                        fmt_num(*ch)
+                    );
+                }
+            }
+            let _ = writeln!(
+                stream,
+                "{} 0 0 {} {} {} cm /Im{} Do Q",
+                fmt_num(*w),
+                fmt_num(*h),
+                fmt_num(tx(*x)),
+                fmt_num(ty(*y + *h)),
+                res_idx
+            );
+            *vector_ops += 1;
+        }
         Item::Text {
             x,
             y,
@@ -337,76 +457,193 @@ fn render_item(
             if text.is_empty() || *size <= 0.0 {
                 return;
             }
-            let fid = font_map.get(font).copied().unwrap_or(0);
-            let encoded = fonts::encode(text);
-            let escaped = pdf_escape_winansi(&encoded);
-            let _ = writeln!(
-                stream,
-                "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm ({}) Tj ET",
-                fmt_color(*color),
-                fid,
-                fmt_num(*size),
-                fmt_num(tx(*x)),
-                fmt_num(ty(*y)),
-                escaped
-            );
+            let runs = fonts.shape_runs(*font, text, *size);
+            let mut cur_x = *x;
+            for run in runs {
+                let fid = font_map.get(&run.font_ref).copied().unwrap_or(0);
+                match run.payload {
+                    ShapedPayload::Glyphs(gids) => {
+                        let hex = ttf::encode_gids_hex(&gids);
+                        let _ = writeln!(
+                            stream,
+                            "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm {} Tj ET",
+                            fmt_color(*color),
+                            fid,
+                            fmt_num(*size),
+                            fmt_num(tx(cur_x)),
+                            fmt_num(ty(*y)),
+                            hex
+                        );
+                    }
+                    ShapedPayload::WinAnsi(encoded) => {
+                        let escaped = pdf_escape_winansi(&encoded);
+                        let _ = writeln!(
+                            stream,
+                            "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm ({}) Tj ET",
+                            fmt_color(*color),
+                            fid,
+                            fmt_num(*size),
+                            fmt_num(tx(cur_x)),
+                            fmt_num(ty(*y)),
+                            escaped
+                        );
+                    }
+                }
+                cur_x += run.advance_pt;
+            }
         }
     }
 }
 
-/// Serialize laid-out pages and optional per-page margin-box items into PDF 1.7 bytes.
-///
-/// `pages` items are in content-box coordinates (origin at `(margin_left, margin_top)`).
-/// `margin_items` (one slice per page, if provided) are in full-page coordinates
-/// (origin at `(0, 0)` top-left of the physical page, y downwards).
+/// Serialize laid-out pages, optional per-page margin-box items, fonts, and
+/// raster images into deterministic PDF 1.7 bytes.
 pub fn write_pdf(
     pages: &[Vec<Item>],
     margin_items: &[Vec<Item>],
+    images: &[DecodedImage],
+    fonts: &FontRegistry,
     geom: PageGeometry,
     title: Option<&str>,
 ) -> WrittenPdf {
-    // Collect all used fonts deterministically.
-    let mut used_fonts: BTreeSet<FontKey> = BTreeSet::new();
+    // 1. Collect all used font refs, per-font used GID->char maps, and used images deterministically.
+    let mut used_fonts: BTreeSet<PdfFontRef> = BTreeSet::new();
+    let mut used_gids: BTreeMap<PdfFontRef, BTreeMap<u16, char>> = BTreeMap::new();
+    let mut used_images: BTreeSet<usize> = BTreeSet::new();
+
     for page in pages.iter().chain(margin_items.iter()) {
         for item in page {
-            if let Item::Text { font, .. } = item {
-                used_fonts.insert(*font);
+            match item {
+                Item::Text {
+                    font, size, text, ..
+                } if !text.is_empty() && *size > 0.0 => {
+                    for run in fonts.shape_runs(*font, text, *size) {
+                        used_fonts.insert(run.font_ref);
+                        if let ShapedPayload::Glyphs(gids) = run.payload {
+                            let entry = used_gids.entry(run.font_ref).or_default();
+                            for (gid, ch) in gids {
+                                entry.entry(gid).or_insert(ch);
+                            }
+                        }
+                    }
+                }
+                Item::Image { image_id, .. } if *image_id < images.len() => {
+                    used_images.insert(*image_id);
+                }
+                _ => {}
             }
         }
     }
     if used_fonts.is_empty() {
-        used_fonts.insert(FontKey {
+        used_fonts.insert(PdfFontRef::Primary(FontKey {
             family: Family::Sans,
             bold: false,
             italic: false,
-        });
+        }));
     }
 
-    let font_list: Vec<FontKey> = used_fonts.into_iter().collect();
-    let mut font_map: BTreeMap<FontKey, usize> = BTreeMap::new();
-    for (idx, fk) in font_list.iter().enumerate() {
-        font_map.insert(*fk, idx);
+    let font_list: Vec<PdfFontRef> = used_fonts.into_iter().collect();
+    let mut font_map: BTreeMap<PdfFontRef, usize> = BTreeMap::new();
+    for (idx, fr) in font_list.iter().enumerate() {
+        font_map.insert(*fr, idx);
+    }
+
+    let image_list: Vec<usize> = used_images.into_iter().collect();
+    let mut image_map: BTreeMap<usize, usize> = BTreeMap::new();
+    for (idx, &img_id) in image_list.iter().enumerate() {
+        image_map.insert(img_id, idx);
     }
 
     let page_count = pages.len().max(1);
 
-    // Object numbering:
-    // 1: Catalog
-    // 2: Pages
-    // 3: Info
-    // 4 .. 4 + F - 1: Fonts
-    // 4 + F + 2*i: Page i
-    // 4 + F + 2*i + 1: Content stream i
-    let first_font_id = 4usize;
-    let first_page_id = first_font_id + font_list.len();
+    // 2. Allocate deterministic object IDs.
+    //    1: Catalog
+    //    2: Pages
+    //    3: Info
+    //    4..: Fonts (1 obj for Type1, 5 objs for Type0/CIDFontType2/Descriptor/FontFile2/ToUnicode)
+    //    ...: Images (1 obj for RGB/JPEG, 2 objs if PNG has SMask alpha)
+    //    ...: Pages (2 objs per page: Page dict + Content stream)
+    let mut next_id = 4usize;
 
+    struct FontObjIds {
+        font_ref: PdfFontRef,
+        top_id: usize,
+        /// `(cid_id, desc_id, file_id, tounicode_id)` when embedded as TrueType Type0.
+        ttf_ids: Option<(usize, usize, usize, usize)>,
+    }
+    let mut font_objs: Vec<FontObjIds> = Vec::with_capacity(font_list.len());
+    for &fr in &font_list {
+        let top_id = next_id;
+        next_id += 1;
+        let ttf_ids = if fonts.get(fr).is_some() {
+            let ids = (next_id, next_id + 1, next_id + 2, next_id + 3);
+            next_id += 4;
+            Some(ids)
+        } else {
+            None
+        };
+        font_objs.push(FontObjIds {
+            font_ref: fr,
+            top_id,
+            ttf_ids,
+        });
+    }
+
+    struct ImageObjIds {
+        image_id: usize,
+        xobj_id: usize,
+        smask_id: Option<usize>,
+    }
+    let mut image_objs: Vec<ImageObjIds> = Vec::with_capacity(image_list.len());
+    for &img_id in &image_list {
+        let xobj_id = next_id;
+        next_id += 1;
+        let has_alpha = images.get(img_id).is_some_and(|img| {
+            matches!(
+                img.encoding,
+                ImageEncoding::FlateRgb {
+                    compressed_alpha: Some(_),
+                    ..
+                }
+            )
+        });
+        let smask_id = if has_alpha {
+            let sid = next_id;
+            next_id += 1;
+            Some(sid)
+        } else {
+            None
+        };
+        image_objs.push(ImageObjIds {
+            image_id: img_id,
+            xobj_id,
+            smask_id,
+        });
+    }
+
+    let first_page_id = next_id;
+
+    // 3. Build shared Resource dictionaries.
     let mut font_resources = String::new();
-    for idx in 0..font_list.len() {
+    for (idx, fo) in font_objs.iter().enumerate() {
         if idx > 0 {
             font_resources.push(' ');
         }
-        let _ = write!(font_resources, "/F{idx} {} 0 R", first_font_id + idx);
+        let _ = write!(font_resources, "/F{idx} {} 0 R", fo.top_id);
     }
+
+    let mut xobject_resources = String::new();
+    for (idx, io) in image_objs.iter().enumerate() {
+        if idx > 0 {
+            xobject_resources.push(' ');
+        }
+        let _ = write!(xobject_resources, "/Im{idx} {} 0 R", io.xobj_id);
+    }
+
+    let resources_dict = if xobject_resources.is_empty() {
+        format!("<< /Font << {font_resources} >> >>")
+    } else {
+        format!("<< /Font << {font_resources} >> /XObject << {xobject_resources} >> >>")
+    };
 
     let mut kids = String::new();
     for i in 0..page_count {
@@ -416,15 +653,14 @@ pub fn write_pdf(
         let _ = write!(kids, "{} 0 R", first_page_id + 2 * i);
     }
 
-    let mut pdf: Vec<u8> = Vec::with_capacity(4096 + page_count * 1024);
-    let mut offsets: Vec<usize> = Vec::with_capacity(3 + font_list.len() + 2 * page_count);
+    let mut pdf: Vec<u8> = Vec::with_capacity(8192 + page_count * 1024);
+    let mut offsets: Vec<usize> = Vec::with_capacity(first_page_id + 2 * page_count);
 
     // PDF 1.7 header with standard 4-byte binary comment.
     pdf.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
 
     let mut write_obj = |id: usize, body: &[u8]| {
         offsets.push(pdf.len());
-        let _ = write!(&mut String::new(), "");
         pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
         pdf.extend_from_slice(body);
         pdf.extend_from_slice(b"\nendobj\n");
@@ -449,24 +685,161 @@ pub fn write_pdf(
     };
     write_obj(3, info_dict.as_bytes());
 
-    // Fonts
-    for (idx, fk) in font_list.iter().enumerate() {
-        let widths = fk.widths();
-        let mut w_str = String::with_capacity(224 * 6);
-        for code in 32usize..=255usize {
-            if code > 32 {
-                w_str.push(' ');
+    // 4+: Fonts
+    for fo in &font_objs {
+        if let (Some((cid_id, desc_id, file_id, tounicode_id)), Some(ttf_font)) =
+            (fo.ttf_ids, fonts.get(fo.font_ref))
+        {
+            let empty_map = BTreeMap::new();
+            let gmap = used_gids.get(&fo.font_ref).unwrap_or(&empty_map);
+            let w_arr = ttf::build_cid_widths_array(ttf_font, gmap);
+            let cmap_str = ttf::build_tounicode_cmap(gmap);
+
+            // Type0 top-level font
+            let type0 = format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H /DescendantFonts [ {cid_id} 0 R ] /ToUnicode {tounicode_id} 0 R >>",
+                ttf_font.postscript_name
+            );
+            write_obj(fo.top_id, type0.as_bytes());
+
+            // CIDFontType2 descendant
+            let cid = format!(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {desc_id} 0 R /CIDToGIDMap /Identity /DW 1000 /W [ {w_arr} ] >>",
+                ttf_font.postscript_name
+            );
+            write_obj(cid_id, cid.as_bytes());
+
+            // FontDescriptor
+            let [x0, y0, x1, y1] = ttf_font.bbox_1000;
+            let desc = format!(
+                "<< /Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [ {x0} {y0} {x1} {y1} ] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {file_id} 0 R >>",
+                ttf_font.postscript_name,
+                ttf_font.flags,
+                fmt_num(ttf_font.italic_angle),
+                ttf_font.ascent_1000,
+                ttf_font.descent_1000,
+                ttf_font.cap_height_1000,
+                ttf_font.stem_v
+            );
+            write_obj(desc_id, desc.as_bytes());
+
+            // FontFile2 stream (pre-compressed zlib)
+            let mut file_obj = Vec::with_capacity(ttf_font.compressed_bytes.len() + 96);
+            file_obj.extend_from_slice(
+                format!(
+                    "<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n",
+                    ttf_font.compressed_bytes.len(),
+                    ttf_font.raw_len
+                )
+                .as_bytes(),
+            );
+            file_obj.extend_from_slice(&ttf_font.compressed_bytes);
+            file_obj.extend_from_slice(b"\nendstream");
+            write_obj(file_id, &file_obj);
+
+            // ToUnicode CMap stream
+            let cmap_bytes = cmap_str.as_bytes();
+            let mut cmap_obj = Vec::with_capacity(cmap_bytes.len() + 64);
+            cmap_obj.extend_from_slice(
+                format!("<< /Length {} >>\nstream\n", cmap_bytes.len()).as_bytes(),
+            );
+            cmap_obj.extend_from_slice(cmap_bytes);
+            cmap_obj.extend_from_slice(b"endstream");
+            write_obj(tounicode_id, &cmap_obj);
+        } else {
+            // Fallback standard Type1 WinAnsi font
+            let fk = match fo.font_ref {
+                PdfFontRef::Primary(k) => k,
+                PdfFontRef::Fallback { bold } => FontKey {
+                    family: Family::Sans,
+                    bold,
+                    italic: false,
+                },
+            };
+            let widths = fk.widths();
+            let mut w_str = String::with_capacity(224 * 6);
+            for code in 32usize..=255usize {
+                if code > 32 {
+                    w_str.push(' ');
+                }
+                let w = widths.get(code).copied().unwrap_or(0.0).round() as i64;
+                let _ = write!(w_str, "{w}");
             }
-            let w = widths.get(code).copied().unwrap_or(0.0).round() as i64;
-            let _ = write!(w_str, "{w}");
+            let dict = format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /{} /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths [ {w_str} ] >>",
+                fk.base_font()
+            );
+            write_obj(fo.top_id, dict.as_bytes());
         }
-        let dict = format!(
-            "<< /Type /Font /Subtype /Type1 /BaseFont /{} /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths [ {w_str} ] >>",
-            fk.base_font()
-        );
-        write_obj(first_font_id + idx, dict.as_bytes());
     }
 
+    // Images (/XObject)
+    for io in &image_objs {
+        let Some(img) = images.get(io.image_id) else {
+            continue;
+        };
+        match &img.encoding {
+            ImageEncoding::FlateRgb {
+                compressed_rgb,
+                compressed_alpha,
+            } => {
+                let smask_entry = match io.smask_id {
+                    Some(sid) => format!(" /SMask {sid} 0 R"),
+                    None => String::new(),
+                };
+                let mut xobj = Vec::with_capacity(compressed_rgb.len() + 160);
+                xobj.extend_from_slice(
+                    format!(
+                        "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode{smask_entry} /Length {} >>\nstream\n",
+                        img.width,
+                        img.height,
+                        compressed_rgb.len()
+                    )
+                    .as_bytes(),
+                );
+                xobj.extend_from_slice(compressed_rgb);
+                xobj.extend_from_slice(b"\nendstream");
+                write_obj(io.xobj_id, &xobj);
+
+                if let (Some(sid), Some(alpha_bytes)) = (io.smask_id, compressed_alpha.as_ref()) {
+                    let mut sobj = Vec::with_capacity(alpha_bytes.len() + 140);
+                    sobj.extend_from_slice(
+                        format!(
+                            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                            img.width,
+                            img.height,
+                            alpha_bytes.len()
+                        )
+                        .as_bytes(),
+                    );
+                    sobj.extend_from_slice(alpha_bytes);
+                    sobj.extend_from_slice(b"\nendstream");
+                    write_obj(sid, &sobj);
+                }
+            }
+            ImageEncoding::DctJpeg {
+                raw_jpeg,
+                color_space,
+            } => {
+                let mut xobj = Vec::with_capacity(raw_jpeg.len() + 160);
+                xobj.extend_from_slice(
+                    format!(
+                        "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                        img.width,
+                        img.height,
+                        color_space.pdf_name(),
+                        raw_jpeg.len()
+                    )
+                    .as_bytes(),
+                );
+                xobj.extend_from_slice(raw_jpeg);
+                xobj.extend_from_slice(b"\nendstream");
+                write_obj(io.xobj_id, &xobj);
+            }
+        }
+    }
+
+    // Pages + content streams
     let mut total_vector_ops = 0usize;
     let media_box = format!(
         "[0 0 {} {}]",
@@ -486,7 +859,9 @@ pub fn write_pdf(
                     item,
                     geom.margin_pt[3],
                     geom.height_pt - geom.margin_pt[0],
+                    fonts,
                     &font_map,
+                    &image_map,
                     &mut total_vector_ops,
                 );
             }
@@ -498,14 +873,16 @@ pub fn write_pdf(
                     item,
                     0.0,
                     geom.height_pt,
+                    fonts,
                     &font_map,
+                    &image_map,
                     &mut total_vector_ops,
                 );
             }
         }
 
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources << /Font << {font_resources} >> >> /Contents {content_id} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources_dict} /Contents {content_id} 0 R >>"
         );
         write_obj(page_id, page_dict.as_bytes());
 
@@ -610,7 +987,7 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         page_count = media_boxes.len();
     }
 
-    // Count /Type /Font
+    // Count top-level /Type /Font (excluding descendant /CIDFontType2 dictionaries)
     let mut font_count = 0usize;
     let mut fscan = lossy.as_ref();
     while let Some(pos) = fscan.find("/Type") {
@@ -621,36 +998,51 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
                 .next()
                 .is_none_or(|c| !c.is_ascii_alphanumeric());
             if next_is_delim {
-                font_count += 1;
+                let head = rest.get(..rest.len().min(48)).unwrap_or("");
+                if !head.contains("/CIDFontType") {
+                    font_count += 1;
+                }
             }
         }
         fscan = after;
     }
 
-    // Count uncompressed stream vector/text ops
+    // Count uncompressed stream vector/text ops (skipping filtered binary streams)
     let mut vector_op_count = 0usize;
     let mut text_op_count = 0usize;
     let mut sscan = lossy.as_ref();
     while let Some(st) = sscan.find("stream\n") {
+        let before = sscan.get(..st).unwrap_or("");
+        let dict_tail = before.get(before.len().saturating_sub(240)..).unwrap_or("");
+        let is_filtered = dict_tail.contains("/Filter");
         let body_start = sscan.get(st + 7..).unwrap_or("");
         let Some(en) = body_start.find("endstream") else {
             break;
         };
-        let body = body_start.get(..en).unwrap_or("");
-        for line in body.lines() {
-            let trimmed = line.trim();
-            if trimmed.contains(" re f")
-                || trimmed.ends_with(" re")
-                || trimmed == "f"
-                || trimmed == "S Q"
-                || trimmed == "S"
-                || trimmed.ends_with(" l S Q")
-                || trimmed.ends_with(" l S")
-            {
-                vector_op_count += 1;
-            }
-            if trimmed.contains(") Tj") || trimmed.contains("] TJ") {
-                text_op_count += 1;
+        if !is_filtered {
+            let body = body_start.get(..en).unwrap_or("");
+            for line in body.lines() {
+                let trimmed = line.trim();
+                if trimmed.contains(" re f")
+                    || trimmed.ends_with(" re")
+                    || trimmed == "f"
+                    || trimmed == "f*"
+                    || trimmed == "f Q"
+                    || trimmed == "f* Q"
+                    || trimmed == "B Q"
+                    || trimmed == "B* Q"
+                    || trimmed == "S Q"
+                    || trimmed == "S"
+                    || trimmed.ends_with(" l S Q")
+                    || trimmed.ends_with(" l S")
+                    || trimmed.ends_with(" Do Q")
+                {
+                    vector_op_count += 1;
+                }
+                if trimmed.contains(") Tj") || trimmed.contains("> Tj") || trimmed.contains("] TJ")
+                {
+                    text_op_count += 1;
+                }
             }
         }
         sscan = body_start.get(en + 9..).unwrap_or("");
@@ -713,7 +1105,8 @@ mod tests {
                 text: "Total: 120,00 €".to_string(),
             },
         ]];
-        let written = write_pdf(&pages, &[], geom, Some("Test PDF"));
+        let reg = FontRegistry::system_default();
+        let written = write_pdf(&pages, &[], &[], &reg, geom, Some("Test PDF"));
         assert!(written.bytes.starts_with(b"%PDF-1.7\n"));
         assert_eq!(written.vector_op_count, 1);
         let info = inspect_pdf(&written.bytes).ok();

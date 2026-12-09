@@ -14,7 +14,10 @@ repository = "https://github.com/louismarie/html-css-pdf-rs"
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+png = "0.17"
 proptest = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+ttf-parser = "0.25"

@@ -13,18 +13,31 @@
 //! content (table cells, flex items, inline-blocks).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::dom::{Document, NodeData, NodeId};
 use crate::fonts::{Family, FontKey};
+use crate::images::{self, DecodedImage};
 use crate::style::{
-    Align, BorderStyle, ComputedStyle, Display, Justify, ListStyle, TextAlign, TextTransform,
-    VAlign, WhiteSpace,
+    Align, BorderStyle, ComputedStyle, Display, GridTrack, Justify, LineHeight, ListStyle,
+    Position, TextAlign, TextTransform, VAlign, WhiteSpace,
 };
+use crate::svg;
+use crate::ttf::FontRegistry;
 use crate::values::{Color, Len, PX};
 
 const EPS: f64 = 0.01;
 /// Recursion guard for layout (the DOM depth is already bounded).
 const MAX_LAYOUT_DEPTH: usize = 160;
+
+/// A vector path command in page coordinates (pt, y downwards).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PathOp {
+    MoveTo(f64, f64),
+    LineTo(f64, f64),
+    CurveTo(f64, f64, f64, f64, f64, f64),
+    Close,
+}
 
 /// A positioned paint primitive. Coordinates are in pt relative to the
 /// page content box (x) and to the owning slice/page top (y), y downwards.
@@ -71,6 +84,21 @@ pub enum Item {
         width: f64,
         color: Color,
     },
+    Path {
+        ops: Vec<PathOp>,
+        fill: Option<Color>,
+        fill_even_odd: bool,
+        stroke: Option<(Color, f64, Option<Vec<f64>>)>,
+        clip: Option<[f64; 4]>,
+    },
+    Image {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        image_id: usize,
+        clip: Option<[f64; 4]>,
+    },
     Text {
         x: f64,
         y: f64,
@@ -90,6 +118,37 @@ impl Item {
             | Item::Text { x, y, .. } => {
                 *x += dx;
                 *y += dy;
+            }
+            Item::Image { x, y, clip, .. } => {
+                *x += dx;
+                *y += dy;
+                if let Some(c) = clip {
+                    c[0] += dx;
+                    c[1] += dy;
+                }
+            }
+            Item::Path { ops, clip, .. } => {
+                for op in ops {
+                    match op {
+                        PathOp::MoveTo(x, y) | PathOp::LineTo(x, y) => {
+                            *x += dx;
+                            *y += dy;
+                        }
+                        PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                            *x1 += dx;
+                            *y1 += dy;
+                            *x2 += dx;
+                            *y2 += dy;
+                            *x3 += dx;
+                            *y3 += dy;
+                        }
+                        PathOp::Close => {}
+                    }
+                }
+                if let Some(c) = clip {
+                    c[0] += dx;
+                    c[1] += dy;
+                }
             }
             Item::Line { x1, y1, x2, y2, .. } => {
                 *x1 += dx;
@@ -124,6 +183,15 @@ pub enum Slice {
     KeepEnd,
 }
 
+/// An overlay of `position: absolute` items anchored to a positioned box `Deco`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AbsOverlay {
+    pub items: Vec<Item>,
+    pub height: f64,
+    pub top: Len,
+    pub bottom: Len,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deco {
     pub x: f64,
@@ -133,6 +201,7 @@ pub struct Deco {
     pub colors: [Color; 4],
     pub styles: [BorderStyle; 4],
     pub radius: f64,
+    pub overlays: Vec<AbsOverlay>,
 }
 
 /// Blink's `Color::Dark()` used for inset/outset borders.
@@ -333,6 +402,7 @@ struct Pager<'a> {
     page_h: f64,
     decos: &'a [Deco],
     headers: &'a BTreeMap<usize, Vec<Slice>>,
+    footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
     pages: Vec<Vec<(u64, Item)>>,
     y: f64,
     placed: bool,
@@ -342,11 +412,17 @@ struct Pager<'a> {
 }
 
 impl<'a> Pager<'a> {
-    fn new(page_h: f64, decos: &'a [Deco], headers: &'a BTreeMap<usize, Vec<Slice>>) -> Self {
+    fn new(
+        page_h: f64,
+        decos: &'a [Deco],
+        headers: &'a BTreeMap<usize, Vec<Slice>>,
+        footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
+    ) -> Self {
         Pager {
             page_h,
             decos,
             headers,
+            footers,
             pages: vec![Vec::new()],
             y: 0.0,
             placed: false,
@@ -385,7 +461,31 @@ impl<'a> Pager<'a> {
     }
 
     fn place_content(&mut self, h: f64, items: &[Item], table: Option<usize>, allow_header: bool) {
-        if self.placed && self.y + h > self.page_h + EPS {
+        let footer_reserve = if allow_header {
+            table
+                .and_then(|t| self.footers.get(&t))
+                .map_or(0.0, |(fh, _)| *fh)
+        } else {
+            0.0
+        };
+        if self.placed && self.y + h + footer_reserve > self.page_h + EPS {
+            if allow_header {
+                if let Some(t) = table {
+                    if let Some((_, ftr)) = self.footers.get(&t) {
+                        let ftr = ftr.clone();
+                        for s in &ftr {
+                            match s {
+                                Slice::Content { h, items, .. } => {
+                                    self.place_items(items);
+                                    self.y += h;
+                                }
+                                Slice::Gap { h, .. } => self.y += h,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
             self.new_page();
             if allow_header {
                 if let Some(t) = table {
@@ -447,6 +547,30 @@ impl<'a> Pager<'a> {
                 }
             }
         }
+        // Paint any `position: absolute` overlays anchored to this containing block on top.
+        if !deco.overlays.is_empty() {
+            let box_h = if p0 == p1 {
+                (y1 - y0).max(0.0)
+            } else {
+                (self.page_h - y0).max(0.0)
+            };
+            for ov in &deco.overlays {
+                let (target_page, base_y) = match (ov.top.resolve(box_h), ov.bottom.resolve(box_h))
+                {
+                    (Some(t), _) => (p0, y0 + t),
+                    (None, Some(b)) => (p1, (y1 - b - ov.height).max(0.0)),
+                    (None, None) => (p0, y0),
+                };
+                for it in &ov.items {
+                    let mut it = it.clone();
+                    it.translate(0.0, base_y);
+                    let ov_seq = self.next_seq();
+                    if let Some(page) = self.pages.get_mut(target_page) {
+                        page.push((ov_seq, it));
+                    }
+                }
+            }
+        }
     }
 
     fn run(mut self, slices: &[Slice]) -> PagedOutput {
@@ -489,7 +613,7 @@ impl<'a> Pager<'a> {
                     self.place_content(*h, items, *table, true);
                 }
                 Slice::Gap { h, truncate } => {
-                    if *truncate && !self.placed && !self.after_forced {
+                    if *truncate && self.page() > 0 && !self.placed && !self.after_forced {
                         continue;
                     }
                     self.y = (self.y + h).max(0.0);
@@ -553,30 +677,39 @@ struct RunStyle {
 }
 
 impl RunStyle {
-    fn from_style(s: &ComputedStyle) -> RunStyle {
+    fn from_style(s: &ComputedStyle, fonts: &FontRegistry) -> RunStyle {
         let shift = match s.vertical_align {
             VAlign::Sub => s.font_size / 5.0 + PX,
             VAlign::Super => -(s.font_size / 3.0 + PX),
             _ => 0.0,
+        };
+        let line_height = match s.line_height {
+            LineHeight::Normal => fonts.line_metrics(s.font(), s.font_size).normal_line_height,
+            LineHeight::Factor(f) => f * s.font_size,
+            LineHeight::Pt(v) => v,
         };
         RunStyle {
             font: s.font(),
             size: s.font_size,
             color: s.color,
             underline: s.underline,
-            line_height: s.line_height_pt(),
+            line_height,
             shift,
             visible: !s.visibility_hidden,
         }
     }
 
     /// (above baseline, below baseline) of this run's inline box.
-    fn extent(&self) -> (f64, f64) {
-        let lm = self.font.line_metrics(self.size);
-        let half = (self.line_height - (lm.ascent + lm.descent)) / 2.0;
+    fn extent(&self, fonts: &FontRegistry) -> (f64, f64) {
+        let lm = fonts.line_metrics(self.font, self.size);
+        let leading = self.line_height - (lm.ascent + lm.descent);
+        // Blink floors positive half-leading to whole CSS pixels (putting the
+        // extra odd pixel below the baseline rather than splitting 0.5 px).
+        let half_top = (leading / PX / 2.0).floor() * PX;
+        let half_bot = leading - half_top;
         (
-            lm.ascent + half - self.shift,
-            lm.descent + half + self.shift,
+            lm.ascent + half_top - self.shift,
+            lm.descent + half_bot + self.shift,
         )
     }
 }
@@ -651,7 +784,7 @@ impl Inline {
         }
     }
 
-    fn push_word(&mut self, word: &str, st: usize) {
+    fn push_word(&mut self, word: &str, st: usize, fonts: &FontRegistry) {
         if word.is_empty() {
             return;
         }
@@ -670,7 +803,7 @@ impl Inline {
                 && chars.get(i + 1).is_some_and(|c| c.is_alphabetic());
             if is_break {
                 let part: String = chars.get(start..=i).unwrap_or(&[]).iter().collect();
-                let w = font.text_width(&part, size);
+                let w = fonts.text_width(font, &part, size);
                 self.pieces.push(Piece::Word { text: part, w, st });
                 self.pieces.push(Piece::Opportunity);
                 start = i + 1;
@@ -678,15 +811,15 @@ impl Inline {
         }
         let part: String = chars.get(start..).unwrap_or(&[]).iter().collect();
         if !part.is_empty() {
-            let w = font.text_width(&part, size);
+            let w = fonts.text_width(font, &part, size);
             self.pieces.push(Piece::Word { text: part, w, st });
         }
         self.last_space = false;
     }
 
-    fn push_text(&mut self, text: &str, cs: &ComputedStyle) {
-        let st = self.run_id(RunStyle::from_style(cs));
-        let space_w = cs.font().byte_width(b' ', cs.font_size);
+    fn push_text(&mut self, text: &str, cs: &ComputedStyle, fonts: &FontRegistry) {
+        let st = self.run_id(RunStyle::from_style(cs, fonts));
+        let space_w = fonts.char_width(cs.font(), ' ', cs.font_size);
         let text: String = match cs.text_transform {
             TextTransform::None => text.to_string(),
             TextTransform::Upper => text.to_uppercase(),
@@ -710,7 +843,7 @@ impl Inline {
         for c in text.chars() {
             if c == '\u{ad}' || c == '\u{200b}' {
                 if c == '\u{200b}' {
-                    self.push_word(&std::mem::take(&mut word), st);
+                    self.push_word(&std::mem::take(&mut word), st, fonts);
                     self.pieces.push(Piece::Opportunity);
                 }
                 continue;
@@ -720,7 +853,7 @@ impl Inline {
                 word.push(c);
                 continue;
             }
-            self.push_word(&std::mem::take(&mut word), st);
+            self.push_word(&std::mem::take(&mut word), st, fonts);
             if ws.collapses() {
                 if c == '\n' && ws == WhiteSpace::PreLine {
                     self.pieces.push(Piece::Break);
@@ -751,7 +884,7 @@ impl Inline {
                 self.last_space = false;
             }
         }
-        self.push_word(&word, st);
+        self.push_word(&word, st, fonts);
     }
 }
 
@@ -776,6 +909,7 @@ struct Row {
     node: NodeId,
     cells: Vec<Cell>,
     header: bool,
+    footer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -924,12 +1058,19 @@ fn distribute_columns(
 pub struct LayoutEngine<'a> {
     doc: &'a Document,
     styles: &'a [ComputedStyle],
+    fonts: &'a FontRegistry,
+    base_dir: Option<&'a Path>,
     pub decos: Vec<Deco>,
     pub headers: BTreeMap<usize, Vec<Slice>>,
+    pub footers: BTreeMap<usize, (f64, Vec<Slice>)>,
+    pub images: Vec<DecodedImage>,
+    image_cache: BTreeMap<String, Option<usize>>,
     next_table: usize,
     intrinsic_cache: BTreeMap<NodeId, (f64, f64)>,
     marker: Option<Marker>,
     depth: usize,
+    /// Stack of containing-block `(deco_id, box_x, box_w)` for `position: absolute`.
+    cb_stack: Vec<(usize, f64, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -939,16 +1080,200 @@ struct Forced {
 }
 
 impl<'a> LayoutEngine<'a> {
-    pub fn new(doc: &'a Document, styles: &'a [ComputedStyle]) -> Self {
+    pub fn new(
+        doc: &'a Document,
+        styles: &'a [ComputedStyle],
+        fonts: &'a FontRegistry,
+        base_dir: Option<&'a Path>,
+    ) -> Self {
         LayoutEngine {
             doc,
             styles,
+            fonts,
+            base_dir,
             decos: Vec::new(),
             headers: BTreeMap::new(),
+            footers: BTreeMap::new(),
+            images: Vec::new(),
+            image_cache: BTreeMap::new(),
             next_table: 0,
             intrinsic_cache: BTreeMap::new(),
             marker: None,
             depth: 0,
+            cb_stack: Vec::new(),
+        }
+    }
+
+    fn is_replaced(&self, id: NodeId) -> bool {
+        matches!(self.doc.element_name(id), Some("img" | "svg"))
+    }
+
+    fn load_image(&mut self, node: NodeId) -> Option<(usize, u32, u32)> {
+        let src = self.doc.attr(node, "src")?.trim().to_string();
+        if src.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.image_cache.get(&src) {
+            let idx = (*cached)?;
+            let img = self.images.get(idx)?;
+            return Some((idx, img.width, img.height));
+        }
+        let decoded = images::load_image_src(&src, self.base_dir);
+        match decoded {
+            Some(img) => {
+                let idx = self.images.len();
+                let (w, h) = (img.width, img.height);
+                self.images.push(img);
+                self.image_cache.insert(src, Some(idx));
+                Some((idx, w, h))
+            }
+            None => {
+                self.image_cache.insert(src, None);
+                None
+            }
+        }
+    }
+
+    fn parse_html_dim_pt(&self, node: NodeId, attr: &str) -> Option<f64> {
+        let raw = self.doc.attr(node, attr)?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Ok(n) = raw.parse::<f64>() {
+            return (n.is_finite() && n >= 0.0).then_some(n * PX);
+        }
+        match crate::values::parse_length(raw, 12.0, 12.0) {
+            Some(Len::Pt(pt)) if pt >= 0.0 => Some(pt),
+            _ => None,
+        }
+    }
+
+    /// Resolve content-box `(width, height)` in pt for an `<img>` or `<svg>`.
+    fn replaced_content_size(
+        &mut self,
+        node: NodeId,
+        cs: &ComputedStyle,
+        avail_w: f64,
+    ) -> (f64, f64) {
+        let name = self.doc.element_name(node).unwrap_or("");
+        let (intr_w, intr_h) = if name == "svg" {
+            svg::svg_intrinsic_size(self.doc, node)
+        } else if let Some((_, iw, ih)) = self.load_image(node) {
+            (f64::from(iw) * PX, f64::from(ih) * PX)
+        } else {
+            (0.0, 0.0)
+        };
+
+        let frame_h =
+            cs.padding_side(1, avail_w) + cs.padding_side(3, avail_w) + cs.bw(1) + cs.bw(3);
+        let frame_v =
+            cs.padding_side(0, avail_w) + cs.padding_side(2, avail_w) + cs.bw(0) + cs.bw(2);
+
+        let css_w = cs.width.resolve(avail_w).map(|w| {
+            if cs.border_box {
+                (w - frame_h).max(0.0)
+            } else {
+                w.max(0.0)
+            }
+        });
+        let css_h = match cs.height {
+            Len::Pt(h) => Some(if cs.border_box {
+                (h - frame_v).max(0.0)
+            } else {
+                h.max(0.0)
+            }),
+            _ => None,
+        };
+        let attr_w = self.parse_html_dim_pt(node, "width");
+        let attr_h = self.parse_html_dim_pt(node, "height");
+        let spec_w = css_w.or(attr_w);
+        let spec_h = css_h.or(attr_h);
+
+        let (mut w, mut h) = match (spec_w, spec_h) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => {
+                if intr_w > 0.0 && intr_h > 0.0 {
+                    (w, w * intr_h / intr_w)
+                } else {
+                    (w, intr_h)
+                }
+            }
+            (None, Some(h)) => {
+                if intr_w > 0.0 && intr_h > 0.0 {
+                    (h * intr_w / intr_h, h)
+                } else {
+                    (intr_w, h)
+                }
+            }
+            (None, None) => (intr_w, intr_h),
+        };
+
+        if let Some(mx) = cs.max_width.resolve(avail_w) {
+            let max_cw = if cs.border_box {
+                (mx - frame_h).max(0.0)
+            } else {
+                mx.max(0.0)
+            };
+            if w > max_cw && w > 0.0 {
+                if spec_h.is_none() && h > 0.0 {
+                    h *= max_cw / w;
+                }
+                w = max_cw;
+            }
+        }
+        if let Len::Pt(mxh) = cs.max_height {
+            let max_ch = if cs.border_box {
+                (mxh - frame_v).max(0.0)
+            } else {
+                mxh.max(0.0)
+            };
+            if h > max_ch && h > 0.0 {
+                if spec_w.is_none() && w > 0.0 {
+                    w *= max_ch / h;
+                }
+                h = max_ch;
+            }
+        }
+
+        (w.max(0.0), h.max(0.0))
+    }
+
+    /// Emit items for a replaced `<img>` or `<svg>` inside content rect `(x, y, w, h)`.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_replaced_content(
+        &mut self,
+        node: NodeId,
+        cs: &ComputedStyle,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        out: &mut Vec<Item>,
+    ) {
+        if cs.visibility_hidden || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let name = self.doc.element_name(node).unwrap_or("");
+        if name == "svg" {
+            let svg_items = svg::render_svg(self.doc, node, x, y, w, h, self.fonts, cs.color);
+            out.extend(svg_items);
+        } else if name == "img" {
+            if let Some((image_id, iw, ih)) = self.load_image(node) {
+                let (dx, dy, dw, dh) = cs.object_fit.fit_rect(x, y, w, h, iw, ih);
+                let needs_clip = matches!(
+                    cs.object_fit,
+                    images::ObjectFit::Cover | images::ObjectFit::None
+                ) && (dw > w + EPS || dh > h + EPS);
+                let clip = if needs_clip { Some([x, y, w, h]) } else { None };
+                out.push(Item::Image {
+                    x: dx,
+                    y: dy,
+                    w: dw,
+                    h: dh,
+                    image_id,
+                    clip,
+                });
+            }
         }
     }
 
@@ -993,21 +1318,97 @@ impl<'a> LayoutEngine<'a> {
         })
     }
 
-    fn new_deco(&mut self, x: f64, w: f64, s: &ComputedStyle) -> Option<usize> {
+    fn new_deco(&mut self, x: f64, w: f64, s: &ComputedStyle, force: bool) -> Option<usize> {
         let has_border = (0..4).any(|i| s.has_border(i));
-        if (s.background.is_none() && !has_border) || s.visibility_hidden {
+        if !force && ((s.background.is_none() && !has_border) || s.visibility_hidden) {
             return None;
         }
+        let visible = !s.visibility_hidden;
         self.decos.push(Deco {
             x,
             w,
-            bg: s.background,
-            widths: s.border_width,
+            bg: if visible { s.background } else { None },
+            widths: if visible { s.border_width } else { [0.0; 4] },
             colors: s.border_color,
             styles: s.border_style,
             radius: s.border_radius,
+            overlays: Vec::new(),
         });
         Some(self.decos.len() - 1)
+    }
+
+    fn is_out_of_flow(&self, id: NodeId) -> bool {
+        self.doc.element_name(id).is_some()
+            && matches!(
+                self.style(id).position,
+                Position::Absolute | Position::Fixed
+            )
+    }
+
+    fn layout_absolute(&mut self, node: NodeId) {
+        let Some(&(cb_deco, cb_x, cb_w)) = self.cb_stack.last() else {
+            return;
+        };
+        let s = self.style(node);
+        if s.display == Display::None {
+            return;
+        }
+        let ml = s.margin_side(3, cb_w);
+        let mr = s.margin_side(1, cb_w);
+        let frame_h = s.padding_side(1, cb_w) + s.padding_side(3, cb_w) + s.bw(1) + s.bw(3);
+        let to_bb = |w: f64| {
+            if s.border_box {
+                w.max(frame_h)
+            } else {
+                w + frame_h
+            }
+        };
+        let left_v = s.left.resolve(cb_w);
+        let right_v = s.right.resolve(cb_w);
+        let mut bw = match s.width.resolve(cb_w) {
+            Some(w) => to_bb(w.max(0.0)),
+            None => match (left_v, right_v) {
+                (Some(l), Some(r)) => (cb_w - l - r - ml - mr).max(0.0),
+                _ => {
+                    let (mn, mx) = self.intrinsic(node);
+                    let avail = (cb_w - ml - mr).max(0.0);
+                    mx.min(avail.max(mn))
+                }
+            },
+        };
+        if let Some(mx) = s.max_width.resolve(cb_w) {
+            bw = bw.min(to_bb(mx.max(0.0)));
+        }
+        if let Some(mn) = s.min_width.resolve(cb_w) {
+            bw = bw.max(to_bb(mn.max(0.0)));
+        }
+        let abs_x = match (left_v, right_v) {
+            (Some(l), _) => cb_x + l + ml,
+            (None, Some(r)) => cb_x + cb_w - r - mr - bw,
+            (None, None) => cb_x + ml,
+        };
+        let mut sub = Flow::default();
+        let saved_marker = self.marker.take();
+        self.layout_block(
+            node,
+            abs_x - ml,
+            bw + ml + mr,
+            &mut sub,
+            Forced {
+                bw: Some(bw),
+                bh: None,
+            },
+        );
+        self.marker = saved_marker;
+        let (items, abs_h) = self.flatten(sub);
+        if let Some(deco) = self.decos.get_mut(cb_deco) {
+            deco.overlays.push(AbsOverlay {
+                items,
+                height: abs_h,
+                top: s.top,
+                bottom: s.bottom,
+            });
+        }
     }
 
     // ------------------------------------------------------------ entry
@@ -1022,12 +1423,13 @@ impl<'a> LayoutEngine<'a> {
     }
 
     pub fn paginate(&self, slices: &[Slice], page_h: f64) -> PagedOutput {
-        Pager::new(page_h, &self.decos, &self.headers).run(slices)
+        Pager::new(page_h, &self.decos, &self.headers, &self.footers).run(slices)
     }
 
     fn flatten(&self, mut flow: Flow) -> (Vec<Item>, f64) {
         flow.flush();
-        let out = Pager::new(f64::INFINITY, &self.decos, &self.headers).run(&flow.slices);
+        let out =
+            Pager::new(f64::INFINITY, &self.decos, &self.headers, &self.footers).run(&flow.slices);
         let items = out.pages.into_iter().flatten().collect();
         (items, out.end_y)
     }
@@ -1039,6 +1441,10 @@ impl<'a> LayoutEngine<'a> {
         let mut run: Vec<NodeId> = Vec::new();
         for c in kids {
             if self.doc.element_name(c).is_some() && self.display(c) == Display::None {
+                continue;
+            }
+            if self.is_out_of_flow(c) {
+                self.layout_absolute(c);
                 continue;
             }
             if self.is_block_level(c) {
@@ -1093,7 +1499,7 @@ impl<'a> LayoutEngine<'a> {
         Some(Marker {
             text,
             style: s.list_style,
-            run: RunStyle::from_style(s),
+            run: RunStyle::from_style(s, self.fonts),
         })
     }
 
@@ -1127,6 +1533,10 @@ impl<'a> LayoutEngine<'a> {
         }
         if s.display == Display::Table {
             self.layout_table(node, x, avail_w, flow, forced);
+            return;
+        }
+        if self.is_replaced(node) {
+            self.layout_replaced_block(node, &s, x, avail_w, flow, forced);
             return;
         }
         if s.break_before {
@@ -1178,11 +1588,29 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
         }
-        let content_x = x + ml + bl + pl;
+        let rel_dx = if s.position == Position::Relative {
+            s.left
+                .resolve(avail_w)
+                .or_else(|| s.right.resolve(avail_w).map(|r| -r))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let rel_dy = if s.position == Position::Relative {
+            s.top
+                .resolve(0.0)
+                .or_else(|| s.bottom.resolve(0.0).map(|b| -b))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let box_x = x + ml + rel_dx;
+        let content_x = box_x + bl + pl;
         let content_w = (box_w - frame_h).max(0.0);
 
+        let is_cb = s.position != Position::Static || node == self.doc.body;
         let keep = s.break_inside_avoid;
-        let deco = self.new_deco(x + ml, box_w, &s);
+        let deco = self.new_deco(box_x, box_w, &s, is_cb);
         flow.add_margin(mt);
         if keep {
             flow.flush();
@@ -1231,16 +1659,33 @@ impl<'a> LayoutEngine<'a> {
         } else {
             self.marker = saved_marker.clone();
         }
+        let pushed_cb = if is_cb {
+            if let Some(d) = deco {
+                // Containing block for `position: absolute` is the padding box.
+                self.cb_stack
+                    .push((d, box_x + bl, (box_w - bl - br).max(0.0)));
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         if s.display == Display::Flex {
             self.layout_flex(node, &s, content_x, content_w, flow);
+        } else if s.display == Display::Grid {
+            self.layout_grid(node, &s, content_x, content_w, flow);
         } else {
             self.layout_children(node, content_x, content_w, flow);
+        }
+        if pushed_cb {
+            self.cb_stack.pop();
         }
         if s.display == Display::ListItem {
             // Empty list item: still paint the marker on an empty line.
             if let Some(m) = self.marker.take() {
                 let lh = m.run.line_height;
-                let (above, _) = m.run.extent();
+                let (above, _) = m.run.extent(self.fonts);
                 let items = self.marker_items(&m, content_x, above.max(0.0));
                 flow.content(lh, items, None);
             }
@@ -1274,6 +1719,17 @@ impl<'a> LayoutEngine<'a> {
         if separated_bottom {
             flow.fixed_gap(pb + bb);
         }
+        if rel_dy.abs() > 1e-6 {
+            if let Some(slice_range) = flow.slices.get_mut(start_idx..) {
+                for sl in slice_range {
+                    if let Slice::Content { items, .. } = sl {
+                        for it in items {
+                            it.translate(0.0, rel_dy);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(d) = deco {
             if flow.starts.contains(&d) {
                 flow.flush();
@@ -1290,11 +1746,87 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
+    fn layout_replaced_block(
+        &mut self,
+        node: NodeId,
+        s: &ComputedStyle,
+        x: f64,
+        avail_w: f64,
+        flow: &mut Flow,
+        forced: Forced,
+    ) {
+        if s.break_before {
+            flow.drop_margins();
+            flow.slices.push(Slice::Forced);
+        }
+        let mut ml = s.margin_side(3, avail_w);
+        let mr = s.margin_side(1, avail_w);
+        let mt = s.margin_side(0, avail_w);
+        let mb = s.margin_side(2, avail_w);
+        let (bt, br, bb, bl) = (s.bw(0), s.bw(1), s.bw(2), s.bw(3));
+        let (pt, pr, pb, pl) = (
+            s.padding_side(0, avail_w),
+            s.padding_side(1, avail_w),
+            s.padding_side(2, avail_w),
+            s.padding_side(3, avail_w),
+        );
+        let frame_h = pl + pr + bl + br;
+        let frame_v = pt + pb + bt + bb;
+        let (mut cw, mut ch) = self.replaced_content_size(node, s, (avail_w - ml - mr).max(0.0));
+        if let Some(bw) = forced.bw {
+            cw = (bw - frame_h).max(0.0);
+        }
+        if let Some(bh) = forced.bh {
+            ch = (bh - frame_v).max(0.0);
+        }
+        let box_w = cw + frame_h;
+        let box_h = ch + frame_v;
+        if forced.bw.is_none() {
+            let ml_auto = s.margin.get(3).is_some_and(|m| m.is_auto());
+            let mr_auto = s.margin.get(1).is_some_and(|m| m.is_auto());
+            let free = avail_w - box_w - ml - mr;
+            if free > 0.0 {
+                if ml_auto && mr_auto {
+                    ml = (avail_w - box_w) / 2.0;
+                } else if ml_auto {
+                    ml = avail_w - box_w - mr;
+                }
+            }
+        }
+        let bx = x + ml;
+        let mut items = Vec::new();
+        if !s.visibility_hidden {
+            if let Some(bg) = s.background {
+                push_background(&mut items, bx, 0.0, box_w, box_h, s.border_radius, bg);
+            }
+            push_borders(
+                &mut items,
+                bx,
+                0.0,
+                box_w,
+                box_h,
+                s.border_width,
+                s.border_color,
+                s.border_style,
+                s.border_radius,
+                [true; 4],
+            );
+            self.paint_replaced_content(node, s, bx + bl + pl, bt + pt, cw, ch, &mut items);
+        }
+        flow.add_margin(mt);
+        flow.content(box_h, items, None);
+        flow.add_margin(mb);
+        if s.break_after {
+            flow.drop_margins();
+            flow.slices.push(Slice::Forced);
+        }
+    }
+
     fn marker_items(&self, m: &Marker, content_x: f64, baseline: f64) -> Vec<Item> {
         let mut items = Vec::new();
         match m.style {
             ListStyle::Circle | ListStyle::Square => {
-                let space = m.run.font.byte_width(b' ', m.run.size);
+                let space = self.fonts.char_width(m.run.font, ' ', m.run.size);
                 let d = m.run.size * 0.36;
                 let cx = content_x - space - d / 2.0 - m.run.size * 0.12;
                 let cy = baseline - m.run.size * 0.27;
@@ -1326,7 +1858,7 @@ impl<'a> LayoutEngine<'a> {
                 } else {
                     m.run.font
                 };
-                let w = font.text_width(&m.text, m.run.size);
+                let w = self.fonts.text_width(font, &m.text, m.run.size);
                 items.push(Item::Text {
                     x: content_x - w,
                     y: baseline,
@@ -1351,16 +1883,24 @@ impl<'a> LayoutEngine<'a> {
                 let parent = self.doc.parent(node).unwrap_or(node);
                 let cs = self.style(parent);
                 let t = t.clone();
-                inl.push_text(&t, &cs);
+                inl.push_text(&t, &cs, self.fonts);
             }
             Some(NodeData::Element { name, .. }) => {
                 let cs = self.style(node);
                 if cs.display == Display::None {
                     return;
                 }
+                if self.is_out_of_flow(node) {
+                    self.layout_absolute(node);
+                    return;
+                }
                 if name == "br" {
                     inl.pieces.push(Piece::Break);
                     inl.last_space = true;
+                    return;
+                }
+                if name == "img" || name == "svg" {
+                    self.collect_replaced_inline(node, &cs, inl, avail_w);
                     return;
                 }
                 if cs.display == Display::InlineBlock {
@@ -1394,7 +1934,7 @@ impl<'a> LayoutEngine<'a> {
                         margin_l,
                         margin_r,
                         radius: cs.border_radius,
-                        run: RunStyle::from_style(&cs),
+                        run: RunStyle::from_style(&cs, self.fonts),
                     });
                     let b = inl.boxes.len() - 1;
                     inl.pieces.push(Piece::Open(b));
@@ -1418,6 +1958,56 @@ impl<'a> LayoutEngine<'a> {
             }
             _ => {}
         }
+    }
+
+    fn collect_replaced_inline(
+        &mut self,
+        node: NodeId,
+        cs: &ComputedStyle,
+        inl: &mut Inline,
+        avail_w: f64,
+    ) {
+        let ml = cs.margin_side(3, avail_w);
+        let mr = cs.margin_side(1, avail_w);
+        let mt = cs.margin_side(0, avail_w);
+        let mb = cs.margin_side(2, avail_w);
+        let (bt, br, bb, bl) = (cs.bw(0), cs.bw(1), cs.bw(2), cs.bw(3));
+        let (pt, pr, pb, pl) = (
+            cs.padding_side(0, avail_w),
+            cs.padding_side(1, avail_w),
+            cs.padding_side(2, avail_w),
+            cs.padding_side(3, avail_w),
+        );
+        let (cw, ch) = self.replaced_content_size(node, cs, (avail_w - ml - mr).max(0.0));
+        let box_w = cw + bl + br + pl + pr;
+        let box_h = ch + bt + bb + pt + pb;
+        let mut items = Vec::new();
+        if !cs.visibility_hidden {
+            if let Some(bg) = cs.background {
+                push_background(&mut items, ml, mt, box_w, box_h, cs.border_radius, bg);
+            }
+            push_borders(
+                &mut items,
+                ml,
+                mt,
+                box_w,
+                box_h,
+                cs.border_width,
+                cs.border_color,
+                cs.border_style,
+                cs.border_radius,
+                [true; 4],
+            );
+            self.paint_replaced_content(node, cs, ml + bl + pl, mt + bt + pt, cw, ch, &mut items);
+        }
+        let total_h = mt + box_h + mb;
+        inl.pieces.push(Piece::Atomic {
+            items,
+            w: ml + box_w + mr,
+            h: total_h,
+            baseline: total_h,
+        });
+        inl.last_space = false;
     }
 
     fn collect_atomic(&mut self, node: NodeId, cs: &ComputedStyle, inl: &mut Inline, avail_w: f64) {
@@ -1611,7 +2201,7 @@ impl<'a> LayoutEngine<'a> {
             }
             break;
         }
-        let strut = RunStyle::from_style(&ps);
+        let strut = RunStyle::from_style(&ps, self.fonts);
         let n = lines.len();
         let mut out = Vec::with_capacity(n);
         let mut open_boxes: Vec<usize> = Vec::new();
@@ -1636,13 +2226,13 @@ impl<'a> LayoutEngine<'a> {
             let is_last = li + 1 == n;
             let indent_here = if li == 0 { indent } else { 0.0 };
             // Line box metrics.
-            let (mut above, mut below) = strut.extent();
+            let (mut above, mut below) = strut.extent(self.fonts);
             for p in &pieces {
                 let ext = match p {
                     Piece::Word { st, .. } | Piece::Space { st, .. } => {
-                        inl.runs.get(*st).map(|r| r.extent())
+                        inl.runs.get(*st).map(|r| r.extent(self.fonts))
                     }
-                    Piece::Open(b) => inl.boxes.get(*b).map(|bx| bx.run.extent()),
+                    Piece::Open(b) => inl.boxes.get(*b).map(|bx| bx.run.extent(self.fonts)),
                     Piece::Atomic { h, baseline, .. } => Some((*baseline, h - baseline)),
                     _ => None,
                 };
@@ -1653,7 +2243,7 @@ impl<'a> LayoutEngine<'a> {
             }
             for b in &open_boxes {
                 if let Some(bx) = inl.boxes.get(*b) {
-                    let (a, d) = bx.run.extent();
+                    let (a, d) = bx.run.extent(self.fonts);
                     above = above.max(a);
                     below = below.max(d);
                 }
@@ -1756,7 +2346,16 @@ impl<'a> LayoutEngine<'a> {
                         if let (Some((sx, first)), Some(bx)) =
                             (box_start.remove(b), inl.boxes.get(*b))
                         {
-                            paint_inline_box(&mut bg_items, bx, sx, cx - mr, baseline, first, true);
+                            paint_inline_box(
+                                &mut bg_items,
+                                bx,
+                                sx,
+                                cx - mr,
+                                baseline,
+                                first,
+                                true,
+                                self.fonts,
+                            );
                         }
                         open_boxes.retain(|o| o != b);
                     }
@@ -1780,7 +2379,16 @@ impl<'a> LayoutEngine<'a> {
             // Boxes continuing on the next line.
             for b in &open_boxes {
                 if let (Some((sx, first)), Some(bx)) = (box_start.get(b), inl.boxes.get(*b)) {
-                    paint_inline_box(&mut bg_items, bx, *sx, cx, baseline, *first, false);
+                    paint_inline_box(
+                        &mut bg_items,
+                        bx,
+                        *sx,
+                        cx,
+                        baseline,
+                        *first,
+                        false,
+                        self.fonts,
+                    );
                 }
             }
             let mut items = bg_items;
@@ -1797,14 +2405,261 @@ impl<'a> LayoutEngine<'a> {
         out
     }
 
-    // ------------------------------------------------------------ flex
+    // ------------------------------------------------------------ grid
 
-    fn flex_items(&self, node: NodeId) -> Vec<(Option<NodeId>, Vec<NodeId>)> {
+    fn layout_grid(&mut self, node: NodeId, s: &ComputedStyle, x: f64, w: f64, flow: &mut Flow) {
         let mut items: Vec<(Option<NodeId>, Vec<NodeId>)> = Vec::new();
         let mut run: Vec<NodeId> = Vec::new();
-        for c in self.doc.children(node).iter().copied() {
+        for c in self.doc.children(node).to_vec() {
             if self.doc.element_name(c).is_some() {
                 if self.display(c) == Display::None {
+                    continue;
+                }
+                if self.is_out_of_flow(c) {
+                    self.layout_absolute(c);
+                    continue;
+                }
+                if !run.is_empty() {
+                    items.push((None, std::mem::take(&mut run)));
+                }
+                items.push((Some(c), vec![]));
+            } else if self.doc.text(c).is_some_and(|t| !t.trim().is_empty()) {
+                run.push(c);
+            }
+        }
+        if !run.is_empty() {
+            items.push((None, run));
+        }
+        if items.is_empty() {
+            return;
+        }
+
+        let tracks = if s.grid_template_columns.is_empty() {
+            vec![GridTrack::Fr(1.0)]
+        } else {
+            s.grid_template_columns.clone()
+        };
+        let ncols = tracks.len().max(1);
+        let col_gap = s.column_gap;
+        let row_gap = s.row_gap;
+        let total_gaps = col_gap * ncols.saturating_sub(1) as f64;
+        let avail = (w - total_gaps).max(0.0);
+
+        // Assign items to grid rows (respecting `grid-column: span N`).
+        struct CellPlacement {
+            col: usize,
+            span: usize,
+            el: Option<NodeId>,
+            texts: Vec<NodeId>,
+        }
+        let mut rows: Vec<Vec<CellPlacement>> = Vec::new();
+        let mut cur_row: Vec<CellPlacement> = Vec::new();
+        let mut cur_col = 0usize;
+        for (el, texts) in items {
+            let span = el
+                .map(|e| self.style(e).grid_column_span.min(ncols))
+                .unwrap_or(1)
+                .max(1);
+            if cur_col + span > ncols && !cur_row.is_empty() {
+                rows.push(std::mem::take(&mut cur_row));
+                cur_col = 0;
+            }
+            cur_row.push(CellPlacement {
+                col: cur_col,
+                span: span.min(ncols.saturating_sub(cur_col).max(1)),
+                el,
+                texts,
+            });
+            cur_col += span;
+            if cur_col >= ncols {
+                rows.push(std::mem::take(&mut cur_row));
+                cur_col = 0;
+            }
+        }
+        if !cur_row.is_empty() {
+            rows.push(cur_row);
+        }
+
+        // Compute Auto track intrinsic widths (only for single-column items in Auto tracks).
+        let mut auto_w = vec![0.0f64; ncols];
+        for r in &rows {
+            for cell in r {
+                if cell.span == 1 && matches!(tracks.get(cell.col), Some(GridTrack::Auto)) {
+                    let (_, mx) = match cell.el {
+                        Some(e) => {
+                            let cs = self.style(e);
+                            let m = cs.margin_side(1, avail) + cs.margin_side(3, avail);
+                            let (a, b) = self.intrinsic(e);
+                            (a + m, b + m)
+                        }
+                        None => self.inline_intrinsic(node, &cell.texts),
+                    };
+                    if let Some(slot) = auto_w.get_mut(cell.col) {
+                        *slot = slot.max(mx);
+                    }
+                }
+            }
+        }
+
+        // Resolve track widths.
+        let mut col_w = vec![0.0f64; ncols];
+        let mut used = 0.0f64;
+        let mut total_fr = 0.0f64;
+        let mut auto_indices = Vec::new();
+        for (i, tr) in tracks.iter().enumerate() {
+            match *tr {
+                GridTrack::Pt(pt) => {
+                    if let Some(slot) = col_w.get_mut(i) {
+                        *slot = pt;
+                    }
+                    used += pt;
+                }
+                GridTrack::Percent(pct) => {
+                    let val = (w * pct / 100.0).max(0.0);
+                    if let Some(slot) = col_w.get_mut(i) {
+                        *slot = val;
+                    }
+                    used += val;
+                }
+                GridTrack::Auto => {
+                    let val = auto_w.get(i).copied().unwrap_or(0.0);
+                    if let Some(slot) = col_w.get_mut(i) {
+                        *slot = val;
+                    }
+                    used += val;
+                    auto_indices.push(i);
+                }
+                GridTrack::Fr(f) => {
+                    total_fr += f;
+                }
+            }
+        }
+        let free = (avail - used).max(0.0);
+        if total_fr > 0.0 {
+            for (i, tr) in tracks.iter().enumerate() {
+                if let GridTrack::Fr(f) = *tr {
+                    if let Some(slot) = col_w.get_mut(i) {
+                        *slot = free * f / total_fr;
+                    }
+                }
+            }
+        } else if !auto_indices.is_empty() && free > 0.0 {
+            let each = free / auto_indices.len() as f64;
+            for i in auto_indices {
+                if let Some(slot) = col_w.get_mut(i) {
+                    *slot += each;
+                }
+            }
+        }
+
+        let mut col_x = Vec::with_capacity(ncols);
+        let mut cx = x;
+        for cw in &col_w {
+            col_x.push(cx);
+            cx += cw + col_gap;
+        }
+
+        // Lay out each grid row (pass 1 natural heights, pass 2 stretch to row height).
+        let mut first_row = true;
+        for row in rows {
+            struct LaidCell {
+                x: f64,
+                bw: f64,
+                mt: f64,
+                mb: f64,
+                el: Option<NodeId>,
+                texts: Vec<NodeId>,
+                items: Vec<Item>,
+                h: f64,
+                align: Align,
+                auto_h: bool,
+            }
+            let mut laid = Vec::with_capacity(row.len());
+            for cell in row {
+                let end = (cell.col + cell.span).min(ncols);
+                let cell_x = col_x.get(cell.col).copied().unwrap_or(x);
+                let cell_w: f64 = col_w.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
+                    + col_gap * cell.span.saturating_sub(1) as f64;
+                let (ml, mr, mt, mb, align, auto_h) = match cell.el {
+                    Some(e) => {
+                        let cs = self.style(e);
+                        (
+                            cs.margin_side(3, cell_w),
+                            cs.margin_side(1, cell_w),
+                            cs.margin_side(0, cell_w),
+                            cs.margin_side(2, cell_w),
+                            cs.align_self.unwrap_or(s.align_items),
+                            cs.height.is_auto(),
+                        )
+                    }
+                    None => (0.0, 0.0, 0.0, 0.0, s.align_items, true),
+                };
+                let bw = (cell_w - ml - mr).max(0.0);
+                let ix = cell_x + ml;
+                let (items, h) = self.layout_flex_item(node, cell.el, &cell.texts, ix, bw, None);
+                laid.push(LaidCell {
+                    x: ix,
+                    bw,
+                    mt,
+                    mb,
+                    el: cell.el,
+                    texts: cell.texts,
+                    items,
+                    h,
+                    align,
+                    auto_h,
+                });
+            }
+            let row_h = laid.iter().map(|c| c.h).fold(0.0f64, f64::max);
+            let mut row_items = Vec::new();
+            for c in laid {
+                let (items, h) = if c.align == Align::Stretch && c.auto_h && c.h + EPS < row_h {
+                    match c.el {
+                        Some(_) => {
+                            let target_bb = (row_h - c.mt - c.mb).max(0.0);
+                            self.layout_flex_item(node, c.el, &c.texts, c.x, c.bw, Some(target_bb))
+                        }
+                        None => (c.items, c.h),
+                    }
+                } else {
+                    (c.items, c.h)
+                };
+                let dy = match c.align {
+                    Align::Center => (row_h - h) / 2.0,
+                    Align::End => row_h - h,
+                    _ => 0.0,
+                };
+                for mut it in items {
+                    it.translate(0.0, dy);
+                    row_items.push(it);
+                }
+            }
+            if !first_row {
+                flow.fixed_gap(row_gap);
+            }
+            first_row = false;
+            flow.content(row_h, row_items, None);
+        }
+    }
+
+    // ------------------------------------------------------------ flex
+
+    fn flex_items(
+        &mut self,
+        node: NodeId,
+        collect_abs: bool,
+    ) -> Vec<(Option<NodeId>, Vec<NodeId>)> {
+        let mut items: Vec<(Option<NodeId>, Vec<NodeId>)> = Vec::new();
+        let mut run: Vec<NodeId> = Vec::new();
+        for c in self.doc.children(node).to_vec() {
+            if self.doc.element_name(c).is_some() {
+                if self.display(c) == Display::None {
+                    continue;
+                }
+                if self.is_out_of_flow(c) {
+                    if collect_abs {
+                        self.layout_absolute(c);
+                    }
                     continue;
                 }
                 if !run.is_empty() {
@@ -1822,7 +2677,7 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn layout_flex(&mut self, node: NodeId, s: &ComputedStyle, x: f64, w: f64, flow: &mut Flow) {
-        let items = self.flex_items(node);
+        let items = self.flex_items(node, true);
         if s.flex_column {
             let mut first = true;
             for (el, texts) in items {
@@ -2220,7 +3075,7 @@ impl<'a> LayoutEngine<'a> {
         let mut captions: Vec<NodeId> = Vec::new();
         let mut seen_head = false;
         let mut seen_foot = false;
-        let make_row = |tr: NodeId, header: bool| -> Row {
+        let make_row = |tr: NodeId, header: bool, footer: bool| -> Row {
             let mut cells = Vec::new();
             let mut col = 0usize;
             for c in self.doc.element_children(tr) {
@@ -2240,6 +3095,7 @@ impl<'a> LayoutEngine<'a> {
                 node: tr,
                 cells,
                 header,
+                footer,
             }
         };
         for c in self.doc.element_children(table) {
@@ -2249,7 +3105,7 @@ impl<'a> LayoutEngine<'a> {
                     seen_head = true;
                     for tr in self.doc.element_children(c) {
                         if self.display(tr) != Display::None {
-                            head.push(make_row(tr, true));
+                            head.push(make_row(tr, true, false));
                         }
                     }
                 }
@@ -2257,16 +3113,16 @@ impl<'a> LayoutEngine<'a> {
                     seen_foot = true;
                     for tr in self.doc.element_children(c) {
                         if self.display(tr) != Display::None {
-                            foot.push(make_row(tr, false));
+                            foot.push(make_row(tr, false, true));
                         }
                     }
                 }
-                Display::TableRow => body.push(make_row(c, false)),
+                Display::TableRow => body.push(make_row(c, false, false)),
                 Display::None | Display::TableColumn => {}
                 _ => {
                     for tr in self.doc.element_children(c) {
                         if self.display(tr) != Display::None {
-                            body.push(make_row(tr, false));
+                            body.push(make_row(tr, false, false));
                         }
                     }
                 }
@@ -2614,7 +3470,7 @@ impl<'a> LayoutEngine<'a> {
         } else {
             ts.clone()
         };
-        let deco = self.new_deco(tx, table_w, &deco_style);
+        let deco = self.new_deco(tx, table_w, &deco_style, false);
         flow.add_margin(ts.margin_side(0, avail_w));
         flow.flush();
         if let Some(d) = deco {
@@ -2622,7 +3478,10 @@ impl<'a> LayoutEngine<'a> {
         }
         flow.fixed_gap(frame[0]);
         let header_count = rows.iter().take_while(|r| r.header).count();
+        let footer_count = rows.iter().filter(|r| r.footer).count();
         let mut header_slices: Vec<Slice> = Vec::new();
+        let mut footer_slices: Vec<Slice> = Vec::new();
+        let mut footer_h = 0.0f64;
         let total_rows = rows.len();
         let first_body = header_count;
         for (ri, row) in rows.iter().enumerate() {
@@ -2638,7 +3497,7 @@ impl<'a> LayoutEngine<'a> {
                     truncate: false,
                 });
             }
-            let is_body = !row.header;
+            let is_body = !row.header && !row.footer;
             if row.header {
                 if vs > 0.0 {
                     header_slices.push(Slice::Gap {
@@ -2652,10 +3511,25 @@ impl<'a> LayoutEngine<'a> {
                     table: None,
                 });
             }
+            if row.footer {
+                if vs > 0.0 {
+                    footer_slices.push(Slice::Gap {
+                        h: vs,
+                        truncate: false,
+                    });
+                    footer_h += vs;
+                }
+                footer_slices.push(Slice::Content {
+                    h,
+                    items: items.clone(),
+                    table: None,
+                });
+                footer_h += h;
+            }
             flow.content(
                 h,
                 items,
-                if is_body && header_count > 0 {
+                if is_body && (header_count > 0 || footer_count > 0) {
                     Some(tid)
                 } else {
                     None
@@ -2665,11 +3539,11 @@ impl<'a> LayoutEngine<'a> {
                 flow.slices.push(Slice::KeepEnd);
             }
         }
-        if header_count > 0 && first_body >= total_rows {
-            // Only header rows: KeepEnd already emitted at the last row.
-        }
         if !header_slices.is_empty() {
             self.headers.insert(tid, header_slices);
+        }
+        if !footer_slices.is_empty() {
+            self.footers.insert(tid, (footer_h, footer_slices));
         }
         if vs > 0.0 && total_rows > 0 {
             flow.slices.push(Slice::Gap {
@@ -2897,8 +3771,13 @@ impl<'a> LayoutEngine<'a> {
         if s.display == Display::Table {
             return self.table_intrinsic(node);
         }
+        if self.is_replaced(node) {
+            let (cw, _) = self.replaced_content_size(node, &s, 0.0);
+            let bb = cw + frame;
+            return (bb, bb);
+        }
         let (cmin, cmax) = if s.display == Display::Flex && !s.flex_column {
-            let items = self.flex_items(node);
+            let items = self.flex_items(node, false);
             let mut mn: f64 = 0.0;
             let mut mx: f64 = 0.0;
             let n = items.len();
@@ -2921,6 +3800,17 @@ impl<'a> LayoutEngine<'a> {
             }
             let gaps = s.column_gap * (n.saturating_sub(1)) as f64;
             (if s.flex_wrap { mn } else { mn + gaps }, mx + gaps)
+        } else if s.display == Display::Grid {
+            let ncols = s.grid_template_columns.len().max(1);
+            let gaps = s.column_gap * ncols.saturating_sub(1) as f64;
+            let mut fixed_sum = 0.0f64;
+            for tr in &s.grid_template_columns {
+                if let GridTrack::Pt(pt) = *tr {
+                    fixed_sum += pt;
+                }
+            }
+            let (cmn, cmx) = self.contents_intrinsic(node);
+            ((fixed_sum + gaps).max(cmn), (fixed_sum + gaps).max(cmx))
         } else {
             self.contents_intrinsic(node)
         };
@@ -2958,7 +3848,9 @@ impl<'a> LayoutEngine<'a> {
         let mut mn: f64 = 0.0;
         let mut mx: f64 = 0.0;
         for c in kids {
-            if self.doc.element_name(c).is_some() && self.display(c) == Display::None {
+            if self.doc.element_name(c).is_some()
+                && (self.display(c) == Display::None || self.is_out_of_flow(c))
+            {
                 continue;
             }
             if self.is_block_level(c) {
@@ -3056,6 +3948,7 @@ impl<'a> LayoutEngine<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_inline_box(
     out: &mut Vec<Item>,
     bx: &InlineBox,
@@ -3064,8 +3957,9 @@ fn paint_inline_box(
     baseline: f64,
     first: bool,
     last: bool,
+    fonts: &FontRegistry,
 ) {
-    let lm = bx.run.font.line_metrics(bx.run.size);
+    let lm = fonts.line_metrics(bx.run.font, bx.run.size);
     let top = baseline - lm.ascent - bx.pad[0] - bx.widths[0];
     let bottom = baseline + lm.descent + bx.pad[2] + bx.widths[2];
     let w = (x1 - x0).max(0.0);
@@ -3212,7 +4106,8 @@ mod tests {
                 table: Some(0),
             });
         }
-        let out = Pager::new(100.0, &decos, &headers).run(&slices);
+        let footers = BTreeMap::new();
+        let out = Pager::new(100.0, &decos, &headers, &footers).run(&slices);
         assert!(out.pages.len() >= 3);
         // The second page starts with the repeated header (no truncated gap).
         assert!(out.pages.iter().all(|p| !p.is_empty()));

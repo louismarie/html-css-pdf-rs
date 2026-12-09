@@ -45,6 +45,10 @@ enum Command {
         /// Override uniform page margin (e.g. 15mm, 0.5in, 36pt)
         #[arg(long)]
         margin: Option<String>,
+
+        /// Directory containing TrueType (.ttf) fonts to embed (searched before system font dirs)
+        #[arg(long = "font-dir")]
+        font_dir: Option<PathBuf>,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -62,6 +66,8 @@ fn build_options(
     page_size: Option<&str>,
     landscape: bool,
     margin: Option<&str>,
+    font_dir: Option<PathBuf>,
+    base_dir: Option<PathBuf>,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -85,6 +91,9 @@ fn build_options(
         opts.override_margins = true;
     }
 
+    opts.font_dir = font_dir;
+    opts.base_dir = base_dir;
+
     Ok(opts)
 }
 
@@ -104,19 +113,31 @@ fn run(cli: Cli) -> Result<(), String> {
             page_size,
             landscape,
             margin,
+            font_dir,
         }) => {
-            let html = if input.as_os_str() == "-" {
+            let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
                 io::stdin()
                     .read_to_string(&mut buf)
                     .map_err(|e| format!("failed to read stdin: {e}"))?;
-                buf
+                (buf, None)
             } else {
-                fs::read_to_string(&input)
-                    .map_err(|e| format!("failed to read {}: {e}", input.display()))?
+                let h = fs::read_to_string(&input)
+                    .map_err(|e| format!("failed to read {}: {e}", input.display()))?;
+                let dir = input
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from);
+                (h, dir)
             };
 
-            let opts = build_options(page_size.as_deref(), landscape, margin.as_deref())?;
+            let opts = build_options(
+                page_size.as_deref(),
+                landscape,
+                margin.as_deref(),
+                font_dir,
+                base_dir,
+            )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
             if let Some(parent) = output.parent() {
@@ -199,7 +220,7 @@ mod tests {
 
     #[test]
     fn parses_cli_render_options() {
-        let opts = build_options(Some("Letter"), true, Some("15mm"));
+        let opts = build_options(Some("Letter"), true, Some("15mm"), None, None);
         assert!(opts.is_ok());
         if let Ok(o) = opts {
             assert!((o.width_pt - 612.0).abs() < 0.01);
@@ -213,7 +234,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_page_size() {
-        assert!(build_options(Some("TabloidExtra"), false, None).is_err());
-        assert!(build_options(None, false, Some("bad")).is_err());
+        assert!(build_options(Some("TabloidExtra"), false, None, None, None).is_err());
+        assert!(build_options(None, false, Some("bad"), None, None).is_err());
     }
 }

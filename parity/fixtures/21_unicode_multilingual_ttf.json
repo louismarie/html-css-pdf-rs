@@ -1,0 +1,22 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Unicode Multilingual Verification</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #111827; margin: 0; line-height: 1.5; }\nh1 { font-size: 16pt; margin: 0 0 10pt 0; border-bottom: 1.5px solid #1e293b; padding-bottom: 5pt; }\ntable { width: 100%; border-collapse: collapse; margin-top: 8pt; }\nth, td { border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: left; }\nth { background: #f1f5f9; font-weight: bold; }\n.sym { margin-top: 12pt; padding: 10pt; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4pt; }\n</style></head><body>\n<h1>Multilingual Unicode &amp; Embedded TrueType Verification</h1>\n<table>\n  <thead><tr><th>Language</th><th>Sample Text (Exact UTF-8)</th></tr></thead>\n  <tbody>\n    <tr><td>French</td><td>Société Éclair — élève, façade, cœur, œuvre, « qualité certifiée »</td></tr>\n    <tr><td>German</td><td>Prüfbericht — Straße, Größe, Überprüfung, Änderung, 25°C</td></tr>\n    <tr><td>Spanish</td><td>Facturación — año, información, compañía, ¿correcto?, ¡listo!</td></tr>\n    <tr><td>Polish</td><td>Faktura VAT — Łódź, Kraków, Gdańsk, żółć, święto, łąka</td></tr>\n    <tr><td>Czech</td><td>Přehled — Příliš žluťoučký kůň úpěl ďábelské ódy</td></tr>\n    <tr><td>Greek</td><td>Αναφορά — Αλφα, Βήτα, Γάμμα, Δέλτα, Ωμέγα</td></tr>\n  </tbody>\n</table>\n<div class=\"sym\">\n  <p style=\"margin: 0 0 4pt 0;\"><strong>Currencies &amp; Punctuation:</strong> €1,250.00 · £980.50 · ¥145,000 — «quotes» • bullet</p>\n  <p style=\"margin: 0;\"><strong>Technical &amp; Status Symbols:</strong> ✓ Passed · ±0.05 mm · 12 × 8 ÷ 4 = 24</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Société Éclair",
+    "« qualité certifiée »",
+    "Straße, Größe, Überprüfung",
+    "Łódź, Kraków, Gdańsk",
+    "žluťoučký",
+    "Ωμέγα",
+    "€1,250.00",
+    "£980.50",
+    "¥145,000",
+    "✓ Passed",
+    "±0.05",
+    "× 8 ÷ 4"
+  ]
+}

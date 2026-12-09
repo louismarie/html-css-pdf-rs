@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 2,
+  "expect_vector_ops": true,
+  "skip_oracle_margin_box_text": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Master Service Statement</title><style>\n@page {\n  size: A4;\n  margin: 22mm 18mm 22mm 18mm;\n  @top-left { content: \"MASTER SERVICE STATEMENT — REF #MSA-2026\"; font-size: 8.5pt; color: #64748b; }\n  @top-right { content: \"CONFIDENTIAL\"; font-size: 8.5pt; color: #64748b; font-weight: bold; }\n  @bottom-left { content: \"Generated deterministically by html-css-pdf-rs\"; font-size: 8.5pt; color: #64748b; }\n  @bottom-right { content: \"Page \" counter(page) \" / \" counter(pages); font-size: 8.5pt; color: #334155; font-weight: bold; }\n}\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1e293b; margin: 0; line-height: 1.45; }\n.banner { position: relative; border: 1px solid #cbd5e1; border-radius: 6pt; padding: 14pt; background: #f8fafc; margin-bottom: 14pt; }\n.banner h1 { font-size: 16pt; margin: 0 0 4pt 0; color: #0f172a; }\n.banner p { margin: 0; font-size: 9.5pt; color: #475569; }\n.badge { position: absolute; top: 12pt; right: 12pt; background: #dcfce7; border: 1.5px solid #15803d; color: #166534; font-weight: bold; font-size: 9pt; padding: 4pt 10pt; border-radius: 4pt; }\n.section { border: 1px solid #e2e8f0; border-radius: 4pt; padding: 10pt 12pt; margin-bottom: 10pt; }\n.section h2 { font-size: 11.5pt; margin: 0 0 6pt 0; color: #0f172a; }\n.pb { page-break-before: always; }\n.sign-box { position: relative; border: 1px solid #94a3b8; border-radius: 6pt; padding: 14pt; height: 90pt; margin-top: 16pt; background: #ffffff; }\n.stamp { position: absolute; bottom: 10pt; right: 12pt; border: 2px solid #1d4ed8; color: #1d4ed8; font-weight: bold; font-size: 9pt; padding: 4pt 8pt; border-radius: 4pt; }\n</style></head><body>\n<div class=\"banner\">\n  <h1>Settlement Statement #ST-9021</h1>\n  <p>Account: Northwind Manufacturing GmbH — Period: Q4 2026</p>\n  <div class=\"badge\">PAID IN FULL</div>\n</div>\n<div class=\"section\">\n  <h2>1. Scope of Services</h2>\n  <p>This statement confirms full settlement of all recurring infrastructure, archival rendering, and enterprise support obligations for the fourth quarter of 2026.</p>\n</div>\n<div class=\"section\">\n  <h2>2. Payment Verification</h2>\n  <p>Wire transfer received via SEPA Instant Clearing. Remittance reference verified against invoice ledger with zero outstanding balance.</p>\n</div>\n<div class=\"pb\">\n  <div class=\"banner\">\n    <h1>Appendix A — Audit &amp; Compliance Attestation</h1>\n    <p>Deterministic archival verification record (Page 2 of 2)</p>\n    <div class=\"badge\">VERIFIED</div>\n  </div>\n  <div class=\"sign-box\">\n    <p style=\"margin: 0 0 6pt 0; font-weight: bold;\">Authorized Signatory</p>\n    <p style=\"margin: 0; color: #475569;\">Finance Operations Desk — Archival Seal Applied</p>\n    <div class=\"stamp\">SEALED #9021</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Settlement Statement #ST-9021",
+    "PAID IN FULL",
+    "VERIFIED",
+    "SEALED #9021",
+    "Page 1 / 2",
+    "Page 2 / 2"
+  ]
+}

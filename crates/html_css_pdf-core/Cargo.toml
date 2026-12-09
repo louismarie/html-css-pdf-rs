@@ -6,8 +6,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+flate2.workspace = true
+png.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+ttf-parser.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

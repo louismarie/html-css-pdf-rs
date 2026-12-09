@@ -1,0 +1,1282 @@
+//! Native inline `<svg>` vector renderer producing PDF path and text primitives.
+//!
+//! Supports `<svg width height viewBox>`, `<g transform="...">`, `<rect>`,
+//! `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<path>`
+//! (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`),
+//! and `<text>` / `<tspan>`, with presentation attributes (`fill`, `stroke`,
+//! `stroke-width`, `stroke-dasharray`, `opacity`, `fill-opacity`,
+//! `stroke-opacity`, `text-anchor`, `font-size`, `font-weight`, `font-family`).
+
+use std::f64::consts::PI;
+
+use crate::css;
+use crate::dom::{Document, NodeData, NodeId};
+use crate::fonts::{self, Family, FontKey};
+use crate::layout::{Item, PathOp};
+use crate::ttf::FontRegistry;
+use crate::values::{parse_color, parse_length, Color, Len, PX};
+
+/// Kappa constant for quarter-circle cubic Bezier approximation.
+const KAPPA: f64 = 0.552_284_749_830_793_6;
+const MAX_SVG_DEPTH: usize = 64;
+
+/// 2D affine transform `[a, b, c, d, e, f]`:
+/// `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Matrix {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+}
+
+impl Matrix {
+    const IDENTITY: Matrix = Matrix {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
+
+    fn mul(self, rhs: Matrix) -> Matrix {
+        Matrix {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+            e: self.a * rhs.e + self.c * rhs.f + self.e,
+            f: self.b * rhs.e + self.d * rhs.f + self.f,
+        }
+    }
+
+    fn apply(self, x: f64, y: f64) -> (f64, f64) {
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
+    }
+
+    fn scale_factor(self) -> f64 {
+        let sx = self.a.hypot(self.b);
+        let sy = self.c.hypot(self.d);
+        ((sx + sy) * 0.5).max(1e-6)
+    }
+
+    fn translate(tx: f64, ty: f64) -> Matrix {
+        Matrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: tx,
+            f: ty,
+        }
+    }
+
+    fn scale(sx: f64, sy: f64) -> Matrix {
+        Matrix {
+            a: sx,
+            b: 0.0,
+            c: 0.0,
+            d: sy,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    fn rotate(deg: f64, cx: f64, cy: f64) -> Matrix {
+        let rad = deg * PI / 180.0;
+        let cos = rad.cos();
+        let sin = rad.sin();
+        let r = Matrix {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            e: 0.0,
+            f: 0.0,
+        };
+        if cx == 0.0 && cy == 0.0 {
+            r
+        } else {
+            Matrix::translate(cx, cy)
+                .mul(r)
+                .mul(Matrix::translate(-cx, -cy))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SvgState {
+    transform: Matrix,
+    fill: Option<Color>,
+    stroke: Option<Color>,
+    stroke_width: f64,
+    stroke_dash: Option<Vec<f64>>,
+    opacity: f64,
+    fill_opacity: f64,
+    stroke_opacity: f64,
+    fill_even_odd: bool,
+    font_family: Family,
+    font_size: f64,
+    bold: bool,
+    italic: bool,
+    text_anchor: TextAnchor,
+    color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextAnchor {
+    Start,
+    Middle,
+    End,
+}
+
+impl Default for SvgState {
+    fn default() -> Self {
+        Self {
+            transform: Matrix::IDENTITY,
+            fill: Some(Color::BLACK),
+            stroke: None,
+            stroke_width: 1.0,
+            stroke_dash: None,
+            opacity: 1.0,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+            fill_even_odd: false,
+            font_family: Family::Sans,
+            font_size: 12.0,
+            bold: false,
+            italic: false,
+            text_anchor: TextAnchor::Start,
+            color: Color::BLACK,
+        }
+    }
+}
+
+fn blend_white(c: Color, alpha: f64) -> Color {
+    let a = alpha.clamp(0.0, 1.0);
+    Color {
+        r: c.r * a + (1.0 - a),
+        g: c.g * a + (1.0 - a),
+        b: c.b * a + (1.0 - a),
+    }
+}
+
+/// Intrinsic `(width_pt, height_pt)` of an `<svg>` element from its `width`,
+/// `height`, and `viewBox` attributes (falling back to Chromium's 300x150 px).
+pub fn svg_intrinsic_size(doc: &Document, node: NodeId) -> (f64, f64) {
+    let vb = doc.attr(node, "viewbox").and_then(parse_viewbox);
+    let attr_w = doc.attr(node, "width").and_then(parse_svg_length_pt);
+    let attr_h = doc.attr(node, "height").and_then(parse_svg_length_pt);
+
+    match (attr_w, attr_h, vb) {
+        (Some(w), Some(h), _) => (w.max(0.0), h.max(0.0)),
+        (Some(w), None, Some((_, _, vbw, vbh))) if vbw > 0.0 && vbh > 0.0 => {
+            (w.max(0.0), (w * vbh / vbw).max(0.0))
+        }
+        (None, Some(h), Some((_, _, vbw, vbh))) if vbw > 0.0 && vbh > 0.0 => {
+            ((h * vbw / vbh).max(0.0), h.max(0.0))
+        }
+        (None, None, Some((_, _, vbw, vbh))) if vbw > 0.0 && vbh > 0.0 => (vbw * PX, vbh * PX),
+        (Some(w), None, None) => (w.max(0.0), 150.0 * PX),
+        (None, Some(h), None) => (300.0 * PX, h.max(0.0)),
+        _ => (300.0 * PX, 150.0 * PX),
+    }
+}
+
+/// Render an `<svg>` element into native PDF `Item`s positioned inside
+/// `(box_x, box_y, box_w, box_h)` (in pt, y downwards).
+#[allow(clippy::too_many_arguments)]
+pub fn render_svg(
+    doc: &Document,
+    svg_node: NodeId,
+    box_x: f64,
+    box_y: f64,
+    box_w: f64,
+    box_h: f64,
+    fonts: &FontRegistry,
+    inherited_color: Color,
+) -> Vec<Item> {
+    if box_w <= 0.0 || box_h <= 0.0 {
+        return Vec::new();
+    }
+
+    let vb = doc.attr(svg_node, "viewbox").and_then(parse_viewbox);
+    let root_m = match vb {
+        Some((vx, vy, vw, vh)) if vw > 0.0 && vh > 0.0 => {
+            // Standard SVG preserveAspectRatio="xMidYMid meet"
+            let scale = (box_w / vw).min(box_h / vh);
+            let tx = box_x + (box_w - vw * scale) * 0.5 - vx * scale;
+            let ty = box_y + (box_h - vh * scale) * 0.5 - vy * scale;
+            Matrix {
+                a: scale,
+                b: 0.0,
+                c: 0.0,
+                d: scale,
+                e: tx,
+                f: ty,
+            }
+        }
+        _ => Matrix {
+            a: PX,
+            b: 0.0,
+            c: 0.0,
+            d: PX,
+            e: box_x,
+            f: box_y,
+        },
+    };
+
+    let mut state = SvgState {
+        transform: root_m,
+        color: inherited_color,
+        ..SvgState::default()
+    };
+    apply_presentation_attrs(doc, svg_node, &mut state);
+
+    let clip = Some([box_x, box_y, box_w, box_h]);
+    let mut items = Vec::new();
+    for &child in doc.children(svg_node) {
+        render_node(doc, child, &state, clip, fonts, &mut items, 0);
+    }
+    items
+}
+
+fn render_node(
+    doc: &Document,
+    node: NodeId,
+    parent_state: &SvgState,
+    clip: Option<[f64; 4]>,
+    fonts: &FontRegistry,
+    out: &mut Vec<Item>,
+    depth: usize,
+) {
+    if depth > MAX_SVG_DEPTH {
+        return;
+    }
+    let Some(name) = doc.element_name(node) else {
+        return;
+    };
+    if matches!(
+        name,
+        "defs"
+            | "style"
+            | "title"
+            | "desc"
+            | "metadata"
+            | "clippath"
+            | "mask"
+            | "lineargradient"
+            | "radialgradient"
+    ) {
+        return;
+    }
+    if doc
+        .attr(node, "display")
+        .is_some_and(|d| d.trim().eq_ignore_ascii_case("none"))
+    {
+        return;
+    }
+
+    let mut state = parent_state.clone();
+    apply_presentation_attrs(doc, node, &mut state);
+    if let Some(tf) = doc.attr(node, "transform") {
+        let local = parse_transform(tf);
+        state.transform = state.transform.mul(local);
+    }
+
+    match name {
+        "g" | "svg" | "a" => {
+            for &child in doc.children(node) {
+                render_node(doc, child, &state, clip, fonts, out, depth + 1);
+            }
+        }
+        "rect" => {
+            let x = attr_num(doc, node, "x").unwrap_or(0.0);
+            let y = attr_num(doc, node, "y").unwrap_or(0.0);
+            let w = attr_num(doc, node, "width").unwrap_or(0.0);
+            let h = attr_num(doc, node, "height").unwrap_or(0.0);
+            if w > 0.0 && h > 0.0 {
+                let rx_opt = attr_num(doc, node, "rx");
+                let ry_opt = attr_num(doc, node, "ry");
+                let rx = rx_opt.or(ry_opt).unwrap_or(0.0).clamp(0.0, w * 0.5);
+                let ry = ry_opt.or(rx_opt).unwrap_or(0.0).clamp(0.0, h * 0.5);
+                let ops = build_rect_ops(x, y, w, h, rx, ry);
+                emit_path(ops, &state, clip, out);
+            }
+        }
+        "circle" => {
+            let cx = attr_num(doc, node, "cx").unwrap_or(0.0);
+            let cy = attr_num(doc, node, "cy").unwrap_or(0.0);
+            let r = attr_num(doc, node, "r").unwrap_or(0.0);
+            if r > 0.0 {
+                let ops = build_ellipse_ops(cx, cy, r, r);
+                emit_path(ops, &state, clip, out);
+            }
+        }
+        "ellipse" => {
+            let cx = attr_num(doc, node, "cx").unwrap_or(0.0);
+            let cy = attr_num(doc, node, "cy").unwrap_or(0.0);
+            let rx = attr_num(doc, node, "rx").unwrap_or(0.0);
+            let ry = attr_num(doc, node, "ry").unwrap_or(0.0);
+            if rx > 0.0 && ry > 0.0 {
+                let ops = build_ellipse_ops(cx, cy, rx, ry);
+                emit_path(ops, &state, clip, out);
+            }
+        }
+        "line" => {
+            let x1 = attr_num(doc, node, "x1").unwrap_or(0.0);
+            let y1 = attr_num(doc, node, "y1").unwrap_or(0.0);
+            let x2 = attr_num(doc, node, "x2").unwrap_or(0.0);
+            let y2 = attr_num(doc, node, "y2").unwrap_or(0.0);
+            let ops = vec![PathOp::MoveTo(x1, y1), PathOp::LineTo(x2, y2)];
+            let mut line_state = state.clone();
+            line_state.fill = None;
+            emit_path(ops, &line_state, clip, out);
+        }
+        "polyline" | "polygon" => {
+            if let Some(pts_str) = doc.attr(node, "points") {
+                let nums = parse_number_list(pts_str);
+                if nums.len() >= 4 {
+                    let mut ops = Vec::with_capacity(nums.len() / 2 + 1);
+                    for (idx, &[px, py]) in nums.as_chunks::<2>().0.iter().enumerate() {
+                        if idx == 0 {
+                            ops.push(PathOp::MoveTo(px, py));
+                        } else {
+                            ops.push(PathOp::LineTo(px, py));
+                        }
+                    }
+                    if name == "polygon" {
+                        ops.push(PathOp::Close);
+                    }
+                    emit_path(ops, &state, clip, out);
+                }
+            }
+        }
+        "path" => {
+            if let Some(d) = doc.attr(node, "d") {
+                let ops = parse_path_d(d);
+                if !ops.is_empty() {
+                    emit_path(ops, &state, clip, out);
+                }
+            }
+        }
+        "text" => {
+            let x = attr_num(doc, node, "x").unwrap_or(0.0);
+            let y = attr_num(doc, node, "y").unwrap_or(0.0);
+            let dx = attr_num(doc, node, "dx").unwrap_or(0.0);
+            let dy = attr_num(doc, node, "dy").unwrap_or(0.0);
+            let raw_text = collect_svg_text(doc, node);
+            let text = raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                if let Some(fill) = state.fill {
+                    let alpha = state.opacity * state.fill_opacity;
+                    if alpha > 0.001 {
+                        let color = if alpha < 0.999 {
+                            blend_white(fill, alpha)
+                        } else {
+                            fill
+                        };
+                        let scale = state.transform.scale_factor();
+                        let font_size = (state.font_size * scale).max(1.0);
+                        let font = FontKey {
+                            family: state.font_family,
+                            bold: state.bold,
+                            italic: state.italic,
+                        };
+                        let (mut tx, mut ty) = state.transform.apply(x + dx, y + dy);
+                        let tw = fonts.text_width(font, &text, font_size);
+                        match state.text_anchor {
+                            TextAnchor::Start => {}
+                            TextAnchor::Middle => tx -= tw * 0.5,
+                            TextAnchor::End => tx -= tw,
+                        }
+                        if let Some(db) = doc.attr(node, "dominant-baseline") {
+                            let db_low = db.trim().to_ascii_lowercase();
+                            if db_low == "middle" || db_low == "central" {
+                                ty += font_size * 0.35;
+                            } else if db_low == "hanging" || db_low == "text-before-edge" {
+                                ty += font_size * 0.78;
+                            }
+                        }
+                        out.push(Item::Text {
+                            x: tx,
+                            y: ty,
+                            font,
+                            size: font_size,
+                            color,
+                            text,
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_svg_text(doc: &Document, node: NodeId) -> String {
+    let mut out = String::new();
+    for &c in doc.children(node) {
+        match doc.node(c).map(|n| &n.data) {
+            Some(NodeData::Text(t)) => out.push_str(t),
+            Some(NodeData::Element { name, .. }) if name == "tspan" => {
+                out.push_str(&collect_svg_text(doc, c));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn emit_path(ops: Vec<PathOp>, state: &SvgState, clip: Option<[f64; 4]>, out: &mut Vec<Item>) {
+    if ops.is_empty() || state.opacity <= 0.001 {
+        return;
+    }
+    let m = state.transform;
+    let transformed: Vec<PathOp> = ops
+        .into_iter()
+        .map(|op| match op {
+            PathOp::MoveTo(x, y) => {
+                let (nx, ny) = m.apply(x, y);
+                PathOp::MoveTo(nx, ny)
+            }
+            PathOp::LineTo(x, y) => {
+                let (nx, ny) = m.apply(x, y);
+                PathOp::LineTo(nx, ny)
+            }
+            PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                let (nx1, ny1) = m.apply(x1, y1);
+                let (nx2, ny2) = m.apply(x2, y2);
+                let (nx3, ny3) = m.apply(x3, y3);
+                PathOp::CurveTo(nx1, ny1, nx2, ny2, nx3, ny3)
+            }
+            PathOp::Close => PathOp::Close,
+        })
+        .collect();
+
+    let fill = state.fill.and_then(|c| {
+        let a = state.opacity * state.fill_opacity;
+        if a <= 0.001 {
+            None
+        } else if a < 0.999 {
+            Some(blend_white(c, a))
+        } else {
+            Some(c)
+        }
+    });
+
+    let scale = m.scale_factor();
+    let stroke = state.stroke.and_then(|c| {
+        let a = state.opacity * state.stroke_opacity;
+        let sw = state.stroke_width * scale;
+        if a <= 0.001 || sw <= 0.0 {
+            None
+        } else {
+            let col = if a < 0.999 { blend_white(c, a) } else { c };
+            let dash = state
+                .stroke_dash
+                .as_ref()
+                .map(|d| d.iter().map(|v| (v * scale).max(0.1)).collect());
+            Some((col, sw, dash))
+        }
+    });
+
+    if fill.is_none() && stroke.is_none() {
+        return;
+    }
+
+    out.push(Item::Path {
+        ops: transformed,
+        fill,
+        fill_even_odd: state.fill_even_odd,
+        stroke,
+        clip,
+    });
+}
+
+fn apply_presentation_attrs(doc: &Document, node: NodeId, state: &mut SvgState) {
+    // Presentation attributes first, then inline `style="..."` overrides.
+    let attr_keys = [
+        "color",
+        "fill",
+        "stroke",
+        "stroke-width",
+        "stroke-dasharray",
+        "opacity",
+        "fill-opacity",
+        "stroke-opacity",
+        "fill-rule",
+        "font-family",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "text-anchor",
+    ];
+    for key in attr_keys {
+        if let Some(val) = doc.attr(node, key) {
+            apply_prop(key, val, state);
+        }
+    }
+    if let Some(style_str) = doc.attr(node, "style") {
+        for decl in css::parse_declarations(style_str) {
+            apply_prop(&decl.name, &decl.value, state);
+        }
+    }
+}
+
+fn apply_prop(name: &str, val: &str, state: &mut SvgState) {
+    let v = val.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("inherit") {
+        return;
+    }
+    match name {
+        "color" => {
+            if let Some(Some(c)) = parse_color(v, state.color) {
+                state.color = c;
+            }
+        }
+        "fill" => {
+            if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
+                state.fill = None;
+            } else if let Some(c) = parse_color(v, state.color) {
+                state.fill = c;
+            }
+        }
+        "stroke" => {
+            if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
+                state.stroke = None;
+            } else if let Some(c) = parse_color(v, state.color) {
+                state.stroke = c;
+            }
+        }
+        "stroke-width" => {
+            if let Some(n) = parse_svg_unit_num(v) {
+                if n >= 0.0 {
+                    state.stroke_width = n;
+                }
+            }
+        }
+        "stroke-dasharray" => {
+            if v.eq_ignore_ascii_case("none") {
+                state.stroke_dash = None;
+            } else {
+                let nums = parse_number_list(v);
+                if !nums.is_empty() && nums.iter().all(|x| *x >= 0.0) {
+                    state.stroke_dash = Some(nums);
+                }
+            }
+        }
+        "opacity" => {
+            if let Ok(a) = v.parse::<f64>() {
+                if a.is_finite() {
+                    state.opacity = (state.opacity * a.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                }
+            }
+        }
+        "fill-opacity" => {
+            if let Ok(a) = v.parse::<f64>() {
+                if a.is_finite() {
+                    state.fill_opacity = a.clamp(0.0, 1.0);
+                }
+            }
+        }
+        "stroke-opacity" => {
+            if let Ok(a) = v.parse::<f64>() {
+                if a.is_finite() {
+                    state.stroke_opacity = a.clamp(0.0, 1.0);
+                }
+            }
+        }
+        "fill-rule" => {
+            state.fill_even_odd = v.eq_ignore_ascii_case("evenodd");
+        }
+        "font-family" => {
+            state.font_family = fonts::resolve_family(v);
+        }
+        "font-size" => {
+            if let Some(n) = parse_svg_unit_num(v) {
+                if n > 0.0 {
+                    state.font_size = n;
+                }
+            }
+        }
+        "font-weight" => {
+            let l = v.to_ascii_lowercase();
+            state.bold = l == "bold" || l == "bolder" || l.parse::<f64>().is_ok_and(|w| w >= 600.0);
+        }
+        "font-style" => {
+            let l = v.to_ascii_lowercase();
+            state.italic = l == "italic" || l == "oblique";
+        }
+        "text-anchor" => {
+            state.text_anchor = match v.to_ascii_lowercase().as_str() {
+                "middle" => TextAnchor::Middle,
+                "end" => TextAnchor::End,
+                _ => TextAnchor::Start,
+            };
+        }
+        _ => {}
+    }
+}
+
+fn attr_num(doc: &Document, node: NodeId, attr: &str) -> Option<f64> {
+    doc.attr(node, attr).and_then(parse_svg_unit_num)
+}
+
+fn parse_svg_unit_num(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if let Ok(v) = s.parse::<f64>() {
+        return v.is_finite().then_some(v);
+    }
+    if let Some(num) = s.strip_suffix("px") {
+        let v: f64 = num.trim().parse().ok()?;
+        return v.is_finite().then_some(v);
+    }
+    if let Some(Len::Pt(pt)) = parse_length(s, 12.0, 12.0) {
+        return Some(pt / PX);
+    }
+    None
+}
+
+fn parse_svg_length_pt(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if let Ok(v) = s.parse::<f64>() {
+        return (v.is_finite() && v >= 0.0).then_some(v * PX);
+    }
+    match parse_length(s, 12.0, 12.0) {
+        Some(Len::Pt(pt)) if pt >= 0.0 => Some(pt),
+        _ => None,
+    }
+}
+
+fn parse_viewbox(s: &str) -> Option<(f64, f64, f64, f64)> {
+    let nums = parse_number_list(s);
+    if nums.len() >= 4 {
+        let x = nums.first().copied()?;
+        let y = nums.get(1).copied()?;
+        let w = nums.get(2).copied()?;
+        let h = nums.get(3).copied()?;
+        if w > 0.0 && h > 0.0 {
+            return Some((x, y, w, h));
+        }
+    }
+    None
+}
+
+fn parse_number_list(s: &str) -> Vec<f64> {
+    let mut out = Vec::new();
+    for tok in s.split(|c: char| c == ',' || c.is_whitespace()) {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Ok(v) = t.parse::<f64>() {
+            if v.is_finite() {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+fn parse_transform(s: &str) -> Matrix {
+    let mut result = Matrix::IDENTITY;
+    let mut rest = s;
+    while let Some(open) = rest.find('(') {
+        let fname = rest
+            .get(..open)
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches(',')
+            .trim()
+            .to_ascii_lowercase();
+        let after = rest.get(open + 1..).unwrap_or("");
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        let args = parse_number_list(after.get(..close).unwrap_or(""));
+        let step = match fname.as_str() {
+            "translate" => {
+                let tx = args.first().copied().unwrap_or(0.0);
+                let ty = args.get(1).copied().unwrap_or(0.0);
+                Matrix::translate(tx, ty)
+            }
+            "scale" => {
+                let sx = args.first().copied().unwrap_or(1.0);
+                let sy = args.get(1).copied().unwrap_or(sx);
+                Matrix::scale(sx, sy)
+            }
+            "rotate" => {
+                let deg = args.first().copied().unwrap_or(0.0);
+                let cx = args.get(1).copied().unwrap_or(0.0);
+                let cy = args.get(2).copied().unwrap_or(0.0);
+                Matrix::rotate(deg, cx, cy)
+            }
+            "skewx" => {
+                let deg = args.first().copied().unwrap_or(0.0);
+                Matrix {
+                    a: 1.0,
+                    b: 0.0,
+                    c: (deg * PI / 180.0).tan(),
+                    d: 1.0,
+                    e: 0.0,
+                    f: 0.0,
+                }
+            }
+            "skewy" => {
+                let deg = args.first().copied().unwrap_or(0.0);
+                Matrix {
+                    a: 1.0,
+                    b: (deg * PI / 180.0).tan(),
+                    c: 0.0,
+                    d: 1.0,
+                    e: 0.0,
+                    f: 0.0,
+                }
+            }
+            "matrix" if args.len() >= 6 => Matrix {
+                a: args.first().copied().unwrap_or(1.0),
+                b: args.get(1).copied().unwrap_or(0.0),
+                c: args.get(2).copied().unwrap_or(0.0),
+                d: args.get(3).copied().unwrap_or(1.0),
+                e: args.get(4).copied().unwrap_or(0.0),
+                f: args.get(5).copied().unwrap_or(0.0),
+            },
+            _ => Matrix::IDENTITY,
+        };
+        result = result.mul(step);
+        rest = after.get(close + 1..).unwrap_or("");
+    }
+    result
+}
+
+fn build_rect_ops(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> Vec<PathOp> {
+    if rx <= 1e-4 && ry <= 1e-4 {
+        return vec![
+            PathOp::MoveTo(x, y),
+            PathOp::LineTo(x + w, y),
+            PathOp::LineTo(x + w, y + h),
+            PathOp::LineTo(x, y + h),
+            PathOp::Close,
+        ];
+    }
+    let kx = rx * KAPPA;
+    let ky = ry * KAPPA;
+    let x0 = x;
+    let x1 = x + w;
+    let y0 = y;
+    let y1 = y + h;
+    vec![
+        PathOp::MoveTo(x0 + rx, y0),
+        PathOp::LineTo(x1 - rx, y0),
+        PathOp::CurveTo(x1 - rx + kx, y0, x1, y0 + ry - ky, x1, y0 + ry),
+        PathOp::LineTo(x1, y1 - ry),
+        PathOp::CurveTo(x1, y1 - ry + ky, x1 - rx + kx, y1, x1 - rx, y1),
+        PathOp::LineTo(x0 + rx, y1),
+        PathOp::CurveTo(x0 + rx - kx, y1, x0, y1 - ry + ky, x0, y1 - ry),
+        PathOp::LineTo(x0, y0 + ry),
+        PathOp::CurveTo(x0, y0 + ry - ky, x0 + rx - kx, y0, x0 + rx, y0),
+        PathOp::Close,
+    ]
+}
+
+fn build_ellipse_ops(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<PathOp> {
+    let kx = rx * KAPPA;
+    let ky = ry * KAPPA;
+    vec![
+        PathOp::MoveTo(cx + rx, cy),
+        PathOp::CurveTo(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry),
+        PathOp::CurveTo(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy),
+        PathOp::CurveTo(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry),
+        PathOp::CurveTo(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy),
+        PathOp::Close,
+    ]
+}
+
+/// Tokenizer and parser for SVG `<path d="...">` strings.
+pub fn parse_path_d(d: &str) -> Vec<PathOp> {
+    let mut ops = Vec::new();
+    let bytes = d.as_bytes();
+    let mut i = 0usize;
+
+    let mut cx = 0.0f64;
+    let mut cy = 0.0f64;
+    let mut sx = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut last_ctrl: Option<(f64, f64)> = None;
+    let mut last_cmd = b' ';
+    let mut cmd = b' ';
+
+    let skip_sep = |bytes: &[u8], idx: &mut usize| {
+        while let Some(&b) = bytes.get(*idx) {
+            if b.is_ascii_whitespace() || b == b',' {
+                *idx += 1;
+            } else {
+                break;
+            }
+        }
+    };
+
+    let parse_num = |bytes: &[u8], idx: &mut usize| -> Option<f64> {
+        skip_sep(bytes, idx);
+        let start = *idx;
+        if let Some(&b) = bytes.get(*idx) {
+            if b == b'+' || b == b'-' {
+                *idx += 1;
+            }
+        }
+        let mut has_digits = false;
+        while let Some(&b) = bytes.get(*idx) {
+            if b.is_ascii_digit() {
+                has_digits = true;
+                *idx += 1;
+            } else {
+                break;
+            }
+        }
+        if bytes.get(*idx) == Some(&b'.') {
+            *idx += 1;
+            while let Some(&b) = bytes.get(*idx) {
+                if b.is_ascii_digit() {
+                    has_digits = true;
+                    *idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if !has_digits {
+            *idx = start;
+            return None;
+        }
+        if matches!(bytes.get(*idx), Some(b'e' | b'E')) {
+            let exp_save = *idx;
+            *idx += 1;
+            if matches!(bytes.get(*idx), Some(b'+' | b'-')) {
+                *idx += 1;
+            }
+            let mut exp_digits = false;
+            while let Some(&b) = bytes.get(*idx) {
+                if b.is_ascii_digit() {
+                    exp_digits = true;
+                    *idx += 1;
+                } else {
+                    break;
+                }
+            }
+            if !exp_digits {
+                *idx = exp_save;
+            }
+        }
+        let s = std::str::from_utf8(bytes.get(start..*idx)?).ok()?;
+        let v: f64 = s.parse().ok()?;
+        v.is_finite().then_some(v)
+    };
+
+    let parse_flag = |bytes: &[u8], idx: &mut usize| -> Option<bool> {
+        skip_sep(bytes, idx);
+        match bytes.get(*idx) {
+            Some(b'0') => {
+                *idx += 1;
+                Some(false)
+            }
+            Some(b'1') => {
+                *idx += 1;
+                Some(true)
+            }
+            _ => None,
+        }
+    };
+
+    let mut steps = 0usize;
+    while i < bytes.len() && steps < 50_000 {
+        steps += 1;
+        skip_sep(bytes, &mut i);
+        let Some(&b) = bytes.get(i) else { break };
+        if b.is_ascii_alphabetic() {
+            cmd = b;
+            i += 1;
+        } else if cmd == b' ' {
+            break;
+        }
+
+        match cmd {
+            b'M' | b'm' => {
+                let (Some(x), Some(y)) = (parse_num(bytes, &mut i), parse_num(bytes, &mut i))
+                else {
+                    break;
+                };
+                if cmd == b'm' {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                sx = cx;
+                sy = cy;
+                ops.push(PathOp::MoveTo(cx, cy));
+                last_ctrl = None;
+                last_cmd = cmd;
+                // Subsequent coordinate pairs are implicit L / l.
+                cmd = if cmd == b'm' { b'l' } else { b'L' };
+            }
+            b'L' | b'l' => {
+                let (Some(x), Some(y)) = (parse_num(bytes, &mut i), parse_num(bytes, &mut i))
+                else {
+                    break;
+                };
+                if cmd == b'l' {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                ops.push(PathOp::LineTo(cx, cy));
+                last_ctrl = None;
+                last_cmd = cmd;
+            }
+            b'H' | b'h' => {
+                let Some(x) = parse_num(bytes, &mut i) else {
+                    break;
+                };
+                if cmd == b'h' {
+                    cx += x;
+                } else {
+                    cx = x;
+                }
+                ops.push(PathOp::LineTo(cx, cy));
+                last_ctrl = None;
+                last_cmd = cmd;
+            }
+            b'V' | b'v' => {
+                let Some(y) = parse_num(bytes, &mut i) else {
+                    break;
+                };
+                if cmd == b'v' {
+                    cy += y;
+                } else {
+                    cy = y;
+                }
+                ops.push(PathOp::LineTo(cx, cy));
+                last_ctrl = None;
+                last_cmd = cmd;
+            }
+            b'C' | b'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                ) else {
+                    break;
+                };
+                let (ax1, ay1, ax2, ay2, ax, ay) = if cmd == b'c' {
+                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y)
+                } else {
+                    (x1, y1, x2, y2, x, y)
+                };
+                ops.push(PathOp::CurveTo(ax1, ay1, ax2, ay2, ax, ay));
+                last_ctrl = Some((ax2, ay2));
+                cx = ax;
+                cy = ay;
+                last_cmd = cmd;
+            }
+            b'S' | b's' => {
+                let (Some(x2), Some(y2), Some(x), Some(y)) = (
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                ) else {
+                    break;
+                };
+                let (ax1, ay1) = if matches!(last_cmd, b'C' | b'c' | b'S' | b's') {
+                    if let Some((px, py)) = last_ctrl {
+                        (2.0 * cx - px, 2.0 * cy - py)
+                    } else {
+                        (cx, cy)
+                    }
+                } else {
+                    (cx, cy)
+                };
+                let (ax2, ay2, ax, ay) = if cmd == b's' {
+                    (cx + x2, cy + y2, cx + x, cy + y)
+                } else {
+                    (x2, y2, x, y)
+                };
+                ops.push(PathOp::CurveTo(ax1, ay1, ax2, ay2, ax, ay));
+                last_ctrl = Some((ax2, ay2));
+                cx = ax;
+                cy = ay;
+                last_cmd = cmd;
+            }
+            b'Q' | b'q' => {
+                let (Some(qx), Some(qy), Some(x), Some(y)) = (
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                ) else {
+                    break;
+                };
+                let (aqx, aqy, ax, ay) = if cmd == b'q' {
+                    (cx + qx, cy + qy, cx + x, cy + y)
+                } else {
+                    (qx, qy, x, y)
+                };
+                // Degree-elevate quadratic Bezier to exact cubic Bezier.
+                let c1x = cx + (2.0 / 3.0) * (aqx - cx);
+                let c1y = cy + (2.0 / 3.0) * (aqy - cy);
+                let c2x = ax + (2.0 / 3.0) * (aqx - ax);
+                let c2y = ay + (2.0 / 3.0) * (aqy - ay);
+                ops.push(PathOp::CurveTo(c1x, c1y, c2x, c2y, ax, ay));
+                last_ctrl = Some((aqx, aqy));
+                cx = ax;
+                cy = ay;
+                last_cmd = cmd;
+            }
+            b'T' | b't' => {
+                let (Some(x), Some(y)) = (parse_num(bytes, &mut i), parse_num(bytes, &mut i))
+                else {
+                    break;
+                };
+                let (aqx, aqy) = if matches!(last_cmd, b'Q' | b'q' | b'T' | b't') {
+                    if let Some((px, py)) = last_ctrl {
+                        (2.0 * cx - px, 2.0 * cy - py)
+                    } else {
+                        (cx, cy)
+                    }
+                } else {
+                    (cx, cy)
+                };
+                let (ax, ay) = if cmd == b't' {
+                    (cx + x, cy + y)
+                } else {
+                    (x, y)
+                };
+                let c1x = cx + (2.0 / 3.0) * (aqx - cx);
+                let c1y = cy + (2.0 / 3.0) * (aqy - cy);
+                let c2x = ax + (2.0 / 3.0) * (aqx - ax);
+                let c2y = ay + (2.0 / 3.0) * (aqy - ay);
+                ops.push(PathOp::CurveTo(c1x, c1y, c2x, c2y, ax, ay));
+                last_ctrl = Some((aqx, aqy));
+                cx = ax;
+                cy = ay;
+                last_cmd = cmd;
+            }
+            b'A' | b'a' => {
+                let (Some(rx), Some(ry), Some(rot), Some(large), Some(sweep), Some(x), Some(y)) = (
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_flag(bytes, &mut i),
+                    parse_flag(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                    parse_num(bytes, &mut i),
+                ) else {
+                    break;
+                };
+                let (ax, ay) = if cmd == b'a' {
+                    (cx + x, cy + y)
+                } else {
+                    (x, y)
+                };
+                arc_to_cubics(cx, cy, rx, ry, rot, large, sweep, ax, ay, &mut ops);
+                cx = ax;
+                cy = ay;
+                last_ctrl = None;
+                last_cmd = cmd;
+            }
+            b'Z' | b'z' => {
+                ops.push(PathOp::Close);
+                cx = sx;
+                cy = sy;
+                last_ctrl = None;
+                last_cmd = cmd;
+                cmd = b' ';
+            }
+            _ => {
+                break;
+            }
+        }
+    }
+
+    ops
+}
+
+/// Convert an SVG elliptical arc into one or more cubic Bezier segments (SVG
+/// 1.1 Implementation Notes F.6.5/F.6.6).
+#[allow(clippy::too_many_arguments)]
+fn arc_to_cubics(
+    x1: f64,
+    y1: f64,
+    rx_in: f64,
+    ry_in: f64,
+    phi_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+    x2: f64,
+    y2: f64,
+    out: &mut Vec<PathOp>,
+) {
+    if (x1 - x2).abs() < 1e-9 && (y1 - y2).abs() < 1e-9 {
+        return;
+    }
+    let mut rx = rx_in.abs();
+    let mut ry = ry_in.abs();
+    if rx < 1e-6 || ry < 1e-6 {
+        out.push(PathOp::LineTo(x2, y2));
+        return;
+    }
+
+    let phi = phi_deg * PI / 180.0;
+    let cos_p = phi.cos();
+    let sin_p = phi.sin();
+    let dx2 = (x1 - x2) * 0.5;
+    let dy2 = (y1 - y2) * 0.5;
+    let x1p = cos_p * dx2 + sin_p * dy2;
+    let y1p = -sin_p * dx2 + cos_p * dy2;
+
+    let rx_sq = rx * rx;
+    let ry_sq = ry * ry;
+    let x1p_sq = x1p * x1p;
+    let y1p_sq = y1p * y1p;
+    let lambda = x1p_sq / rx_sq + y1p_sq / ry_sq;
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let rx_sq = rx * rx;
+    let ry_sq = ry * ry;
+
+    let num = (rx_sq * ry_sq - rx_sq * y1p_sq - ry_sq * x1p_sq).max(0.0);
+    let den = (rx_sq * y1p_sq + ry_sq * x1p_sq).max(1e-12);
+    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+    let coef = sign * (num / den).sqrt();
+    let cxp = coef * (rx * y1p / ry);
+    let cyp = coef * (-ry * x1p / rx);
+
+    let cx = cos_p * cxp - sin_p * cyp + (x1 + x2) * 0.5;
+    let cy = sin_p * cxp + cos_p * cyp + (y1 + y2) * 0.5;
+
+    let vec_angle = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
+        let dot = ux * vx + uy * vy;
+        let len = (ux * ux + uy * uy).sqrt() * (vx * vx + vy * vy).sqrt();
+        let ang = (dot / len.max(1e-12)).clamp(-1.0, 1.0).acos();
+        if ux * vy - uy * vx < 0.0 {
+            -ang
+        } else {
+            ang
+        }
+    };
+
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+
+    let theta1 = vec_angle(1.0, 0.0, ux, uy);
+    let mut dtheta = vec_angle(ux, uy, vx, vy);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= 2.0 * PI;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += 2.0 * PI;
+    }
+
+    let segs = (dtheta.abs() / (PI * 0.5)).ceil().clamp(1.0, 16.0) as usize;
+    let delta = dtheta / segs as f64;
+    let alpha = (4.0 / 3.0) * (delta * 0.25).tan();
+
+    for k in 0..segs {
+        let t0 = theta1 + delta * k as f64;
+        let t1 = t0 + delta;
+        let (s0, c0) = t0.sin_cos();
+        let (s1, c1) = t1.sin_cos();
+
+        let p1x = c0 - alpha * s0;
+        let p1y = s0 + alpha * c0;
+        let p2x = c1 + alpha * s1;
+        let p2y = s1 - alpha * c1;
+
+        let map = |px: f64, py: f64| -> (f64, f64) {
+            let ex = rx * px;
+            let ey = ry * py;
+            (cos_p * ex - sin_p * ey + cx, sin_p * ex + cos_p * ey + cy)
+        };
+        let (ax1, ay1) = map(p1x, p1y);
+        let (ax2, ay2) = map(p2x, p2y);
+        let (ax3, ay3) = if k + 1 == segs { (x2, y2) } else { map(c1, s1) };
+        out.push(PathOp::CurveTo(ax1, ay1, ax2, ay2, ax3, ay3));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dom;
+
+    #[test]
+    fn parses_all_svg_path_commands() {
+        let ops = parse_path_d(
+            "M 10 10 L 50 10 H 80 V 40 C 80 60 60 80 40 80 Q 10 80 10 40 A 10 10 0 0 1 10 10 Z",
+        );
+        assert!(ops.len() >= 7);
+        assert!(matches!(ops.first(), Some(PathOp::MoveTo(10.0, 10.0))));
+        assert!(matches!(ops.last(), Some(PathOp::Close)));
+    }
+
+    #[test]
+    fn renders_inline_svg_shapes_and_text() {
+        let html = r##"<svg width="200" height="100" viewBox="0 0 200 100">
+            <rect x="0" y="0" width="200" height="100" rx="6" fill="#f1f5f9" stroke="#334155" stroke-width="2"/>
+            <g transform="translate(10, 10)">
+                <circle cx="20" cy="20" r="15" fill="#2563eb"/>
+                <line x1="0" y1="60" x2="180" y2="60" stroke="#94a3b8" stroke-width="1"/>
+                <polygon points="100,10 120,40 80,40" fill="#16a34a"/>
+                <text x="100" y="80" text-anchor="middle" font-size="12" fill="#0f172a">Q3 Growth</text>
+            </g>
+        </svg>"##;
+        let doc = dom::parse(html);
+        let svg_id = doc.element_children(doc.body).next().unwrap_or(0);
+        let (w, h) = svg_intrinsic_size(&doc, svg_id);
+        assert!((w - 150.0).abs() < 0.01);
+        assert!((h - 75.0).abs() < 0.01);
+        let items = render_svg(
+            &doc,
+            svg_id,
+            0.0,
+            0.0,
+            w,
+            h,
+            &FontRegistry::empty(),
+            Color::BLACK,
+        );
+        let paths = items
+            .iter()
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count();
+        let texts = items
+            .iter()
+            .filter(|i| matches!(i, Item::Text { .. }))
+            .count();
+        assert_eq!(paths, 4);
+        assert_eq!(texts, 1);
+    }
+
+    #[test]
+    fn malformed_svg_paths_and_transforms_never_panic() {
+        let _ = parse_path_d("M 10 foo L C Q A 0 0 0 9 9 nan inf ZZZ");
+        let _ = parse_transform("rotate(bad) matrix(1,2) scale() translate(");
+    }
+}
