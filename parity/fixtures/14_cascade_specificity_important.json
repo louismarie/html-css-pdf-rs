@@ -1,0 +1,16 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; }\n@media screen { .print-only { display: none; } .screen-only { display: block; } }\n@media print { .screen-only { display: none; } .print-only { color: #166534; font-weight: bold; } }\n#hero { color: #dc2626; }\n.override { color: #1d4ed8 !important; }\ntable { width: 100%; border-collapse: collapse; margin-top: 10pt; }\nth, td { border: 1px solid #94a3b8; padding: 6pt; }\ntbody tr:nth-child(even) { background: #f1f5f9; }\ntbody tr:first-child td { font-weight: bold; }\n</style></head><body>\n<h1 id=\"hero\" class=\"override\">Cascade Specificity &amp; !important</h1>\n<p class=\"screen-only\">SCREEN_ONLY_HIDDEN</p>\n<p class=\"print-only\">Visible in @media print output.</p>\n<table>\n  <thead><tr><th>#</th><th>Rule</th><th>Expected Winner</th></tr></thead>\n  <tbody>\n    <tr><td>1</td><td>#hero vs .override !important</td><td>.override !important</td></tr>\n    <tr><td>2</td><td>tbody tr:nth-child(even)</td><td>Zebra tint applied</td></tr>\n    <tr><td>3</td><td>@media screen vs @media print</td><td>Screen hidden, print shown</td></tr>\n    <tr><td>4</td><td>Inline style attribute</td><td>Highest non-important origin</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Cascade Specificity & !important",
+    "Visible in @media print output.",
+    "Zebra tint applied"
+  ],
+  "forbidden_text_snippets": [
+    "SCREEN_ONLY_HIDDEN"
+  ]
+}

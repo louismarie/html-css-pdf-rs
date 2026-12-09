@@ -1,11 +1,15 @@
 {
   "page_size": "A4",
-  "expected_pages": 2,
-  "html": "<!doctype html><html><head><style>@page { size: A4; margin: 15mm; } .pb { page-break-before: always; }</style></head><body><h1>Page One</h1><p>Summary block</p><div class=\"pb\"><h1>Page Two</h1><p>Appendix details</p></div></body></html>",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 11pt; margin: 0; color: #111; }\n.pb { page-break-before: always; }\n.after { break-after: page; border-left: 4px solid #2563eb; padding-left: 10pt; }\n</style></head><body>\n<div class=\"after\"><h1>Page One</h1><p>Executive summary block on page one.</p></div>\n<div><h1>Page Two</h1><p>Detailed findings on page two.</p></div>\n<div class=\"pb\"><h1>Page Three</h1><p>Appendix and sign-off details.</p></div>\n</body></html>",
   "expected_text_snippets": [
     "Page One",
-    "Summary block",
+    "Executive summary block",
     "Page Two",
-    "Appendix details"
+    "Page Three",
+    "Appendix and sign-off"
   ]
 }

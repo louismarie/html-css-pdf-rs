@@ -1,17 +1,87 @@
 {
   "repo": "html-css-pdf-rs",
   "upstream": "Chromium/Gotenberg & WeasyPrint (HTML/CSS Paged Media -> PDF)",
-  "oracle_cmd": "chromium --headless --print-to-pdf=out.pdf input.html",
+  "oracle_cmd": "google-chrome --headless=new --no-sandbox --no-pdf-header-footer --print-to-pdf=out.pdf input.html",
   "cases": [
     {
       "id": "01_a4_invoice_table",
-      "description": "A4 page, header, line-item table, totals box, UTF-8 accents",
+      "description": "A4 B2B invoice with header, client details, VAT line-item table, and totals box",
       "fixture": "fixtures/01_a4_invoice_table.json"
     },
     {
       "id": "02_multipage_break",
-      "description": "Multi-page document with explicit page-break-before and running content",
+      "description": "Multi-page document with explicit page-break-before and break-after",
       "fixture": "fixtures/02_multipage_break.json"
+    },
+    {
+      "id": "03_us_letter_report",
+      "description": "US Letter (612x792 pt) executive quarterly report with serif body and callout box",
+      "fixture": "fixtures/03_us_letter_report.json"
+    },
+    {
+      "id": "04_a4_landscape_schedule",
+      "description": "A4 landscape (841.89x595.28 pt) weekly production schedule table",
+      "fixture": "fixtures/04_a4_landscape_schedule.json"
+    },
+    {
+      "id": "05_purchase_order_60rows_thead",
+      "description": "60-row multi-page purchase order with repeating <thead> across continuation pages",
+      "fixture": "fixtures/05_purchase_order_60rows_thead.json"
+    },
+    {
+      "id": "06_break_inside_avoid_cards",
+      "description": "Multi-page specification cards with break-inside: avoid keeping each card intact",
+      "fixture": "fixtures/06_break_inside_avoid_cards.json"
+    },
+    {
+      "id": "07_flexbox_header_footer",
+      "description": "Flexbox header, 3-column KPI strip (flex: 1; gap), and aligned footer",
+      "fixture": "fixtures/07_flexbox_header_footer.json"
+    },
+    {
+      "id": "08_css_custom_properties_vars",
+      "description": "CSS custom properties (:root variables, var() substitution, and fallback values)",
+      "fixture": "fixtures/08_css_custom_properties_vars.json"
+    },
+    {
+      "id": "09_utf8_european_accents_currency",
+      "description": "UTF-8 European accents (éàçèêëîïôùûüœ) and currency symbols (€, £) via WinAnsi encoding",
+      "fixture": "fixtures/09_utf8_european_accents_currency.json"
+    },
+    {
+      "id": "10_nested_borders_padding_colors",
+      "description": "Nested boxes with border-box, dashed/dotted/solid borders, border-radius, hex/rgb/rgba/hsl colors",
+      "fixture": "fixtures/10_nested_borders_padding_colors.json"
+    },
+    {
+      "id": "11_colspan_financial_table",
+      "description": "Financial summary table using colspan section banners, grouped columns, and right-aligned subtotals",
+      "fixture": "fixtures/11_colspan_financial_table.json"
+    },
+    {
+      "id": "12_malformed_html_resilience",
+      "description": "Malformed HTML5 recovery: unclosed tags, implied <tbody>/<tr>, mixed case, comments, scripts",
+      "fixture": "fixtures/12_malformed_html_resilience.json"
+    },
+    {
+      "id": "13_typography_lists_monospace",
+      "description": "Typography matrix: bold/italic/mono, <pre>, text-transform, nested ordered/unordered lists, <hr>",
+      "fixture": "fixtures/13_typography_lists_monospace.json"
+    },
+    {
+      "id": "14_cascade_specificity_important",
+      "description": "CSS cascade: specificity, !important, inline styles, :nth-child(even) zebra striping, @media print",
+      "fixture": "fixtures/14_cascade_specificity_important.json"
+    },
+    {
+      "id": "15_at_page_margin_boxes_counters",
+      "description": "@page Paged Media margin boxes (@top-left, @bottom-center) with counter(page) / counter(pages)",
+      "fixture": "fixtures/15_at_page_margin_boxes_counters.json"
+    },
+    {
+      "id": "16_stress_20page_invoice_batch",
+      "description": "20-page B2B invoice batch stress fixture (20 full invoices with Flexbox headers & VAT tables)",
+      "fixture": "fixtures/16_stress_20page_invoice_batch.json"
     }
   ]
 }

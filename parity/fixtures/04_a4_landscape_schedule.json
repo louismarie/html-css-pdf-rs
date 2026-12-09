@@ -1,0 +1,15 @@
+{
+  "page_size": "A4 landscape",
+  "expected_width_pt": 841.89,
+  "expected_height_pt": 595.28,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>\n@page { size: A4 landscape; margin: 14mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #111827; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 10pt 0; color: #1e293b; }\ntable { width: 100%; border-collapse: collapse; }\nth, td { border: 1px solid #64748b; padding: 6pt; text-align: left; }\nth { background: #1e293b; color: #ffffff; }\n.ok { background: #dcfce7; color: #166534; font-weight: bold; }\n.warn { background: #fef9c3; color: #854d0e; font-weight: bold; }\n</style></head><body>\n<h1>Weekly Production Line Schedule — Week 48 (A4 Landscape)</h1>\n<table>\n  <thead><tr><th>Line</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Status</th></tr></thead>\n  <tbody>\n    <tr><td>Line A</td><td>Batch 401 (250u)</td><td>Batch 402 (300u)</td><td>Maintenance</td><td>Batch 403 (400u)</td><td>QA Audit</td><td class=\"ok\">ON TRACK</td></tr>\n    <tr><td>Line B</td><td>Batch 510 (180u)</td><td>Batch 511 (180u)</td><td>Batch 512 (220u)</td><td>Tooling Swap</td><td>Batch 513 (200u)</td><td class=\"ok\">ON TRACK</td></tr>\n    <tr><td>Line C</td><td>Calibration</td><td>Batch 601 (500u)</td><td>Batch 602 (500u)</td><td>Batch 603 (450u)</td><td>Packaging</td><td class=\"warn\">WATCH</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Weekly Production Line Schedule",
+    "A4 Landscape",
+    "Line A",
+    "ON TRACK",
+    "WATCH"
+  ]
+}

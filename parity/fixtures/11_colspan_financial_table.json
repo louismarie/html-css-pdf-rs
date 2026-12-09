@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; color: #111827; }\nh1 { font-size: 16pt; margin: 0 0 10pt 0; }\ntable { width: 100%; border-collapse: collapse; }\nth, td { border: 1px solid #4b5563; padding: 6pt 8pt; }\nth { background: #1f2937; color: #fff; }\n.section td { background: #e5e7eb; font-weight: bold; }\n.num { text-align: right; }\n.grand td { background: #dbeafe; font-weight: bold; border-top: 2px solid #1e3a8a; }\n</style></head><body>\n<h1>Consolidated Financial Statement — FY2026</h1>\n<table>\n  <thead>\n    <tr><th>Account</th><th colspan=\"2\">First Half (H1)</th><th colspan=\"2\">Second Half (H2)</th></tr>\n    <tr><th>Category</th><th class=\"num\">Q1</th><th class=\"num\">Q2</th><th class=\"num\">Q3</th><th class=\"num\">Q4</th></tr>\n  </thead>\n  <tbody>\n    <tr class=\"section\"><td colspan=\"5\">Operating Revenue</td></tr>\n    <tr><td>Subscriptions</td><td class=\"num\">120,000</td><td class=\"num\">135,000</td><td class=\"num\">148,000</td><td class=\"num\">162,000</td></tr>\n    <tr><td>Professional Services</td><td class=\"num\">24,000</td><td class=\"num\">28,500</td><td class=\"num\">31,000</td><td class=\"num\">34,500</td></tr>\n    <tr class=\"section\"><td colspan=\"5\">Operating Expenses</td></tr>\n    <tr><td>Infrastructure</td><td class=\"num\">18,200</td><td class=\"num\">19,000</td><td class=\"num\">19,500</td><td class=\"num\">20,100</td></tr>\n    <tr class=\"grand\"><td colspan=\"3\">Annual Net Operating Income</td><td colspan=\"2\" class=\"num\">606,200 EUR</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Consolidated Financial Statement",
+    "Operating Revenue",
+    "Subscriptions",
+    "Annual Net Operating Income",
+    "606,200 EUR"
+  ]
+}

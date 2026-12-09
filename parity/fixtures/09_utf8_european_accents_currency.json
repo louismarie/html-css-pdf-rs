@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>\n@page { size: A4; margin: 20mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 11pt; color: #111; margin: 0; line-height: 1.45; }\nh1 { font-size: 16pt; border-bottom: 1px solid #333; padding-bottom: 4pt; }\ntable { width: 100%; border-collapse: collapse; margin-top: 12pt; }\nth, td { border: 1px solid #555; padding: 6pt; }\n</style></head><body>\n<h1>Relevé Financier Européen — Société Éclair &amp; Cie</h1>\n<p>Français : élève, façade, où, Noël, cœur, garçon, été, déjà, château — « qualité certifiée ».</p>\n<p>Deutsch &amp; Español: Straße, Überprüfung, Größe, año, información, café — 25°C.</p>\n<p>Entities: caf&eacute; &euro;120.00 &pound;95.50 &copy; 2026 &mdash; section &sect;4.</p>\n<table>\n  <thead><tr><th>Pays</th><th>Référence</th><th>Montant</th></tr></thead>\n  <tbody>\n    <tr><td>France</td><td>Déclaration TVA — Février</td><td>1 480,50 €</td></tr>\n    <tr><td>United Kingdom</td><td>London Office Lease</td><td>£2,350.00</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Société Éclair & Cie",
+    "façade",
+    "1 480,50 €",
+    "£2,350.00",
+    "café €120.00 £95.50"
+  ]
+}

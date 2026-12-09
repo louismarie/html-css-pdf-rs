@@ -1,0 +1,16 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1e293b; margin: 0; }\n.header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 10pt; margin-bottom: 16pt; }\n.brand { font-size: 16pt; font-weight: bold; color: #0f172a; }\n.badge { background: #dbeafe; color: #1d4ed8; padding: 4pt 8pt; border-radius: 3pt; font-weight: bold; }\n.kpis { display: flex; gap: 12pt; margin-bottom: 18pt; }\n.kpi { flex: 1; border: 1px solid #cbd5e1; padding: 10pt; background: #f8fafc; }\n.kpi .label { font-size: 8.5pt; color: #64748b; text-transform: uppercase; }\n.kpi .val { font-size: 16pt; font-weight: bold; color: #0f172a; margin-top: 4pt; }\n.footer { display: flex; justify-content: space-between; border-top: 1px solid #cbd5e1; padding-top: 8pt; margin-top: 24pt; font-size: 8.5pt; color: #64748b; }\n</style></head><body>\n<div class=\"header\">\n  <div class=\"brand\">ACME ANALYTICS</div>\n  <div class=\"badge\">MONTHLY SNAPSHOT</div>\n</div>\n<div class=\"kpis\">\n  <div class=\"kpi\"><div class=\"label\">Invoices Issued</div><div class=\"val\">1,284</div></div>\n  <div class=\"kpi\"><div class=\"label\">Net Revenue</div><div class=\"val\">184,900 EUR</div></div>\n  <div class=\"kpi\"><div class=\"label\">On-Time Rate</div><div class=\"val\">99.4%</div></div>\n</div>\n<p>Flexbox containers distribute KPI cards evenly across the full printable width while aligning header and footer elements flush to both edges.</p>\n<div class=\"footer\">\n  <span>Generated deterministically</span>\n  <span>Confidential — Internal Distribution</span>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "ACME ANALYTICS",
+    "MONTHLY SNAPSHOT",
+    "1,284",
+    "184,900 EUR",
+    "99.4%",
+    "Confidential"
+  ]
+}

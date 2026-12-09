@@ -254,6 +254,8 @@ name = "html_css_pdf-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "html_css_pdf-core",
+ "serde_json",
 ]
 
 [[package]]

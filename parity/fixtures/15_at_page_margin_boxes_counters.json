@@ -1,0 +1,16 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 2,
+  "expect_vector_ops": true,
+  "skip_oracle_margin_box_text": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>\n@page {\n  size: A4;\n  margin: 22mm 18mm;\n  @top-left { content: \"CONFIDENTIAL SPECIFICATION\"; font-size: 8.5pt; color: #64748b; }\n  @bottom-center { content: \"Page \" counter(page) \" / \" counter(pages); font-size: 9pt; color: #334155; }\n}\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 11pt; margin: 0; color: #111; }\n.pb { page-break-before: always; }\n.box { border: 1px solid #334155; padding: 10pt; background: #f8fafc; }\n</style></head><body>\n<div class=\"box\"><h1>Section 1 — Architecture Overview</h1><p>Running headers and page counters are injected in the @page margin areas.</p></div>\n<div class=\"pb\"><div class=\"box\"><h1>Section 2 — Verification Matrix</h1><p>Second page verifies counter(page) increments to 2 of 2.</p></div></div>\n</body></html>",
+  "expected_text_snippets": [
+    "Section 1",
+    "Section 2",
+    "CONFIDENTIAL SPECIFICATION",
+    "Page 1 / 2",
+    "Page 2 / 2"
+  ]
+}

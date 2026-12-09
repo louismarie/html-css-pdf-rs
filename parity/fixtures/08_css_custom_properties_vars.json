@@ -1,0 +1,13 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><style>\n@page { size: A4; margin: 20mm; }\n:root {\n  --brand: #0d9488;\n  --brand-bg: #f0fdfa;\n  --ink: #134e4a;\n  --pad: 10pt;\n}\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: var(--ink); margin: 0; }\n.banner { background: var(--brand); color: #ffffff; padding: var(--pad); font-size: 15pt; font-weight: bold; }\n.panel { border: 2px solid var(--brand); background: var(--brand-bg); padding: var(--pad); margin-top: 12pt; }\n.fallback { border: 1px solid var(--undefined-border, #6366f1); background: var(--undefined-bg, #eef2ff); padding: var(--undefined-pad, 8pt); margin-top: 10pt; color: #312e81; }\n</style></head><body>\n<div class=\"banner\">Themed Document via CSS Custom Properties</div>\n<div class=\"panel\">This panel uses --brand, --brand-bg, and --pad inherited from :root.</div>\n<div class=\"fallback\">This panel verifies var(--missing, fallback) resolution when a variable is undefined.</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Themed Document via CSS Custom Properties",
+    "inherited from :root",
+    "fallback"
+  ]
+}

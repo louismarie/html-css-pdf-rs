@@ -1,4 +1,7 @@
 /target
 /parity/tmp
+node_modules/
+*.pdf
+*.png
 **/*.rs.bk
 .DS_Store

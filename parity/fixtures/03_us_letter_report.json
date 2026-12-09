@@ -1,0 +1,14 @@
+{
+  "page_size": "Letter",
+  "expected_width_pt": 612.0,
+  "expected_height_pt": 792.0,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Q3 Operations Report</title><style>\n@page { size: Letter; margin: 0.85in; }\nbody { font-family: Georgia, \"Times New Roman\", serif; font-size: 11pt; line-height: 1.45; color: #1c1917; margin: 0; }\nh1 { font-family: Helvetica, Arial, sans-serif; font-size: 20pt; color: #0f172a; margin-bottom: 4pt; }\n.subtitle { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #475569; margin-bottom: 16pt; }\n.callout { background: #fef3c7; border-left: 4px solid #d97706; padding: 10pt 12pt; margin: 12pt 0; }\nul { margin: 8pt 0; }\nli { margin-bottom: 4pt; }\n</style></head><body>\n<h1>Q3 Operations &amp; Reliability Report</h1>\n<p class=\"subtitle\">Prepared for Engineering Leadership — Letter Format (8.5in x 11in)</p>\n<p>During the third quarter, rendering throughput improved across all batch invoicing pipelines while reducing memory footprints by over an order of magnitude.</p>\n<div class=\"callout\"><strong>Key Highlight:</strong> Zero unplanned downtime across 1.4 million generated PDF documents.</div>\n<h2>Primary Milestones</h2>\n<ul>\n  <li>Eliminated headless browser container cold-starts in batch billing queues.</li>\n  <li>Standardized deterministic PDF 1.7 output for archival checksum verification.</li>\n  <li>Expanded automated visual and structural regression coverage.</li>\n</ul>\n</body></html>",
+  "expected_text_snippets": [
+    "Q3 Operations & Reliability Report",
+    "Letter Format",
+    "Zero unplanned downtime",
+    "Primary Milestones"
+  ]
+}

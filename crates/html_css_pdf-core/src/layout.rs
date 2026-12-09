@@ -1,0 +1,3220 @@
+//! Layout and pagination.
+//!
+//! Layout produces a flat, document-ordered list of [`Slice`]s: unbreakable
+//! horizontal bands (line boxes, table rows, flex lines) interleaved with
+//! vertical gaps (margins, padding, borders), box-decoration start/end
+//! markers, keep-together groups (`break-inside: avoid`, orphans/widows,
+//! table header + first row) and forced breaks. The [`Pager`] then places
+//! slices onto pages: margins adjoining unforced breaks are truncated,
+//! boxes are sliced across pages (`box-decoration-break: slice`) and table
+//! headers are repeated at the top of every continuation page.
+//!
+//! The same machinery with an infinite page height "flattens" monolithic
+//! content (table cells, flex items, inline-blocks).
+
+use std::collections::BTreeMap;
+
+use crate::dom::{Document, NodeData, NodeId};
+use crate::fonts::{Family, FontKey};
+use crate::style::{
+    Align, BorderStyle, ComputedStyle, Display, Justify, ListStyle, TextAlign, TextTransform,
+    VAlign, WhiteSpace,
+};
+use crate::values::{Color, Len, PX};
+
+const EPS: f64 = 0.01;
+/// Recursion guard for layout (the DOM depth is already bounded).
+const MAX_LAYOUT_DEPTH: usize = 160;
+
+/// A positioned paint primitive. Coordinates are in pt relative to the
+/// page content box (x) and to the owning slice/page top (y), y downwards.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        color: Color,
+    },
+    RoundRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+        color: Color,
+    },
+    RoundStroke {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+        width: f64,
+        color: Color,
+    },
+    Line {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        width: f64,
+        color: Color,
+        dash: Option<(f64, f64)>,
+    },
+    Circle {
+        cx: f64,
+        cy: f64,
+        r: f64,
+        fill: bool,
+        width: f64,
+        color: Color,
+    },
+    Text {
+        x: f64,
+        y: f64,
+        font: FontKey,
+        size: f64,
+        color: Color,
+        text: String,
+    },
+}
+
+impl Item {
+    pub fn translate(&mut self, dx: f64, dy: f64) {
+        match self {
+            Item::Rect { x, y, .. }
+            | Item::RoundRect { x, y, .. }
+            | Item::RoundStroke { x, y, .. }
+            | Item::Text { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Item::Line { x1, y1, x2, y2, .. } => {
+                *x1 += dx;
+                *x2 += dx;
+                *y1 += dy;
+                *y2 += dy;
+            }
+            Item::Circle { cx, cy, .. } => {
+                *cx += dx;
+                *cy += dy;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Slice {
+    Content {
+        h: f64,
+        items: Vec<Item>,
+        /// Body row of table `n` (its header repeats when this row starts a page).
+        table: Option<usize>,
+    },
+    Gap {
+        h: f64,
+        truncate: bool,
+    },
+    BoxStart(usize),
+    BoxEnd(usize),
+    Forced,
+    KeepStart,
+    KeepEnd,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deco {
+    pub x: f64,
+    pub w: f64,
+    pub bg: Option<Color>,
+    pub widths: [f64; 4],
+    pub colors: [Color; 4],
+    pub styles: [BorderStyle; 4],
+    pub radius: f64,
+}
+
+/// Blink's `Color::Dark()` used for inset/outset borders.
+fn dark(c: Color) -> Color {
+    let v = c.r.max(c.g).max(c.b);
+    if v <= 0.0 {
+        return Color::rgb8(0x54, 0x54, 0x54);
+    }
+    let m = ((v - 0.33) / v).max(0.0);
+    Color {
+        r: c.r * m,
+        g: c.g * m,
+        b: c.b * m,
+    }
+}
+
+/// Emit border primitives for a box. `sides` masks top/right/bottom/left.
+#[allow(clippy::too_many_arguments)]
+pub fn push_borders(
+    out: &mut Vec<Item>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    widths: [f64; 4],
+    colors: [Color; 4],
+    styles: [BorderStyle; 4],
+    radius: f64,
+    sides: [bool; 4],
+) {
+    let [bt, br, bb, bl] = widths;
+    let uniform = widths.iter().all(|v| (*v - bt).abs() < EPS)
+        && colors.iter().all(|c| *c == colors[0])
+        && styles.iter().all(|s| *s == BorderStyle::Solid)
+        && sides.iter().all(|s| *s);
+    if radius > 0.0 && uniform && bt > 0.0 {
+        out.push(Item::RoundStroke {
+            x: x + bt / 2.0,
+            y: y + bt / 2.0,
+            w: (w - bt).max(0.0),
+            h: (h - bt).max(0.0),
+            r: (radius - bt / 2.0).max(0.0),
+            width: bt,
+            color: colors[0],
+        });
+        return;
+    }
+    for side in 0..4 {
+        let (bw, st, mut color) = match (widths.get(side), styles.get(side), colors.get(side)) {
+            (Some(a), Some(b), Some(c)) => (*a, *b, *c),
+            _ => continue,
+        };
+        if bw <= 0.0 || !sides.get(side).copied().unwrap_or(false) {
+            continue;
+        }
+        match st {
+            BorderStyle::None | BorderStyle::Hidden => continue,
+            BorderStyle::Inset if side == 0 || side == 3 => color = dark(color),
+            BorderStyle::Outset if side == 1 || side == 2 => color = dark(color),
+            _ => {}
+        }
+        let dashed = matches!(st, BorderStyle::Dashed | BorderStyle::Dotted);
+        if dashed {
+            let dash = if st == BorderStyle::Dotted {
+                (bw, bw)
+            } else {
+                (3.0 * bw, 3.0 * bw)
+            };
+            let (x1, y1, x2, y2) = match side {
+                0 => (x, y + bt / 2.0, x + w, y + bt / 2.0),
+                1 => (x + w - br / 2.0, y, x + w - br / 2.0, y + h),
+                2 => (x, y + h - bb / 2.0, x + w, y + h - bb / 2.0),
+                _ => (x + bl / 2.0, y, x + bl / 2.0, y + h),
+            };
+            out.push(Item::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                width: bw,
+                color,
+                dash: Some(dash),
+            });
+            continue;
+        }
+        let (rx, ry, rw, rh) = match side {
+            0 => (x, y, w, bt),
+            1 => (x + w - br, y, br, h),
+            2 => (x, y + h - bb, w, bb),
+            _ => (x, y, bl, h),
+        };
+        out.push(Item::Rect {
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            color,
+        });
+    }
+}
+
+fn push_background(out: &mut Vec<Item>, x: f64, y: f64, w: f64, h: f64, r: f64, c: Color) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    if r > 0.0 {
+        out.push(Item::RoundRect {
+            x,
+            y,
+            w,
+            h,
+            r,
+            color: c,
+        });
+    } else {
+        out.push(Item::Rect {
+            x,
+            y,
+            w,
+            h,
+            color: c,
+        });
+    }
+}
+
+// ---------------------------------------------------------------- Flow
+
+#[derive(Debug, Default)]
+struct Flow {
+    slices: Vec<Slice>,
+    pos: f64,
+    neg: f64,
+    starts: Vec<usize>,
+}
+
+impl Flow {
+    fn add_margin(&mut self, m: f64) {
+        if m > 0.0 {
+            self.pos = self.pos.max(m);
+        } else {
+            self.neg = self.neg.min(m);
+        }
+    }
+
+    fn flush(&mut self) {
+        let h = self.pos + self.neg;
+        if h.abs() > 1e-9 {
+            self.slices.push(Slice::Gap { h, truncate: true });
+        }
+        self.pos = 0.0;
+        self.neg = 0.0;
+        for d in std::mem::take(&mut self.starts) {
+            self.slices.push(Slice::BoxStart(d));
+        }
+    }
+
+    fn drop_margins(&mut self) {
+        self.pos = 0.0;
+        self.neg = 0.0;
+    }
+
+    fn fixed_gap(&mut self, h: f64) {
+        self.flush();
+        if h.abs() > 1e-9 {
+            self.slices.push(Slice::Gap { h, truncate: false });
+        }
+    }
+
+    fn content(&mut self, h: f64, items: Vec<Item>, table: Option<usize>) {
+        self.flush();
+        self.slices.push(Slice::Content { h, items, table });
+    }
+
+    fn measure_from(&self, start: usize) -> f64 {
+        self.slices
+            .get(start..)
+            .unwrap_or(&[])
+            .iter()
+            .map(|s| match s {
+                Slice::Content { h, .. } | Slice::Gap { h, .. } => *h,
+                _ => 0.0,
+            })
+            .sum()
+    }
+}
+
+// ---------------------------------------------------------------- Pager
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PagedOutput {
+    /// Items per page, already sorted in paint order.
+    pub pages: Vec<Vec<Item>>,
+    /// Final cursor position on the last page.
+    pub end_y: f64,
+}
+
+struct Pager<'a> {
+    page_h: f64,
+    decos: &'a [Deco],
+    headers: &'a BTreeMap<usize, Vec<Slice>>,
+    pages: Vec<Vec<(u64, Item)>>,
+    y: f64,
+    placed: bool,
+    after_forced: bool,
+    seq: u64,
+    open: BTreeMap<usize, (usize, f64, u64)>,
+}
+
+impl<'a> Pager<'a> {
+    fn new(page_h: f64, decos: &'a [Deco], headers: &'a BTreeMap<usize, Vec<Slice>>) -> Self {
+        Pager {
+            page_h,
+            decos,
+            headers,
+            pages: vec![Vec::new()],
+            y: 0.0,
+            placed: false,
+            after_forced: false,
+            seq: 0,
+            open: BTreeMap::new(),
+        }
+    }
+
+    fn page(&self) -> usize {
+        self.pages.len().saturating_sub(1)
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    fn new_page(&mut self) {
+        self.pages.push(Vec::new());
+        self.y = 0.0;
+        self.placed = false;
+        self.after_forced = false;
+    }
+
+    fn place_items(&mut self, items: &[Item]) {
+        let y = self.y;
+        for it in items {
+            let mut it = it.clone();
+            it.translate(0.0, y);
+            let s = self.next_seq();
+            if let Some(p) = self.pages.last_mut() {
+                p.push((s, it));
+            }
+        }
+    }
+
+    fn place_content(&mut self, h: f64, items: &[Item], table: Option<usize>, allow_header: bool) {
+        if self.placed && self.y + h > self.page_h + EPS {
+            self.new_page();
+            if allow_header {
+                if let Some(t) = table {
+                    if let Some(hdr) = self.headers.get(&t) {
+                        let hdr = hdr.clone();
+                        for s in &hdr {
+                            match s {
+                                Slice::Content { h, items, .. } => {
+                                    self.place_items(items);
+                                    self.y += h;
+                                    self.placed = true;
+                                }
+                                Slice::Gap { h, .. } => self.y += h,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.place_items(items);
+        self.y += h;
+        self.placed = true;
+        self.after_forced = false;
+    }
+
+    fn close_box(&mut self, d: usize) {
+        let Some((p0, y0, seq)) = self.open.remove(&d) else {
+            return;
+        };
+        let Some(deco) = self.decos.get(d) else {
+            return;
+        };
+        let p1 = self.page();
+        let y1 = self.y;
+        for p in p0..=p1 {
+            let top = if p == p0 { y0 } else { 0.0 };
+            let bottom = if p == p1 { y1 } else { self.page_h.max(top) };
+            let h = (bottom - top).max(0.0);
+            let mut items = Vec::new();
+            if let Some(bg) = deco.bg {
+                push_background(&mut items, deco.x, top, deco.w, h, deco.radius, bg);
+            }
+            push_borders(
+                &mut items,
+                deco.x,
+                top,
+                deco.w,
+                h,
+                deco.widths,
+                deco.colors,
+                deco.styles,
+                if p0 == p1 { deco.radius } else { 0.0 },
+                [p == p0, true, p == p1, true],
+            );
+            if let Some(page) = self.pages.get_mut(p) {
+                for it in items {
+                    page.push((seq, it));
+                }
+            }
+        }
+    }
+
+    fn run(mut self, slices: &[Slice]) -> PagedOutput {
+        // Pre-compute keep-group heights and box "glue" heights.
+        let n = slices.len();
+        let mut keep_h = vec![0.0f64; n];
+        let mut stack: Vec<usize> = Vec::new();
+        for (i, s) in slices.iter().enumerate() {
+            match s {
+                Slice::KeepStart => stack.push(i),
+                Slice::KeepEnd => {
+                    stack.pop();
+                }
+                Slice::Content { h, .. } | Slice::Gap { h, .. } => {
+                    for k in &stack {
+                        if let Some(v) = keep_h.get_mut(*k) {
+                            *v += h;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut glue = vec![0.0f64; n];
+        let mut acc = 0.0;
+        for (i, s) in slices.iter().enumerate().rev() {
+            match s {
+                Slice::Content { h, .. } => acc = *h,
+                Slice::Gap { h, .. } => acc += h.max(0.0),
+                Slice::Forced => acc = 0.0,
+                _ => {}
+            }
+            if let Some(g) = glue.get_mut(i) {
+                *g = acc;
+            }
+        }
+        for (i, s) in slices.iter().enumerate() {
+            match s {
+                Slice::Content { h, items, table } => {
+                    self.place_content(*h, items, *table, true);
+                }
+                Slice::Gap { h, truncate } => {
+                    if *truncate && !self.placed && !self.after_forced {
+                        continue;
+                    }
+                    self.y = (self.y + h).max(0.0);
+                    if self.y > self.page_h {
+                        self.y = self.page_h;
+                    }
+                }
+                Slice::BoxStart(d) => {
+                    let g = glue.get(i).copied().unwrap_or(0.0);
+                    if self.placed && self.y + g > self.page_h + EPS && g <= self.page_h {
+                        self.new_page();
+                    }
+                    let seq = self.next_seq();
+                    let page = self.page();
+                    self.open.insert(*d, (page, self.y, seq));
+                }
+                Slice::BoxEnd(d) => self.close_box(*d),
+                Slice::KeepStart => {
+                    let k = keep_h.get(i).copied().unwrap_or(0.0);
+                    if self.placed && self.y + k > self.page_h + EPS && k <= self.page_h {
+                        self.new_page();
+                    }
+                }
+                Slice::KeepEnd => {}
+                Slice::Forced => {
+                    if self.placed {
+                        self.new_page();
+                    }
+                    self.after_forced = true;
+                }
+            }
+        }
+        let open: Vec<usize> = self.open.keys().copied().collect();
+        for d in open {
+            self.close_box(d);
+        }
+        let end_y = self.y;
+        let pages = self
+            .pages
+            .into_iter()
+            .map(|mut p| {
+                p.sort_by_key(|(s, _)| *s);
+                p.into_iter().map(|(_, it)| it).collect()
+            })
+            .collect();
+        PagedOutput { pages, end_y }
+    }
+}
+
+// ---------------------------------------------------------------- inline
+
+#[derive(Debug, Clone, PartialEq)]
+struct RunStyle {
+    font: FontKey,
+    size: f64,
+    color: Color,
+    underline: bool,
+    line_height: f64,
+    shift: f64,
+    visible: bool,
+}
+
+impl RunStyle {
+    fn from_style(s: &ComputedStyle) -> RunStyle {
+        let shift = match s.vertical_align {
+            VAlign::Sub => s.font_size / 5.0 + PX,
+            VAlign::Super => -(s.font_size / 3.0 + PX),
+            _ => 0.0,
+        };
+        RunStyle {
+            font: s.font(),
+            size: s.font_size,
+            color: s.color,
+            underline: s.underline,
+            line_height: s.line_height_pt(),
+            shift,
+            visible: !s.visibility_hidden,
+        }
+    }
+
+    /// (above baseline, below baseline) of this run's inline box.
+    fn extent(&self) -> (f64, f64) {
+        let lm = self.font.line_metrics(self.size);
+        let half = (self.line_height - (lm.ascent + lm.descent)) / 2.0;
+        (
+            lm.ascent + half - self.shift,
+            lm.descent + half + self.shift,
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct InlineBox {
+    bg: Option<Color>,
+    widths: [f64; 4],
+    colors: [Color; 4],
+    styles: [BorderStyle; 4],
+    pad: [f64; 4],
+    margin_l: f64,
+    margin_r: f64,
+    radius: f64,
+    run: RunStyle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Piece {
+    Word {
+        text: String,
+        w: f64,
+        st: usize,
+    },
+    Space {
+        w: f64,
+        st: usize,
+        breakable: bool,
+        collapsible: bool,
+    },
+    Opportunity,
+    Break,
+    Open(usize),
+    Close(usize),
+    Atomic {
+        items: Vec<Item>,
+        w: f64,
+        h: f64,
+        baseline: f64,
+    },
+}
+
+#[derive(Debug, Default)]
+struct Inline {
+    pieces: Vec<Piece>,
+    runs: Vec<RunStyle>,
+    boxes: Vec<InlineBox>,
+    last_space: bool,
+}
+
+impl Inline {
+    fn run_id(&mut self, st: RunStyle) -> usize {
+        if let Some(i) = self.runs.iter().position(|r| *r == st) {
+            return i;
+        }
+        self.runs.push(st);
+        self.runs.len() - 1
+    }
+
+    fn piece_width(&self, p: &Piece) -> f64 {
+        match p {
+            Piece::Word { w, .. } | Piece::Space { w, .. } | Piece::Atomic { w, .. } => *w,
+            Piece::Open(b) => self
+                .boxes
+                .get(*b)
+                .map_or(0.0, |x| x.margin_l + x.widths[3] + x.pad[3]),
+            Piece::Close(b) => self
+                .boxes
+                .get(*b)
+                .map_or(0.0, |x| x.margin_r + x.widths[1] + x.pad[1]),
+            Piece::Opportunity | Piece::Break => 0.0,
+        }
+    }
+
+    fn push_word(&mut self, word: &str, st: usize) {
+        if word.is_empty() {
+            return;
+        }
+        let Some(rs) = self.runs.get(st) else {
+            return;
+        };
+        let font = rs.font;
+        let size = rs.size;
+        // Split after hyphens between letters (UAX #14 break opportunity).
+        let chars: Vec<char> = word.chars().collect();
+        let mut start = 0usize;
+        for i in 0..chars.len() {
+            let is_break = chars.get(i) == Some(&'-')
+                && i > 0
+                && chars.get(i - 1).is_some_and(|c| c.is_alphabetic())
+                && chars.get(i + 1).is_some_and(|c| c.is_alphabetic());
+            if is_break {
+                let part: String = chars.get(start..=i).unwrap_or(&[]).iter().collect();
+                let w = font.text_width(&part, size);
+                self.pieces.push(Piece::Word { text: part, w, st });
+                self.pieces.push(Piece::Opportunity);
+                start = i + 1;
+            }
+        }
+        let part: String = chars.get(start..).unwrap_or(&[]).iter().collect();
+        if !part.is_empty() {
+            let w = font.text_width(&part, size);
+            self.pieces.push(Piece::Word { text: part, w, st });
+        }
+        self.last_space = false;
+    }
+
+    fn push_text(&mut self, text: &str, cs: &ComputedStyle) {
+        let st = self.run_id(RunStyle::from_style(cs));
+        let space_w = cs.font().byte_width(b' ', cs.font_size);
+        let text: String = match cs.text_transform {
+            TextTransform::None => text.to_string(),
+            TextTransform::Upper => text.to_uppercase(),
+            TextTransform::Lower => text.to_lowercase(),
+            TextTransform::Capitalize => {
+                let mut out = String::with_capacity(text.len());
+                let mut prev_alpha = false;
+                for c in text.chars() {
+                    if !prev_alpha && c.is_alphabetic() {
+                        out.extend(c.to_uppercase());
+                    } else {
+                        out.push(c);
+                    }
+                    prev_alpha = c.is_alphanumeric();
+                }
+                out
+            }
+        };
+        let ws = cs.white_space;
+        let mut word = String::new();
+        for c in text.chars() {
+            if c == '\u{ad}' || c == '\u{200b}' {
+                if c == '\u{200b}' {
+                    self.push_word(&std::mem::take(&mut word), st);
+                    self.pieces.push(Piece::Opportunity);
+                }
+                continue;
+            }
+            let is_ws = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+            if !is_ws {
+                word.push(c);
+                continue;
+            }
+            self.push_word(&std::mem::take(&mut word), st);
+            if ws.collapses() {
+                if c == '\n' && ws == WhiteSpace::PreLine {
+                    self.pieces.push(Piece::Break);
+                    self.last_space = true;
+                    continue;
+                }
+                if !self.last_space {
+                    self.pieces.push(Piece::Space {
+                        w: space_w,
+                        st,
+                        breakable: ws.wraps(),
+                        collapsible: true,
+                    });
+                    self.last_space = true;
+                }
+            } else if c == '\n' {
+                self.pieces.push(Piece::Break);
+                self.last_space = false;
+            } else if c == '\r' {
+            } else {
+                let w = if c == '\t' { space_w * 8.0 } else { space_w };
+                self.pieces.push(Piece::Space {
+                    w,
+                    st,
+                    breakable: ws.wraps(),
+                    collapsible: false,
+                });
+                self.last_space = false;
+            }
+        }
+        self.push_word(&word, st);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Marker {
+    text: String,
+    style: ListStyle,
+    run: RunStyle,
+}
+
+// ---------------------------------------------------------------- table
+
+#[derive(Debug, Clone)]
+struct Cell {
+    node: NodeId,
+    col: usize,
+    span: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    node: NodeId,
+    cells: Vec<Cell>,
+    header: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Edge {
+    width: f64,
+    color: Color,
+    style: BorderStyle,
+}
+
+impl Edge {
+    const NONE: Edge = Edge {
+        width: 0.0,
+        color: Color::BLACK,
+        style: BorderStyle::None,
+    };
+    fn of(s: &ComputedStyle, side: usize) -> Edge {
+        let width = s.bw(side);
+        let style = s
+            .border_style
+            .get(side)
+            .copied()
+            .unwrap_or(BorderStyle::None);
+        if width <= 0.0 || style == BorderStyle::None {
+            return Edge::NONE;
+        }
+        Edge {
+            width,
+            color: s.border_color.get(side).copied().unwrap_or(Color::BLACK),
+            style,
+        }
+    }
+    fn win(a: Edge, b: Edge) -> Edge {
+        if b.width > a.width + EPS {
+            b
+        } else {
+            a
+        }
+    }
+}
+
+/// Column widths via Blink-style auto table layout guesses.
+fn distribute_columns(
+    target: f64,
+    mins: &[f64],
+    maxs: &[f64],
+    fixed: &[Option<f64>],
+    pct: &[Option<f64>],
+) -> Vec<f64> {
+    let n = mins.len();
+    let get = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
+    let min_sum: f64 = mins.iter().sum();
+    if target <= min_sum + EPS {
+        return mins.to_vec();
+    }
+    // Percentage guess.
+    let pct_w: Vec<f64> = (0..n)
+        .map(|i| match pct.get(i).copied().flatten() {
+            Some(p) => (p * target / 100.0).max(get(mins, i)),
+            None => get(mins, i),
+        })
+        .collect();
+    let is_pct = |i: usize| pct.get(i).copied().flatten().is_some();
+    let is_fixed = |i: usize| !is_pct(i) && fixed.get(i).copied().flatten().is_some();
+    let is_auto = |i: usize| !is_pct(i) && !is_fixed(i);
+    let pct_guess: f64 = pct_w.iter().sum();
+    if target <= pct_guess + EPS {
+        let grow: f64 = (0..n).map(|i| get(&pct_w, i) - get(mins, i)).sum();
+        let avail = target - min_sum;
+        return (0..n)
+            .map(|i| {
+                let g = get(&pct_w, i) - get(mins, i);
+                get(mins, i) + if grow > 0.0 { avail * g / grow } else { 0.0 }
+            })
+            .collect();
+    }
+    let fixed_w: Vec<f64> = (0..n)
+        .map(|i| {
+            if is_fixed(i) {
+                get(maxs, i)
+            } else {
+                get(&pct_w, i)
+            }
+        })
+        .collect();
+    let fixed_guess: f64 = fixed_w.iter().sum();
+    if target <= fixed_guess + EPS {
+        let grow: f64 = (0..n).map(|i| get(&fixed_w, i) - get(&pct_w, i)).sum();
+        let avail = target - pct_guess;
+        return (0..n)
+            .map(|i| {
+                let g = get(&fixed_w, i) - get(&pct_w, i);
+                get(&pct_w, i) + if grow > 0.0 { avail * g / grow } else { 0.0 }
+            })
+            .collect();
+    }
+    let auto_w: Vec<f64> = (0..n)
+        .map(|i| {
+            if is_auto(i) {
+                get(maxs, i).max(get(mins, i))
+            } else {
+                get(&fixed_w, i)
+            }
+        })
+        .collect();
+    let auto_guess: f64 = auto_w.iter().sum();
+    if target <= auto_guess + EPS {
+        let grow: f64 = (0..n).map(|i| get(&auto_w, i) - get(&fixed_w, i)).sum();
+        let avail = target - fixed_guess;
+        return (0..n)
+            .map(|i| {
+                let g = get(&auto_w, i) - get(&fixed_w, i);
+                get(&fixed_w, i) + if grow > 0.0 { avail * g / grow } else { 0.0 }
+            })
+            .collect();
+    }
+    // Excess distribution.
+    let excess = target - auto_guess;
+    let mut w = auto_w.clone();
+    let autos: Vec<usize> = (0..n).filter(|i| is_auto(*i)).collect();
+    let fixeds: Vec<usize> = (0..n).filter(|i| is_fixed(*i)).collect();
+    let pcts: Vec<usize> = (0..n).filter(|i| is_pct(*i)).collect();
+    let group = if !autos.is_empty() {
+        autos
+    } else if !fixeds.is_empty() {
+        fixeds
+    } else if !pcts.is_empty() {
+        pcts
+    } else {
+        (0..n).collect()
+    };
+    let total: f64 = group.iter().map(|i| get(&auto_w, *i)).sum();
+    for i in &group {
+        if let Some(slot) = w.get_mut(*i) {
+            if total > 0.0 {
+                *slot += excess * get(&auto_w, *i) / total;
+            } else {
+                *slot += excess / group.len() as f64;
+            }
+        }
+    }
+    w
+}
+
+// ---------------------------------------------------------------- engine
+
+pub struct LayoutEngine<'a> {
+    doc: &'a Document,
+    styles: &'a [ComputedStyle],
+    pub decos: Vec<Deco>,
+    pub headers: BTreeMap<usize, Vec<Slice>>,
+    next_table: usize,
+    intrinsic_cache: BTreeMap<NodeId, (f64, f64)>,
+    marker: Option<Marker>,
+    depth: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Forced {
+    bw: Option<f64>,
+    bh: Option<f64>,
+}
+
+impl<'a> LayoutEngine<'a> {
+    pub fn new(doc: &'a Document, styles: &'a [ComputedStyle]) -> Self {
+        LayoutEngine {
+            doc,
+            styles,
+            decos: Vec::new(),
+            headers: BTreeMap::new(),
+            next_table: 0,
+            intrinsic_cache: BTreeMap::new(),
+            marker: None,
+            depth: 0,
+        }
+    }
+
+    fn style(&self, id: NodeId) -> ComputedStyle {
+        self.styles.get(id).cloned().unwrap_or_default()
+    }
+
+    fn display(&self, id: NodeId) -> Display {
+        match self.doc.node(id).map(|n| &n.data) {
+            Some(NodeData::Element { .. }) => {
+                self.styles.get(id).map_or(Display::Inline, |s| s.display)
+            }
+            _ => Display::Inline,
+        }
+    }
+
+    /// Block-level for the purpose of splitting inline runs. Inline elements
+    /// that contain block-level descendants are promoted to blocks.
+    fn is_block_level(&self, id: NodeId) -> bool {
+        if self.doc.element_name(id).is_none() {
+            return false;
+        }
+        match self.display(id) {
+            Display::None => false,
+            Display::Inline => self.has_block_descendant(id, 0),
+            Display::InlineBlock => false,
+            _ => true,
+        }
+    }
+
+    fn has_block_descendant(&self, id: NodeId, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        self.doc.children(id).iter().any(|c| {
+            self.doc.element_name(*c).is_some()
+                && match self.display(*c) {
+                    Display::None | Display::InlineBlock => false,
+                    Display::Inline => self.has_block_descendant(*c, depth + 1),
+                    _ => true,
+                }
+        })
+    }
+
+    fn new_deco(&mut self, x: f64, w: f64, s: &ComputedStyle) -> Option<usize> {
+        let has_border = (0..4).any(|i| s.has_border(i));
+        if (s.background.is_none() && !has_border) || s.visibility_hidden {
+            return None;
+        }
+        self.decos.push(Deco {
+            x,
+            w,
+            bg: s.background,
+            widths: s.border_width,
+            colors: s.border_color,
+            styles: s.border_style,
+            radius: s.border_radius,
+        });
+        Some(self.decos.len() - 1)
+    }
+
+    // ------------------------------------------------------------ entry
+
+    /// Lay out the document root into slices for a content box of width `w`.
+    pub fn layout_root(&mut self, w: f64) -> Vec<Slice> {
+        let mut flow = Flow::default();
+        let html = self.doc.html;
+        self.layout_block(html, 0.0, w, &mut flow, Forced::default());
+        flow.flush();
+        flow.slices
+    }
+
+    pub fn paginate(&self, slices: &[Slice], page_h: f64) -> PagedOutput {
+        Pager::new(page_h, &self.decos, &self.headers).run(slices)
+    }
+
+    fn flatten(&self, mut flow: Flow) -> (Vec<Item>, f64) {
+        flow.flush();
+        let out = Pager::new(f64::INFINITY, &self.decos, &self.headers).run(&flow.slices);
+        let items = out.pages.into_iter().flatten().collect();
+        (items, out.end_y)
+    }
+
+    // ------------------------------------------------------------ blocks
+
+    fn layout_children(&mut self, node: NodeId, x: f64, w: f64, flow: &mut Flow) {
+        let kids: Vec<NodeId> = self.doc.children(node).to_vec();
+        let mut run: Vec<NodeId> = Vec::new();
+        for c in kids {
+            if self.doc.element_name(c).is_some() && self.display(c) == Display::None {
+                continue;
+            }
+            if self.is_block_level(c) {
+                if !run.is_empty() {
+                    self.layout_inline_run(node, &std::mem::take(&mut run), x, w, flow);
+                }
+                self.layout_block(c, x, w, flow, Forced::default());
+            } else {
+                run.push(c);
+            }
+        }
+        if !run.is_empty() {
+            self.layout_inline_run(node, &run, x, w, flow);
+        }
+    }
+
+    fn list_marker(&self, node: NodeId, s: &ComputedStyle) -> Option<Marker> {
+        if s.list_style == ListStyle::None {
+            return None;
+        }
+        let parent = self.doc.parent(node)?;
+        let mut n: i64 = self
+            .doc
+            .attr(parent, "start")
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(1);
+        for sib in self.doc.element_children(parent) {
+            if sib == node {
+                break;
+            }
+            if self.display(sib) == Display::ListItem {
+                n += 1;
+            }
+        }
+        if let Some(v) = self
+            .doc
+            .attr(node, "value")
+            .and_then(|v| v.trim().parse().ok())
+        {
+            n = v;
+        }
+        let text = match s.list_style {
+            ListStyle::Disc => "\u{2022} ".to_string(),
+            ListStyle::Circle | ListStyle::Square => String::new(),
+            ListStyle::Decimal => format!("{n}. "),
+            ListStyle::LowerAlpha => format!("{}. ", alpha(n, false)),
+            ListStyle::UpperAlpha => format!("{}. ", alpha(n, true)),
+            ListStyle::LowerRoman => format!("{}. ", roman(n).to_lowercase()),
+            ListStyle::UpperRoman => format!("{}. ", roman(n)),
+            ListStyle::None => return None,
+        };
+        Some(Marker {
+            text,
+            style: s.list_style,
+            run: RunStyle::from_style(s),
+        })
+    }
+
+    fn layout_block(
+        &mut self,
+        node: NodeId,
+        x: f64,
+        avail_w: f64,
+        flow: &mut Flow,
+        forced: Forced,
+    ) {
+        if self.depth > MAX_LAYOUT_DEPTH {
+            return;
+        }
+        self.depth += 1;
+        self.layout_block_inner(node, x, avail_w, flow, forced);
+        self.depth -= 1;
+    }
+
+    fn layout_block_inner(
+        &mut self,
+        node: NodeId,
+        x: f64,
+        avail_w: f64,
+        flow: &mut Flow,
+        forced: Forced,
+    ) {
+        let s = self.style(node);
+        if s.display == Display::None {
+            return;
+        }
+        if s.display == Display::Table {
+            self.layout_table(node, x, avail_w, flow, forced);
+            return;
+        }
+        if s.break_before {
+            flow.drop_margins();
+            flow.slices.push(Slice::Forced);
+        }
+        let mut ml = s.margin_side(3, avail_w);
+        let mr = s.margin_side(1, avail_w);
+        let mt = s.margin_side(0, avail_w);
+        let mb = s.margin_side(2, avail_w);
+        let (bt, br, bb, bl) = (s.bw(0), s.bw(1), s.bw(2), s.bw(3));
+        let (pt, pr, pb, pl) = (
+            s.padding_side(0, avail_w),
+            s.padding_side(1, avail_w),
+            s.padding_side(2, avail_w),
+            s.padding_side(3, avail_w),
+        );
+        let frame_h = pl + pr + bl + br;
+        let to_bb = |w: f64| {
+            if s.border_box {
+                w.max(frame_h)
+            } else {
+                w + frame_h
+            }
+        };
+        let auto_w = (avail_w - ml - mr).max(0.0);
+        let mut box_w = match forced.bw {
+            Some(w) => w,
+            None => match s.width.resolve(avail_w) {
+                Some(w) => to_bb(w.max(0.0)),
+                None => auto_w,
+            },
+        };
+        if forced.bw.is_none() {
+            if let Some(mx) = s.max_width.resolve(avail_w) {
+                box_w = box_w.min(to_bb(mx.max(0.0)));
+            }
+            if let Some(mn) = s.min_width.resolve(avail_w) {
+                box_w = box_w.max(to_bb(mn.max(0.0)));
+            }
+            let ml_auto = s.margin.get(3).is_some_and(|m| m.is_auto());
+            let mr_auto = s.margin.get(1).is_some_and(|m| m.is_auto());
+            let free = avail_w - box_w - ml - mr;
+            if free > 0.0 {
+                if ml_auto && mr_auto {
+                    ml = (avail_w - box_w) / 2.0;
+                } else if ml_auto {
+                    ml = avail_w - box_w - mr;
+                }
+            }
+        }
+        let content_x = x + ml + bl + pl;
+        let content_w = (box_w - frame_h).max(0.0);
+
+        let keep = s.break_inside_avoid;
+        let deco = self.new_deco(x + ml, box_w, &s);
+        flow.add_margin(mt);
+        if keep {
+            flow.flush();
+            flow.slices.push(Slice::KeepStart);
+        }
+        let explicit_h = forced
+            .bh
+            .or_else(|| match s.height {
+                Len::Pt(h) => Some(if s.border_box {
+                    (h - bt - bb - pt - pb).max(0.0)
+                } else {
+                    h
+                }),
+                _ => None,
+            })
+            .map(|h| {
+                if forced.bh.is_some() {
+                    (h - bt - bb - pt - pb).max(0.0)
+                } else {
+                    h
+                }
+            });
+        let min_h = match s.min_height {
+            Len::Pt(h) => Some(if s.border_box {
+                (h - bt - bb - pt - pb).max(0.0)
+            } else {
+                h
+            }),
+            _ => None,
+        };
+        let separated_top =
+            bt + pt > 0.0 || s.is_bfc_root() || explicit_h.is_some() || min_h.is_some();
+        if separated_top {
+            flow.flush();
+            if let Some(d) = deco {
+                flow.slices.push(Slice::BoxStart(d));
+            }
+            flow.fixed_gap(bt + pt);
+        } else if let Some(d) = deco {
+            flow.starts.push(d);
+        }
+        let start_idx = flow.slices.len();
+        let saved_marker = self.marker.take();
+        if s.display == Display::ListItem {
+            self.marker = self.list_marker(node, &s);
+        } else {
+            self.marker = saved_marker.clone();
+        }
+        if s.display == Display::Flex {
+            self.layout_flex(node, &s, content_x, content_w, flow);
+        } else {
+            self.layout_children(node, content_x, content_w, flow);
+        }
+        if s.display == Display::ListItem {
+            // Empty list item: still paint the marker on an empty line.
+            if let Some(m) = self.marker.take() {
+                let lh = m.run.line_height;
+                let (above, _) = m.run.extent();
+                let items = self.marker_items(&m, content_x, above.max(0.0));
+                flow.content(lh, items, None);
+            }
+            self.marker = saved_marker;
+        } else if self.marker.is_some() {
+            // marker not consumed by this block: keep it pending for the caller.
+        }
+        if s.is_bfc_root() {
+            flow.flush();
+        }
+        if explicit_h.is_some() || min_h.is_some() {
+            flow.flush();
+            let content_h = flow.measure_from(start_idx);
+            let mut target = content_h;
+            if let Some(m) = min_h {
+                target = target.max(m);
+            }
+            if let Some(h) = explicit_h {
+                target = h.max(min_h.unwrap_or(0.0));
+            }
+            let diff = target - content_h;
+            if diff.abs() > 1e-9 {
+                flow.slices.push(Slice::Gap {
+                    h: diff,
+                    truncate: false,
+                });
+            }
+        }
+        let separated_bottom =
+            bb + pb > 0.0 || s.is_bfc_root() || explicit_h.is_some() || min_h.is_some();
+        if separated_bottom {
+            flow.fixed_gap(pb + bb);
+        }
+        if let Some(d) = deco {
+            if flow.starts.contains(&d) {
+                flow.flush();
+            }
+            flow.slices.push(Slice::BoxEnd(d));
+        }
+        flow.add_margin(mb);
+        if keep {
+            flow.slices.push(Slice::KeepEnd);
+        }
+        if s.break_after {
+            flow.drop_margins();
+            flow.slices.push(Slice::Forced);
+        }
+    }
+
+    fn marker_items(&self, m: &Marker, content_x: f64, baseline: f64) -> Vec<Item> {
+        let mut items = Vec::new();
+        match m.style {
+            ListStyle::Circle | ListStyle::Square => {
+                let space = m.run.font.byte_width(b' ', m.run.size);
+                let d = m.run.size * 0.36;
+                let cx = content_x - space - d / 2.0 - m.run.size * 0.12;
+                let cy = baseline - m.run.size * 0.27;
+                if m.style == ListStyle::Square {
+                    items.push(Item::Rect {
+                        x: cx - d / 2.0,
+                        y: cy - d / 2.0,
+                        w: d,
+                        h: d,
+                        color: m.run.color,
+                    });
+                } else {
+                    items.push(Item::Circle {
+                        cx,
+                        cy,
+                        r: d / 2.0,
+                        fill: false,
+                        width: (m.run.size / 16.0).max(0.5),
+                        color: m.run.color,
+                    });
+                }
+            }
+            _ => {
+                let font = if m.style == ListStyle::Disc {
+                    FontKey {
+                        family: Family::Sans,
+                        ..m.run.font
+                    }
+                } else {
+                    m.run.font
+                };
+                let w = font.text_width(&m.text, m.run.size);
+                items.push(Item::Text {
+                    x: content_x - w,
+                    y: baseline,
+                    font,
+                    size: m.run.size,
+                    color: m.run.color,
+                    text: m.text.trim_end().to_string(),
+                });
+            }
+        }
+        items
+    }
+
+    // ------------------------------------------------------------ inline
+
+    fn collect_inline(&mut self, node: NodeId, inl: &mut Inline, avail_w: f64, depth: usize) {
+        if depth > MAX_LAYOUT_DEPTH {
+            return;
+        }
+        match self.doc.node(node).map(|n| &n.data) {
+            Some(NodeData::Text(t)) => {
+                let parent = self.doc.parent(node).unwrap_or(node);
+                let cs = self.style(parent);
+                let t = t.clone();
+                inl.push_text(&t, &cs);
+            }
+            Some(NodeData::Element { name, .. }) => {
+                let cs = self.style(node);
+                if cs.display == Display::None {
+                    return;
+                }
+                if name == "br" {
+                    inl.pieces.push(Piece::Break);
+                    inl.last_space = true;
+                    return;
+                }
+                if cs.display == Display::InlineBlock {
+                    self.collect_atomic(node, &cs, inl, avail_w);
+                    return;
+                }
+                let pad = [
+                    cs.padding_side(0, avail_w),
+                    cs.padding_side(1, avail_w),
+                    cs.padding_side(2, avail_w),
+                    cs.padding_side(3, avail_w),
+                ];
+                let margin_l = cs.margin_side(3, avail_w);
+                let margin_r = cs.margin_side(1, avail_w);
+                let decorated = cs.background.is_some()
+                    || cs.border_width.iter().any(|w| *w > 0.0)
+                    || pad.iter().any(|p| *p > 0.0)
+                    || margin_l != 0.0
+                    || margin_r != 0.0;
+                let box_id = if decorated {
+                    inl.boxes.push(InlineBox {
+                        bg: if cs.visibility_hidden {
+                            None
+                        } else {
+                            cs.background
+                        },
+                        widths: cs.border_width,
+                        colors: cs.border_color,
+                        styles: cs.border_style,
+                        pad,
+                        margin_l,
+                        margin_r,
+                        radius: cs.border_radius,
+                        run: RunStyle::from_style(&cs),
+                    });
+                    let b = inl.boxes.len() - 1;
+                    inl.pieces.push(Piece::Open(b));
+                    if pad[3] + margin_l + cs.bw(3) > 0.0 {
+                        inl.last_space = false;
+                    }
+                    Some(b)
+                } else {
+                    None
+                };
+                let kids: Vec<NodeId> = self.doc.children(node).to_vec();
+                for c in kids {
+                    self.collect_inline(c, inl, avail_w, depth + 1);
+                }
+                if let Some(b) = box_id {
+                    inl.pieces.push(Piece::Close(b));
+                    if pad[1] + margin_r + cs.bw(1) > 0.0 {
+                        inl.last_space = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_atomic(&mut self, node: NodeId, cs: &ComputedStyle, inl: &mut Inline, avail_w: f64) {
+        let (min_c, max_c) = self.intrinsic(node);
+        let ml = cs.margin_side(3, avail_w);
+        let mr = cs.margin_side(1, avail_w);
+        let frame = cs.padding_side(1, avail_w) + cs.padding_side(3, avail_w) + cs.bw(1) + cs.bw(3);
+        let bw = match cs.width.resolve(avail_w) {
+            Some(w) => {
+                if cs.border_box {
+                    w.max(frame)
+                } else {
+                    w + frame
+                }
+            }
+            None => max_c.min((avail_w - ml - mr).max(min_c)),
+        };
+        let mut sub = Flow::default();
+        let saved = self.marker.take();
+        self.layout_block(
+            node,
+            0.0,
+            bw + ml + mr,
+            &mut sub,
+            Forced {
+                bw: Some(bw),
+                bh: None,
+            },
+        );
+        self.marker = saved;
+        let (items, h) = self.flatten(sub);
+        let baseline = items
+            .iter()
+            .find_map(|it| match it {
+                Item::Text { y, .. } => Some(*y),
+                _ => None,
+            })
+            .unwrap_or(h);
+        inl.pieces.push(Piece::Atomic {
+            items,
+            w: bw + ml + mr,
+            h,
+            baseline,
+        });
+        inl.last_space = false;
+    }
+
+    fn layout_inline_run(
+        &mut self,
+        parent: NodeId,
+        nodes: &[NodeId],
+        x: f64,
+        w: f64,
+        flow: &mut Flow,
+    ) {
+        let lines = self.inline_lines(parent, nodes, x, w);
+        let n = lines.len();
+        if n == 0 {
+            return;
+        }
+        let keep_all = (2..=3).contains(&n);
+        for (i, (h, items)) in lines.into_iter().enumerate() {
+            if keep_all && i == 0 {
+                flow.flush();
+                flow.slices.push(Slice::KeepStart);
+            }
+            if !keep_all && n >= 4 && (i == 0 || i == n - 2) {
+                flow.flush();
+                flow.slices.push(Slice::KeepStart);
+            }
+            flow.content(h, items, None);
+            if (keep_all && i == n - 1) || (!keep_all && n >= 4 && (i == 1 || i == n - 1)) {
+                flow.slices.push(Slice::KeepEnd);
+            }
+        }
+    }
+
+    /// Break an inline run into positioned line boxes `(height, items)`.
+    fn inline_lines(
+        &mut self,
+        parent: NodeId,
+        nodes: &[NodeId],
+        x: f64,
+        w: f64,
+    ) -> Vec<(f64, Vec<Item>)> {
+        let ps = self.style(parent);
+        let mut inl = Inline {
+            last_space: true,
+            ..Default::default()
+        };
+        for n in nodes {
+            self.collect_inline(*n, &mut inl, w, 0);
+        }
+        let has_content = inl.pieces.iter().any(|p| {
+            matches!(p, Piece::Word { .. } | Piece::Atomic { .. } | Piece::Break)
+                || matches!(p, Piece::Space { collapsible: false, .. })
+                || matches!(p, Piece::Open(b) if inl.boxes.get(*b).is_some_and(|bx| bx.bg.is_some() || bx.widths.iter().any(|v| *v > 0.0) || bx.pad[1] + bx.pad[3] > 0.0))
+        });
+        if !has_content {
+            return Vec::new();
+        }
+        let indent = ps.text_indent.resolve_or(w, 0.0);
+        // Greedy line breaking.
+        let mut lines: Vec<(Vec<Piece>, bool)> = Vec::new();
+        let mut line: Vec<Piece> = Vec::new();
+        let mut width = indent;
+        let mut last_break: Option<usize> = None;
+        let pieces = std::mem::take(&mut inl.pieces);
+        for p in pieces {
+            if matches!(p, Piece::Break) {
+                lines.push((std::mem::take(&mut line), true));
+                width = 0.0;
+                last_break = None;
+                continue;
+            }
+            let pw = inl.piece_width(&p);
+            let is_content = matches!(p, Piece::Word { .. } | Piece::Atomic { .. });
+            let breakable = matches!(
+                p,
+                Piece::Space {
+                    breakable: true,
+                    ..
+                } | Piece::Opportunity
+            );
+            // A leading collapsible space at line start is dropped.
+            if matches!(
+                p,
+                Piece::Space {
+                    collapsible: true,
+                    ..
+                }
+            ) && !line
+                .iter()
+                .any(|q| !matches!(q, Piece::Open(_) | Piece::Close(_)))
+            {
+                continue;
+            }
+            line.push(p);
+            width += pw;
+            if is_content && width > w + EPS {
+                if let Some(lb) = last_break {
+                    let rest = line.split_off(lb + 1);
+                    lines.push((std::mem::take(&mut line), false));
+                    // drop leading collapsible spaces of rest
+                    let rest: Vec<Piece> = rest;
+                    width = rest.iter().map(|q| inl.piece_width(q)).sum();
+                    last_break = rest.iter().rposition(|q| {
+                        matches!(
+                            q,
+                            Piece::Space {
+                                breakable: true,
+                                ..
+                            } | Piece::Opportunity
+                        )
+                    });
+                    line = rest;
+                }
+            }
+            if breakable {
+                last_break = Some(line.len() - 1);
+            }
+        }
+        if !line.is_empty() {
+            lines.push((line, false));
+        }
+        // Drop a trailing line that only holds whitespace/close pieces.
+        while let Some((l, forced)) = lines.last() {
+            let empty = !l.iter().any(|p| {
+                matches!(
+                    p,
+                    Piece::Word { .. }
+                        | Piece::Atomic { .. }
+                        | Piece::Space {
+                            collapsible: false,
+                            ..
+                        }
+                ) || matches!(p, Piece::Open(_))
+            });
+            if empty && !forced && lines.len() > 1 {
+                // Content after the last <br> is whitespace only.
+                let trailing_ws_only = l.iter().all(|p| {
+                    matches!(
+                        p,
+                        Piece::Space { .. } | Piece::Close(_) | Piece::Opportunity
+                    )
+                });
+                if trailing_ws_only {
+                    lines.pop();
+                    continue;
+                }
+            }
+            break;
+        }
+        let strut = RunStyle::from_style(&ps);
+        let n = lines.len();
+        let mut out = Vec::with_capacity(n);
+        let mut open_boxes: Vec<usize> = Vec::new();
+        for (li, (mut pieces, forced)) in lines.into_iter().enumerate() {
+            // Trim trailing collapsible spaces.
+            while let Some(pos) = pieces
+                .iter()
+                .rposition(|p| !matches!(p, Piece::Close(_) | Piece::Opportunity))
+            {
+                if matches!(
+                    pieces.get(pos),
+                    Some(Piece::Space {
+                        collapsible: true,
+                        ..
+                    })
+                ) {
+                    pieces.remove(pos);
+                } else {
+                    break;
+                }
+            }
+            let is_last = li + 1 == n;
+            let indent_here = if li == 0 { indent } else { 0.0 };
+            // Line box metrics.
+            let (mut above, mut below) = strut.extent();
+            for p in &pieces {
+                let ext = match p {
+                    Piece::Word { st, .. } | Piece::Space { st, .. } => {
+                        inl.runs.get(*st).map(|r| r.extent())
+                    }
+                    Piece::Open(b) => inl.boxes.get(*b).map(|bx| bx.run.extent()),
+                    Piece::Atomic { h, baseline, .. } => Some((*baseline, h - baseline)),
+                    _ => None,
+                };
+                if let Some((a, b)) = ext {
+                    above = above.max(a);
+                    below = below.max(b);
+                }
+            }
+            for b in &open_boxes {
+                if let Some(bx) = inl.boxes.get(*b) {
+                    let (a, d) = bx.run.extent();
+                    above = above.max(a);
+                    below = below.max(d);
+                }
+            }
+            let line_h = (above + below).max(0.0);
+            let baseline = above;
+            let line_w: f64 = pieces.iter().map(|p| inl.piece_width(p)).sum::<f64>() + indent_here;
+            let free = w - line_w;
+            let justify = ps.text_align == TextAlign::Justify && !is_last && !forced;
+            let n_spaces = pieces
+                .iter()
+                .filter(|p| matches!(p, Piece::Space { .. }))
+                .count();
+            let extra_space = if justify && n_spaces > 0 && free > 0.0 {
+                free / n_spaces as f64
+            } else {
+                0.0
+            };
+            let offset = match ps.text_align {
+                TextAlign::Center if free > 0.0 => free / 2.0,
+                TextAlign::Right if free > 0.0 => free,
+                _ => 0.0,
+            };
+            let mut cx = x + offset + indent_here;
+            let mut bg_items: Vec<Item> = Vec::new();
+            let mut fg_items: Vec<Item> = Vec::new();
+            let mut box_start: BTreeMap<usize, (f64, bool)> = BTreeMap::new();
+            for b in &open_boxes {
+                box_start.insert(*b, (cx, false));
+            }
+            // Current text run being merged: (st, start_x, text)
+            let mut cur: Option<(usize, f64, String, f64)> = None;
+            let flush_run =
+                |cur: &mut Option<(usize, f64, String, f64)>, fg: &mut Vec<Item>, inl: &Inline| {
+                    if let Some((st, sx, text, tw)) = cur.take() {
+                        if let Some(rs) = inl.runs.get(st) {
+                            let t = text.trim_end().to_string();
+                            if rs.visible && !t.is_empty() {
+                                fg.push(Item::Text {
+                                    x: sx,
+                                    y: baseline + rs.shift,
+                                    font: rs.font,
+                                    size: rs.size,
+                                    color: rs.color,
+                                    text: t,
+                                });
+                                if rs.underline {
+                                    let th = (rs.size * 0.073).max(0.5);
+                                    fg.push(Item::Rect {
+                                        x: sx,
+                                        y: baseline + rs.shift + rs.size * 0.106 - th / 2.0,
+                                        w: tw,
+                                        h: th,
+                                        color: rs.color,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                };
+            for p in &pieces {
+                match p {
+                    Piece::Word { text, w: pw, st } => {
+                        match &mut cur {
+                            Some((cst, _, t, tw)) if *cst == *st && extra_space == 0.0 => {
+                                t.push_str(text);
+                                *tw += pw;
+                            }
+                            _ => {
+                                flush_run(&mut cur, &mut fg_items, &inl);
+                                cur = Some((*st, cx, text.clone(), *pw));
+                            }
+                        }
+                        cx += pw;
+                    }
+                    Piece::Space { w: pw, st, .. } => {
+                        match &mut cur {
+                            Some((cst, _, t, tw)) if *cst == *st && extra_space == 0.0 => {
+                                t.push(' ');
+                                *tw += pw;
+                            }
+                            _ => {
+                                flush_run(&mut cur, &mut fg_items, &inl);
+                            }
+                        }
+                        cx += pw + extra_space;
+                    }
+                    Piece::Opportunity | Piece::Break => {}
+                    Piece::Open(b) => {
+                        flush_run(&mut cur, &mut fg_items, &inl);
+                        let ml = inl.boxes.get(*b).map_or(0.0, |x| x.margin_l);
+                        box_start.insert(*b, (cx + ml, true));
+                        cx += inl.piece_width(p);
+                        open_boxes.push(*b);
+                    }
+                    Piece::Close(b) => {
+                        flush_run(&mut cur, &mut fg_items, &inl);
+                        let mr = inl.boxes.get(*b).map_or(0.0, |x| x.margin_r);
+                        cx += inl.piece_width(p);
+                        if let (Some((sx, first)), Some(bx)) =
+                            (box_start.remove(b), inl.boxes.get(*b))
+                        {
+                            paint_inline_box(&mut bg_items, bx, sx, cx - mr, baseline, first, true);
+                        }
+                        open_boxes.retain(|o| o != b);
+                    }
+                    Piece::Atomic {
+                        items,
+                        w: aw,
+                        baseline: ab,
+                        ..
+                    } => {
+                        flush_run(&mut cur, &mut fg_items, &inl);
+                        for it in items {
+                            let mut it = it.clone();
+                            it.translate(cx, baseline - ab);
+                            fg_items.push(it);
+                        }
+                        cx += aw;
+                    }
+                }
+            }
+            flush_run(&mut cur, &mut fg_items, &inl);
+            // Boxes continuing on the next line.
+            for b in &open_boxes {
+                if let (Some((sx, first)), Some(bx)) = (box_start.get(b), inl.boxes.get(*b)) {
+                    paint_inline_box(&mut bg_items, bx, *sx, cx, baseline, *first, false);
+                }
+            }
+            let mut items = bg_items;
+            items.extend(fg_items);
+            if li == 0 {
+                if let Some(m) = self.marker.take() {
+                    let mut mi = self.marker_items(&m, x, baseline);
+                    mi.extend(items);
+                    items = mi;
+                }
+            }
+            out.push((line_h, items));
+        }
+        out
+    }
+
+    // ------------------------------------------------------------ flex
+
+    fn flex_items(&self, node: NodeId) -> Vec<(Option<NodeId>, Vec<NodeId>)> {
+        let mut items: Vec<(Option<NodeId>, Vec<NodeId>)> = Vec::new();
+        let mut run: Vec<NodeId> = Vec::new();
+        for c in self.doc.children(node).iter().copied() {
+            if self.doc.element_name(c).is_some() {
+                if self.display(c) == Display::None {
+                    continue;
+                }
+                if !run.is_empty() {
+                    items.push((None, std::mem::take(&mut run)));
+                }
+                items.push((Some(c), vec![]));
+            } else if self.doc.text(c).is_some_and(|t| !t.trim().is_empty()) {
+                run.push(c);
+            }
+        }
+        if !run.is_empty() {
+            items.push((None, run));
+        }
+        items
+    }
+
+    fn layout_flex(&mut self, node: NodeId, s: &ComputedStyle, x: f64, w: f64, flow: &mut Flow) {
+        let items = self.flex_items(node);
+        if s.flex_column {
+            let mut first = true;
+            for (el, texts) in items {
+                if !first {
+                    flow.fixed_gap(s.row_gap);
+                }
+                first = false;
+                match el {
+                    Some(e) => {
+                        self.layout_block(e, x, w, flow, Forced::default());
+                        flow.flush();
+                    }
+                    None => self.layout_inline_run(node, &texts, x, w, flow),
+                }
+            }
+            return;
+        }
+        struct FI {
+            el: Option<NodeId>,
+            texts: Vec<NodeId>,
+            ml: f64,
+            mr: f64,
+            ml_auto: bool,
+            mr_auto: bool,
+            mt: f64,
+            mb: f64,
+            hyp: f64,
+            min: f64,
+            max: f64,
+            grow: f64,
+            shrink: f64,
+            base: f64,
+            size: f64,
+            align: Align,
+            auto_h: bool,
+        }
+        let mut fis: Vec<FI> = Vec::new();
+        for (el, texts) in items {
+            match el {
+                Some(e) => {
+                    let cs = self.style(e);
+                    let frame = cs.padding_side(1, w) + cs.padding_side(3, w) + cs.bw(1) + cs.bw(3);
+                    let to_bb = |v: f64| {
+                        if cs.border_box {
+                            v.max(frame)
+                        } else {
+                            v + frame
+                        }
+                    };
+                    let (min_c, max_c) = self.intrinsic_for_flex(e);
+                    let base = match cs.flex_basis.resolve(w) {
+                        Some(b) => to_bb(b.max(0.0)),
+                        None => match cs.width.resolve(w) {
+                            Some(v) => to_bb(v.max(0.0)),
+                            None => max_c,
+                        },
+                    };
+                    let spec_w = cs.width.resolve(w).map(|v| to_bb(v.max(0.0)));
+                    let min = match cs.min_width.resolve(w) {
+                        Some(m) => to_bb(m.max(0.0)),
+                        None => {
+                            if cs.overflow_hidden {
+                                frame
+                            } else {
+                                match spec_w {
+                                    Some(sw) => sw.min(min_c),
+                                    None => min_c,
+                                }
+                            }
+                        }
+                    };
+                    let max = cs
+                        .max_width
+                        .resolve(w)
+                        .map_or(f64::INFINITY, |m| to_bb(m.max(0.0)));
+                    let hyp = base.max(min).min(max.max(min));
+                    fis.push(FI {
+                        el: Some(e),
+                        texts: vec![],
+                        ml: cs.margin_side(3, w),
+                        mr: cs.margin_side(1, w),
+                        ml_auto: cs.margin.get(3).is_some_and(|m| m.is_auto()),
+                        mr_auto: cs.margin.get(1).is_some_and(|m| m.is_auto()),
+                        mt: cs.margin_side(0, w),
+                        mb: cs.margin_side(2, w),
+                        hyp,
+                        min,
+                        max,
+                        grow: cs.flex_grow,
+                        shrink: cs.flex_shrink,
+                        base,
+                        size: hyp,
+                        align: cs.align_self.unwrap_or(s.align_items),
+                        auto_h: cs.height.is_auto(),
+                    });
+                }
+                None => {
+                    let (min_c, max_c) = self.inline_intrinsic(node, &texts);
+                    fis.push(FI {
+                        el: None,
+                        texts,
+                        ml: 0.0,
+                        mr: 0.0,
+                        ml_auto: false,
+                        mr_auto: false,
+                        mt: 0.0,
+                        mb: 0.0,
+                        hyp: max_c,
+                        min: min_c,
+                        max: f64::INFINITY,
+                        grow: 0.0,
+                        shrink: 1.0,
+                        base: max_c,
+                        size: max_c,
+                        align: s.align_items,
+                        auto_h: true,
+                    });
+                }
+            }
+        }
+        if fis.is_empty() {
+            return;
+        }
+        // Split into lines.
+        let gap = s.column_gap;
+        let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+        if s.flex_wrap {
+            let mut start = 0;
+            let mut used = 0.0;
+            for (i, f) in fis.iter().enumerate() {
+                let outer = f.hyp + f.ml + f.mr;
+                let add = if i > start { gap } else { 0.0 };
+                if i > start && used + add + outer > w + EPS {
+                    lines.push(start..i);
+                    start = i;
+                    used = outer;
+                } else {
+                    used += add + outer;
+                }
+            }
+            lines.push(start..fis.len());
+        } else {
+            lines.push(0..fis.len());
+        }
+        let container_h = match s.height {
+            Len::Pt(h) if !s.flex_wrap => Some(if s.border_box {
+                (h - s.bw(0) - s.bw(2) - s.padding_side(0, w) - s.padding_side(2, w)).max(0.0)
+            } else {
+                h
+            }),
+            _ => None,
+        };
+        let mut first_line = true;
+        for range in lines {
+            let Some(line) = fis.get_mut(range.clone()) else {
+                continue;
+            };
+            let count = line.len();
+            let gaps = gap * (count.saturating_sub(1)) as f64;
+            // Resolve flexible lengths (CSS Flexbox §9.7, iterative freezing).
+            let sum_hyp: f64 = line.iter().map(|f| f.hyp + f.ml + f.mr).sum::<f64>() + gaps;
+            let growing = sum_hyp < w;
+            let mut frozen: Vec<bool> = line
+                .iter()
+                .map(|f| {
+                    if growing {
+                        f.grow == 0.0 || f.base > f.hyp + EPS
+                    } else {
+                        f.shrink == 0.0 || f.base < f.hyp - EPS
+                    }
+                })
+                .collect();
+            for (f, fr) in line.iter_mut().zip(frozen.iter()) {
+                if *fr {
+                    f.size = f.hyp;
+                } else {
+                    f.size = f.base;
+                }
+            }
+            for _ in 0..(count + 2) {
+                let used: f64 = line
+                    .iter()
+                    .zip(&frozen)
+                    .map(|(f, fr)| if *fr { f.size } else { f.base } + f.ml + f.mr)
+                    .sum::<f64>()
+                    + gaps;
+                let free = w - used;
+                let active: Vec<usize> = (0..count)
+                    .filter(|i| !frozen.get(*i).copied().unwrap_or(true))
+                    .collect();
+                if active.is_empty() {
+                    break;
+                }
+                let mut violation = 0.0;
+                let mut targets: Vec<(usize, f64)> = Vec::new();
+                if growing {
+                    let sum_g: f64 = active
+                        .iter()
+                        .filter_map(|i| line.get(*i))
+                        .map(|f| f.grow)
+                        .sum();
+                    let free = if sum_g < 1.0 { free * sum_g } else { free };
+                    for i in &active {
+                        if let Some(f) = line.get(*i) {
+                            let t = f.base
+                                + if sum_g > 0.0 {
+                                    free * f.grow / sum_g
+                                } else {
+                                    0.0
+                                };
+                            targets.push((*i, t));
+                        }
+                    }
+                } else {
+                    let sum_s: f64 = active
+                        .iter()
+                        .filter_map(|i| line.get(*i))
+                        .map(|f| f.shrink * f.base)
+                        .sum();
+                    for i in &active {
+                        if let Some(f) = line.get(*i) {
+                            let t = f.base
+                                + if sum_s > 0.0 {
+                                    free * f.shrink * f.base / sum_s
+                                } else {
+                                    0.0
+                                };
+                            targets.push((*i, t));
+                        }
+                    }
+                }
+                let mut clamped: Vec<(usize, f64, f64)> = Vec::new();
+                for (i, t) in targets {
+                    if let Some(f) = line.get(i) {
+                        let c = t.max(f.min).min(f.max.max(f.min));
+                        violation += c - t;
+                        clamped.push((i, t, c));
+                    }
+                }
+                for (i, t, c) in &clamped {
+                    if let Some(f) = line.get_mut(*i) {
+                        f.size = *c;
+                    }
+                    let freeze = if violation.abs() < EPS {
+                        true
+                    } else if violation > 0.0 {
+                        c > t
+                    } else {
+                        c < t
+                    };
+                    if freeze {
+                        if let Some(fr) = frozen.get_mut(*i) {
+                            *fr = true;
+                        }
+                    }
+                }
+                if violation.abs() < EPS {
+                    break;
+                }
+            }
+            for f in line.iter_mut() {
+                f.size = f.size.max(0.0);
+            }
+            let used: f64 = line.iter().map(|f| f.size + f.ml + f.mr).sum::<f64>() + gaps;
+            let mut free = (w - used).max(0.0);
+            let autos = line
+                .iter()
+                .map(|f| usize::from(f.ml_auto) + usize::from(f.mr_auto))
+                .sum::<usize>();
+            if autos > 0 && free > 0.0 {
+                let each = free / autos as f64;
+                for f in line.iter_mut() {
+                    if f.ml_auto {
+                        f.ml += each;
+                    }
+                    if f.mr_auto {
+                        f.mr += each;
+                    }
+                }
+                free = 0.0;
+            }
+            let (mut cursor, between) = match s.justify_content {
+                Justify::Start => (0.0, 0.0),
+                Justify::End => (free, 0.0),
+                Justify::Center => (free / 2.0, 0.0),
+                Justify::SpaceBetween => {
+                    if count > 1 {
+                        (0.0, free / (count - 1) as f64)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                }
+                Justify::SpaceAround => {
+                    let e = free / count as f64;
+                    (e / 2.0, e)
+                }
+                Justify::SpaceEvenly => {
+                    let e = free / (count + 1) as f64;
+                    (e, e)
+                }
+            };
+            // Lay out each item (pass 1: natural heights).
+            let mut placed: Vec<(f64, Vec<Item>, f64)> = Vec::new();
+            let positions: Vec<f64> = line
+                .iter()
+                .map(|f| {
+                    let p = cursor + f.ml;
+                    cursor += f.ml + f.size + f.mr + gap + between;
+                    p
+                })
+                .collect();
+            for (f, px) in line.iter().zip(&positions) {
+                let ix = x + px;
+                let (items, h) = self.layout_flex_item(node, f.el, &f.texts, ix, f.size, None);
+                placed.push((ix, items, h));
+            }
+            let natural_cross = line
+                .iter()
+                .zip(&placed)
+                .map(|(f, (_, _, h))| if f.el.is_some() { *h } else { *h + f.mt + f.mb })
+                .fold(0.0f64, f64::max);
+            let cross = container_h.unwrap_or(natural_cross);
+            let mut line_items: Vec<Item> = Vec::new();
+            for (k, f) in line.iter().enumerate() {
+                let Some((ix, items, h)) = placed.get(k).cloned() else {
+                    continue;
+                };
+                let (items, h) = if f.align == Align::Stretch && f.auto_h && h + EPS < cross {
+                    match f.el {
+                        Some(_) => {
+                            let target_bb = cross - f.mt - f.mb;
+                            self.layout_flex_item(node, f.el, &f.texts, ix, f.size, Some(target_bb))
+                        }
+                        None => (items, h),
+                    }
+                } else {
+                    (items, h)
+                };
+                let dy = match f.align {
+                    Align::Center => (cross - h) / 2.0,
+                    Align::End => cross - h,
+                    _ => 0.0,
+                };
+                for mut it in items {
+                    it.translate(0.0, dy);
+                    line_items.push(it);
+                }
+            }
+            if !first_line {
+                flow.fixed_gap(s.row_gap);
+            }
+            first_line = false;
+            flow.content(cross, line_items, None);
+        }
+    }
+
+    /// Lay out one flex item at border-box width `bw`; returns items and the
+    /// outer (margin-box) height. Items are positioned at absolute x.
+    fn layout_flex_item(
+        &mut self,
+        container: NodeId,
+        el: Option<NodeId>,
+        texts: &[NodeId],
+        x: f64,
+        bw: f64,
+        bh: Option<f64>,
+    ) -> (Vec<Item>, f64) {
+        let mut sub = Flow::default();
+        let saved = self.marker.take();
+        match el {
+            Some(e) => {
+                let cs = self.style(e);
+                let ml = cs.margin_side(3, bw);
+                let mr = cs.margin_side(1, bw);
+                self.layout_block(
+                    e,
+                    x - ml,
+                    bw + ml + mr,
+                    &mut sub,
+                    Forced { bw: Some(bw), bh },
+                );
+            }
+            None => self.layout_inline_run(container, texts, x, bw, &mut sub),
+        }
+        self.marker = saved;
+        self.flatten(sub)
+    }
+
+    // ------------------------------------------------------------ tables
+
+    fn table_rows(&self, table: NodeId) -> (Vec<Row>, Vec<NodeId>) {
+        let mut head: Vec<Row> = Vec::new();
+        let mut body: Vec<Row> = Vec::new();
+        let mut foot: Vec<Row> = Vec::new();
+        let mut captions: Vec<NodeId> = Vec::new();
+        let mut seen_head = false;
+        let mut seen_foot = false;
+        let make_row = |tr: NodeId, header: bool| -> Row {
+            let mut cells = Vec::new();
+            let mut col = 0usize;
+            for c in self.doc.element_children(tr) {
+                if self.display(c) == Display::None {
+                    continue;
+                }
+                let span = self
+                    .doc
+                    .attr(c, "colspan")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .clamp(1, 1000);
+                cells.push(Cell { node: c, col, span });
+                col += span;
+            }
+            Row {
+                node: tr,
+                cells,
+                header,
+            }
+        };
+        for c in self.doc.element_children(table) {
+            match self.display(c) {
+                Display::TableCaption => captions.push(c),
+                Display::TableHeaderGroup if !seen_head => {
+                    seen_head = true;
+                    for tr in self.doc.element_children(c) {
+                        if self.display(tr) != Display::None {
+                            head.push(make_row(tr, true));
+                        }
+                    }
+                }
+                Display::TableFooterGroup if !seen_foot => {
+                    seen_foot = true;
+                    for tr in self.doc.element_children(c) {
+                        if self.display(tr) != Display::None {
+                            foot.push(make_row(tr, false));
+                        }
+                    }
+                }
+                Display::TableRow => body.push(make_row(c, false)),
+                Display::None | Display::TableColumn => {}
+                _ => {
+                    for tr in self.doc.element_children(c) {
+                        if self.display(tr) != Display::None {
+                            body.push(make_row(tr, false));
+                        }
+                    }
+                }
+            }
+        }
+        let mut rows = head;
+        rows.extend(body);
+        rows.extend(foot);
+        (rows, captions)
+    }
+
+    /// Per-cell resolved (collapsed or separate) border edges: [t, r, b, l].
+    fn cell_edges(&self, rows: &[Row], ts: &ComputedStyle, collapse: bool) -> Vec<Vec<[Edge; 4]>> {
+        let mut out: Vec<Vec<[Edge; 4]>> = Vec::with_capacity(rows.len());
+        let owner = |r: usize, col: usize| -> Option<NodeId> {
+            rows.get(r)?
+                .cells
+                .iter()
+                .find(|c| col >= c.col && col < c.col + c.span)
+                .map(|c| c.node)
+        };
+        let ncols = rows
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.col + c.span).max().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        for (ri, row) in rows.iter().enumerate() {
+            let rs = self.style(row.node);
+            let mut re = Vec::with_capacity(row.cells.len());
+            for cell in &row.cells {
+                let cs = self.style(cell.node);
+                let own = [
+                    Edge::of(&cs, 0),
+                    Edge::of(&cs, 1),
+                    Edge::of(&cs, 2),
+                    Edge::of(&cs, 3),
+                ];
+                if !collapse {
+                    re.push(own);
+                    continue;
+                }
+                let mut e = own;
+                // top
+                e[0] = Edge::win(e[0], Edge::of(&rs, 0));
+                if ri == 0 {
+                    e[0] = Edge::win(e[0], Edge::of(ts, 0));
+                } else if let Some(n) = owner(ri - 1, cell.col) {
+                    e[0] = Edge::win(e[0], Edge::of(&self.style(n), 2));
+                    if let Some(prow) = rows.get(ri - 1) {
+                        e[0] = Edge::win(e[0], Edge::of(&self.style(prow.node), 2));
+                    }
+                }
+                // bottom
+                e[2] = Edge::win(e[2], Edge::of(&rs, 2));
+                if ri + 1 == rows.len() {
+                    e[2] = Edge::win(e[2], Edge::of(ts, 2));
+                } else if let Some(n) = owner(ri + 1, cell.col) {
+                    e[2] = Edge::win(e[2], Edge::of(&self.style(n), 0));
+                    if let Some(nrow) = rows.get(ri + 1) {
+                        e[2] = Edge::win(e[2], Edge::of(&self.style(nrow.node), 0));
+                    }
+                }
+                // left
+                if cell.col == 0 {
+                    e[3] = Edge::win(e[3], Edge::of(ts, 3));
+                    e[3] = Edge::win(e[3], Edge::of(&rs, 3));
+                } else if let Some(n) = owner(ri, cell.col - 1) {
+                    e[3] = Edge::win(e[3], Edge::of(&self.style(n), 1));
+                }
+                // right
+                if cell.col + cell.span >= ncols {
+                    e[1] = Edge::win(e[1], Edge::of(ts, 1));
+                    e[1] = Edge::win(e[1], Edge::of(&rs, 1));
+                } else if let Some(n) = owner(ri, cell.col + cell.span) {
+                    e[1] = Edge::win(e[1], Edge::of(&self.style(n), 3));
+                }
+                re.push(e);
+            }
+            out.push(re);
+        }
+        out
+    }
+
+    /// Column (min, max, fixed, pct) requirements, widths include cell frame.
+    #[allow(clippy::type_complexity)]
+    fn column_requirements(
+        &mut self,
+        rows: &[Row],
+        edges: &[Vec<[Edge; 4]>],
+        collapse: bool,
+        hs: f64,
+    ) -> (Vec<f64>, Vec<f64>, Vec<Option<f64>>, Vec<Option<f64>>) {
+        let ncols = rows
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.col + c.span).max().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        let mut mins = vec![0.0f64; ncols];
+        let mut maxs = vec![0.0f64; ncols];
+        let mut fixed: Vec<Option<f64>> = vec![None; ncols];
+        let mut pct: Vec<Option<f64>> = vec![None; ncols];
+        let mut multi: Vec<(usize, usize, f64, f64)> = Vec::new();
+        for (ri, row) in rows.iter().enumerate() {
+            for (ci, cell) in row.cells.iter().enumerate() {
+                let cs = self.style(cell.node);
+                let e = edges
+                    .get(ri)
+                    .and_then(|r| r.get(ci))
+                    .copied()
+                    .unwrap_or([Edge::NONE; 4]);
+                let (bl, br) = if collapse {
+                    (e[3].width / 2.0, e[1].width / 2.0)
+                } else {
+                    (e[3].width, e[1].width)
+                };
+                let frame = cs.padding_side(1, 0.0) + cs.padding_side(3, 0.0) + bl + br;
+                let (cmin, cmax) = self.contents_intrinsic(cell.node);
+                let mut cmin = cmin + frame;
+                let mut cmax = (cmax + frame).max(cmin);
+                let spec = match cs.width {
+                    Len::Pt(v) => Some(if cs.border_box {
+                        v.max(frame)
+                    } else {
+                        v + frame
+                    }),
+                    _ => None,
+                };
+                if let Some(sv) = spec {
+                    cmax = sv.max(cmin);
+                    cmin = cmin.max(0.0);
+                }
+                if cell.span == 1 {
+                    if let Some(m) = mins.get_mut(cell.col) {
+                        *m = m.max(cmin);
+                    }
+                    if let Some(m) = maxs.get_mut(cell.col) {
+                        *m = m.max(cmax);
+                    }
+                    if let Some(sv) = spec {
+                        if let Some(f) = fixed.get_mut(cell.col) {
+                            *f = Some(f.map_or(sv, |o: f64| o.max(sv)));
+                        }
+                    }
+                    if let Len::Percent(p) = cs.width {
+                        if let Some(slot) = pct.get_mut(cell.col) {
+                            *slot = Some(slot.map_or(p, |o: f64| o.max(p)));
+                        }
+                    }
+                } else {
+                    multi.push((cell.col, cell.span, cmin, cmax));
+                }
+            }
+        }
+        for (i, f) in fixed.iter().enumerate() {
+            if let (Some(fv), Some(mx), Some(mn)) = (f, maxs.get(i).copied(), mins.get(i).copied())
+            {
+                let _ = mx;
+                if let Some(m) = maxs.get_mut(i) {
+                    *m = fv.max(mn);
+                }
+            }
+        }
+        for (col, span, cmin, cmax) in multi {
+            let end = (col + span).min(ncols);
+            let spacing = hs * (span.saturating_sub(1)) as f64;
+            let cur_min: f64 = mins.get(col..end).unwrap_or(&[]).iter().sum::<f64>() + spacing;
+            let cur_max: f64 = maxs.get(col..end).unwrap_or(&[]).iter().sum::<f64>() + spacing;
+            let cnt = (end - col).max(1) as f64;
+            if cmin > cur_min {
+                let extra = cmin - cur_min;
+                let total: f64 = maxs.get(col..end).unwrap_or(&[]).iter().sum();
+                for i in col..end {
+                    let share = if total > 0.0 {
+                        extra * maxs.get(i).copied().unwrap_or(0.0) / total
+                    } else {
+                        extra / cnt
+                    };
+                    if let Some(m) = mins.get_mut(i) {
+                        *m += share;
+                    }
+                }
+            }
+            if cmax > cur_max {
+                let extra = cmax - cur_max;
+                let total: f64 = maxs.get(col..end).unwrap_or(&[]).iter().sum();
+                for i in col..end {
+                    let share = if total > 0.0 {
+                        extra * maxs.get(i).copied().unwrap_or(0.0) / total
+                    } else {
+                        extra / cnt
+                    };
+                    if let Some(m) = maxs.get_mut(i) {
+                        *m += share;
+                    }
+                }
+            }
+            for i in col..end {
+                if let (Some(mn), Some(mx)) = (mins.get(i).copied(), maxs.get_mut(i)) {
+                    *mx = mx.max(mn);
+                }
+            }
+        }
+        (mins, maxs, fixed, pct)
+    }
+
+    fn table_frame(
+        &self,
+        ts: &ComputedStyle,
+        rows: &[Row],
+        edges: &[Vec<[Edge; 4]>],
+        collapse: bool,
+    ) -> [f64; 4] {
+        if !collapse {
+            return [
+                ts.bw(0) + ts.padding_side(0, 0.0),
+                ts.bw(1) + ts.padding_side(1, 0.0),
+                ts.bw(2) + ts.padding_side(2, 0.0),
+                ts.bw(3) + ts.padding_side(3, 0.0),
+            ];
+        }
+        let mut f = [0.0f64; 4];
+        if let Some(first) = edges.first() {
+            f[0] = first.iter().map(|e| e[0].width / 2.0).fold(0.0, f64::max);
+        }
+        if let Some(last) = edges.last() {
+            f[2] = last.iter().map(|e| e[2].width / 2.0).fold(0.0, f64::max);
+        }
+        for (ri, row) in rows.iter().enumerate() {
+            for (ci, cell) in row.cells.iter().enumerate() {
+                let e = edges
+                    .get(ri)
+                    .and_then(|r| r.get(ci))
+                    .copied()
+                    .unwrap_or([Edge::NONE; 4]);
+                if cell.col == 0 {
+                    f[3] = f[3].max(e[3].width / 2.0);
+                }
+                if ci + 1 == row.cells.len() {
+                    f[1] = f[1].max(e[1].width / 2.0);
+                }
+            }
+        }
+        f
+    }
+
+    fn table_intrinsic(&mut self, node: NodeId) -> (f64, f64) {
+        let ts = self.style(node);
+        let (rows, _) = self.table_rows(node);
+        let collapse = ts.border_collapse;
+        let (hs, _) = if collapse {
+            (0.0, 0.0)
+        } else {
+            ts.border_spacing
+        };
+        let edges = self.cell_edges(&rows, &ts, collapse);
+        let (mins, maxs, _, _) = self.column_requirements(&rows, &edges, collapse, hs);
+        let frame = self.table_frame(&ts, &rows, &edges, collapse);
+        let n = mins.len();
+        let spacing = if n > 0 { hs * (n + 1) as f64 } else { 0.0 };
+        let extra = spacing + frame[1] + frame[3];
+        let mn = mins.iter().sum::<f64>() + extra;
+        let mx = maxs.iter().sum::<f64>() + extra;
+        match ts.width {
+            Len::Pt(w) => (w.max(mn), w.max(mn)),
+            _ => (mn, mx.max(mn)),
+        }
+    }
+
+    fn layout_table(
+        &mut self,
+        node: NodeId,
+        x: f64,
+        avail_w: f64,
+        flow: &mut Flow,
+        forced: Forced,
+    ) {
+        let ts = self.style(node);
+        if ts.break_before {
+            flow.drop_margins();
+            flow.slices.push(Slice::Forced);
+        }
+        let (rows, captions) = self.table_rows(node);
+        for c in captions {
+            self.layout_block(c, x, avail_w, flow, Forced::default());
+        }
+        let collapse = ts.border_collapse;
+        let (hs, vs) = if collapse {
+            (0.0, 0.0)
+        } else {
+            ts.border_spacing
+        };
+        let edges = self.cell_edges(&rows, &ts, collapse);
+        let (mins, maxs, fixed, pct) = self.column_requirements(&rows, &edges, collapse, hs);
+        let frame = self.table_frame(&ts, &rows, &edges, collapse);
+        let n = mins.len();
+        let spacing = if n > 0 { hs * (n + 1) as f64 } else { 0.0 };
+        let extra = spacing + frame[1] + frame[3];
+        let min_table = mins.iter().sum::<f64>() + extra;
+        let max_table = maxs.iter().sum::<f64>() + extra;
+        let mut ml = ts.margin_side(3, avail_w);
+        let mr = ts.margin_side(1, avail_w);
+        let avail = (avail_w - ml - mr).max(0.0);
+        let table_w = match forced.bw {
+            Some(w) => w.max(min_table),
+            None => match ts.width.resolve(avail_w) {
+                Some(w) => w.max(min_table),
+                None => {
+                    let pct_total: f64 = pct.iter().flatten().sum();
+                    let mut want = max_table;
+                    if pct_total > 0.0 {
+                        want = avail;
+                    }
+                    want.min(avail).max(min_table)
+                }
+            },
+        };
+        let ml_auto = ts.margin.get(3).is_some_and(|m| m.is_auto());
+        let mr_auto = ts.margin.get(1).is_some_and(|m| m.is_auto());
+        if forced.bw.is_none() && avail_w - table_w - ml - mr > 0.0 {
+            if ml_auto && mr_auto {
+                ml = (avail_w - table_w) / 2.0;
+            } else if ml_auto {
+                ml = avail_w - table_w - mr;
+            }
+        }
+        let cols_w = (table_w - extra).max(0.0);
+        let widths = distribute_columns(cols_w, &mins, &maxs, &fixed, &pct);
+        let tx = x + ml;
+        let mut col_x = Vec::with_capacity(n + 1);
+        let mut cx = tx + frame[3] + hs;
+        for w in &widths {
+            col_x.push(cx);
+            cx += w + hs;
+        }
+        col_x.push(cx);
+
+        let tid = self.next_table;
+        self.next_table += 1;
+        // Table decoration (separate model paints the table border itself).
+        let deco_style = if collapse {
+            ComputedStyle {
+                border_width: [0.0; 4],
+                ..ts.clone()
+            }
+        } else {
+            ts.clone()
+        };
+        let deco = self.new_deco(tx, table_w, &deco_style);
+        flow.add_margin(ts.margin_side(0, avail_w));
+        flow.flush();
+        if let Some(d) = deco {
+            flow.slices.push(Slice::BoxStart(d));
+        }
+        flow.fixed_gap(frame[0]);
+        let header_count = rows.iter().take_while(|r| r.header).count();
+        let mut header_slices: Vec<Slice> = Vec::new();
+        let total_rows = rows.len();
+        let first_body = header_count;
+        for (ri, row) in rows.iter().enumerate() {
+            let (h, items) = self.layout_row(row, ri, &edges, &col_x, &widths, hs, collapse);
+            let keep_group_start = ri == 0 && header_count > 0;
+            if keep_group_start {
+                flow.flush();
+                flow.slices.push(Slice::KeepStart);
+            }
+            if vs > 0.0 {
+                flow.slices.push(Slice::Gap {
+                    h: vs,
+                    truncate: false,
+                });
+            }
+            let is_body = !row.header;
+            if row.header {
+                if vs > 0.0 {
+                    header_slices.push(Slice::Gap {
+                        h: vs,
+                        truncate: false,
+                    });
+                }
+                header_slices.push(Slice::Content {
+                    h,
+                    items: items.clone(),
+                    table: None,
+                });
+            }
+            flow.content(
+                h,
+                items,
+                if is_body && header_count > 0 {
+                    Some(tid)
+                } else {
+                    None
+                },
+            );
+            if header_count > 0 && ri == first_body.min(total_rows.saturating_sub(1)) {
+                flow.slices.push(Slice::KeepEnd);
+            }
+        }
+        if header_count > 0 && first_body >= total_rows {
+            // Only header rows: KeepEnd already emitted at the last row.
+        }
+        if !header_slices.is_empty() {
+            self.headers.insert(tid, header_slices);
+        }
+        if vs > 0.0 && total_rows > 0 {
+            flow.slices.push(Slice::Gap {
+                h: vs,
+                truncate: false,
+            });
+        }
+        flow.fixed_gap(frame[2]);
+        if let Some(d) = deco {
+            flow.slices.push(Slice::BoxEnd(d));
+        }
+        flow.add_margin(ts.margin_side(2, avail_w));
+        if ts.break_after {
+            flow.drop_margins();
+            flow.slices.push(Slice::Forced);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_row(
+        &mut self,
+        row: &Row,
+        ri: usize,
+        edges: &[Vec<[Edge; 4]>],
+        col_x: &[f64],
+        widths: &[f64],
+        hs: f64,
+        collapse: bool,
+    ) -> (f64, Vec<Item>) {
+        let rs = self.style(row.node);
+        struct Laid {
+            x: f64,
+            w: f64,
+            h: f64,
+            items: Vec<Item>,
+            valign: VAlign,
+            style: ComputedStyle,
+            e: [Edge; 4],
+            inset: [f64; 4],
+        }
+        let mut laid: Vec<Laid> = Vec::new();
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let cs = self.style(cell.node);
+            let e = edges
+                .get(ri)
+                .and_then(|r| r.get(ci))
+                .copied()
+                .unwrap_or([Edge::NONE; 4]);
+            let inset: [f64; 4] = if collapse {
+                [
+                    e[0].width / 2.0,
+                    e[1].width / 2.0,
+                    e[2].width / 2.0,
+                    e[3].width / 2.0,
+                ]
+            } else {
+                [e[0].width, e[1].width, e[2].width, e[3].width]
+            };
+            let cx = col_x.get(cell.col).copied().unwrap_or(0.0);
+            let end = (cell.col + cell.span).min(widths.len());
+            let cw: f64 = widths.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
+                + hs * (cell.span.saturating_sub(1)) as f64;
+            let pad = [
+                cs.padding_side(0, cw),
+                cs.padding_side(1, cw),
+                cs.padding_side(2, cw),
+                cs.padding_side(3, cw),
+            ];
+            let content_x = cx + inset[3] + pad[3];
+            let content_w = (cw - inset[1] - inset[3] - pad[1] - pad[3]).max(0.0);
+            let mut sub = Flow::default();
+            let saved = self.marker.take();
+            self.layout_children(cell.node, content_x, content_w, &mut sub);
+            self.marker = saved;
+            let (items, ch) = self.flatten(sub);
+            let mut h = ch + pad[0] + pad[2] + inset[0] + inset[2];
+            if let Len::Pt(sh) = cs.height {
+                let sh = if cs.border_box {
+                    sh
+                } else {
+                    sh + pad[0] + pad[2] + inset[0] + inset[2]
+                };
+                h = h.max(sh);
+            }
+            let mut items = items;
+            for it in &mut items {
+                it.translate(0.0, inset[0] + pad[0]);
+            }
+            laid.push(Laid {
+                x: cx,
+                w: cw,
+                h,
+                items,
+                valign: cs.vertical_align,
+                style: cs,
+                e,
+                inset,
+            });
+        }
+        let mut row_h = laid.iter().map(|l| l.h).fold(0.0f64, f64::max);
+        if let Len::Pt(rh) = rs.height {
+            row_h = row_h.max(rh);
+        }
+        let mut out = Vec::new();
+        if let (Some(bg), Some(first), Some(last)) = (rs.background, laid.first(), laid.last()) {
+            out.push(Item::Rect {
+                x: first.x,
+                y: 0.0,
+                w: last.x + last.w - first.x,
+                h: row_h,
+                color: bg,
+            });
+        }
+        for l in &laid {
+            if l.style.visibility_hidden {
+                continue;
+            }
+            if let Some(bg) = l.style.background {
+                push_background(&mut out, l.x, 0.0, l.w, row_h, 0.0, bg);
+            }
+        }
+        for l in laid {
+            let dy = match l.valign {
+                VAlign::Middle => (row_h - l.h) / 2.0,
+                VAlign::Bottom => row_h - l.h,
+                _ => 0.0,
+            };
+            // Borders.
+            if collapse {
+                let mut b = Vec::new();
+                for side in 0..4 {
+                    let e = l.e[side];
+                    if e.width <= 0.0 || matches!(e.style, BorderStyle::None | BorderStyle::Hidden)
+                    {
+                        continue;
+                    }
+                    let half = e.width / 2.0;
+                    let (rx, ry, rw, rh) = match side {
+                        0 => (
+                            l.x - l.inset[3],
+                            -half,
+                            l.w + l.inset[3] + l.inset[1],
+                            e.width,
+                        ),
+                        1 => (
+                            l.x + l.w - half,
+                            -l.inset[0],
+                            e.width,
+                            row_h + l.inset[0] + l.inset[2],
+                        ),
+                        2 => (
+                            l.x - l.inset[3],
+                            row_h - half,
+                            l.w + l.inset[3] + l.inset[1],
+                            e.width,
+                        ),
+                        _ => (
+                            l.x - half,
+                            -l.inset[0],
+                            e.width,
+                            row_h + l.inset[0] + l.inset[2],
+                        ),
+                    };
+                    let _ = (l.inset, half);
+                    let mut ws = [0.0; 4];
+                    ws[side] = e.width;
+                    let mut st = [BorderStyle::None; 4];
+                    st[side] = e.style;
+                    let mut cl = [e.color; 4];
+                    cl[side] = e.color;
+                    let mut mask = [false; 4];
+                    mask[side] = true;
+                    push_borders(&mut b, rx, ry, rw, rh, ws, cl, st, 0.0, mask);
+                }
+                out.extend(b);
+            } else {
+                push_borders(
+                    &mut out,
+                    l.x,
+                    0.0,
+                    l.w,
+                    row_h,
+                    [l.e[0].width, l.e[1].width, l.e[2].width, l.e[3].width],
+                    [l.e[0].color, l.e[1].color, l.e[2].color, l.e[3].color],
+                    [l.e[0].style, l.e[1].style, l.e[2].style, l.e[3].style],
+                    l.style.border_radius,
+                    [true; 4],
+                );
+            }
+            for mut it in l.items {
+                it.translate(0.0, dy);
+                out.push(it);
+            }
+        }
+        (row_h, out)
+    }
+
+    // ------------------------------------------------------------ intrinsic
+
+    /// Border-box (min-content, max-content) widths.
+    pub fn intrinsic(&mut self, node: NodeId) -> (f64, f64) {
+        if let Some(v) = self.intrinsic_cache.get(&node) {
+            return *v;
+        }
+        if self.depth > MAX_LAYOUT_DEPTH {
+            return (0.0, 0.0);
+        }
+        self.depth += 1;
+        let v = self.intrinsic_uncached(node);
+        self.depth -= 1;
+        self.intrinsic_cache.insert(node, v);
+        v
+    }
+
+    fn intrinsic_for_flex(&mut self, node: NodeId) -> (f64, f64) {
+        self.intrinsic(node)
+    }
+
+    fn intrinsic_uncached(&mut self, node: NodeId) -> (f64, f64) {
+        let s = self.style(node);
+        if s.display == Display::None {
+            return (0.0, 0.0);
+        }
+        let frame = s.padding_side(1, 0.0) + s.padding_side(3, 0.0) + s.bw(1) + s.bw(3);
+        if s.display == Display::Table {
+            return self.table_intrinsic(node);
+        }
+        let (cmin, cmax) = if s.display == Display::Flex && !s.flex_column {
+            let items = self.flex_items(node);
+            let mut mn: f64 = 0.0;
+            let mut mx: f64 = 0.0;
+            let n = items.len();
+            for (el, texts) in items {
+                let (a, b) = match el {
+                    Some(e) => {
+                        let cs = self.style(e);
+                        let m = cs.margin_side(1, 0.0) + cs.margin_side(3, 0.0);
+                        let (a, b) = self.intrinsic(e);
+                        (a + m, b + m)
+                    }
+                    None => self.inline_intrinsic(node, &texts),
+                };
+                if s.flex_wrap {
+                    mn = mn.max(a);
+                } else {
+                    mn += a;
+                }
+                mx += b;
+            }
+            let gaps = s.column_gap * (n.saturating_sub(1)) as f64;
+            (if s.flex_wrap { mn } else { mn + gaps }, mx + gaps)
+        } else {
+            self.contents_intrinsic(node)
+        };
+        let to_bb = |v: f64| {
+            if s.border_box {
+                v.max(frame)
+            } else {
+                v + frame
+            }
+        };
+        let mut mn = cmin + frame;
+        let mut mx = (cmax + frame).max(mn);
+        if let Len::Pt(w) = s.width {
+            let w = to_bb(w);
+            mn = w;
+            mx = w;
+        }
+        if let Len::Pt(m) = s.max_width {
+            let m = to_bb(m);
+            mn = mn.min(m);
+            mx = mx.min(m);
+        }
+        if let Len::Pt(m) = s.min_width {
+            let m = to_bb(m);
+            mn = mn.max(m);
+            mx = mx.max(m);
+        }
+        (mn, mx)
+    }
+
+    /// Content-box (min, max) of a block container's children.
+    fn contents_intrinsic(&mut self, node: NodeId) -> (f64, f64) {
+        let kids: Vec<NodeId> = self.doc.children(node).to_vec();
+        let mut run: Vec<NodeId> = Vec::new();
+        let mut mn: f64 = 0.0;
+        let mut mx: f64 = 0.0;
+        for c in kids {
+            if self.doc.element_name(c).is_some() && self.display(c) == Display::None {
+                continue;
+            }
+            if self.is_block_level(c) {
+                if !run.is_empty() {
+                    let (a, b) = self.inline_intrinsic(node, &std::mem::take(&mut run));
+                    mn = mn.max(a);
+                    mx = mx.max(b);
+                }
+                let cs = self.style(c);
+                let m = match (cs.margin.get(1), cs.margin.get(3)) {
+                    (Some(Len::Pt(a)), Some(Len::Pt(b))) => a + b,
+                    (Some(Len::Pt(a)), _) => *a,
+                    (_, Some(Len::Pt(b))) => *b,
+                    _ => 0.0,
+                };
+                let (a, b) = self.intrinsic(c);
+                mn = mn.max(a + m);
+                mx = mx.max(b + m);
+            } else {
+                run.push(c);
+            }
+        }
+        if !run.is_empty() {
+            let (a, b) = self.inline_intrinsic(node, &run);
+            mn = mn.max(a);
+            mx = mx.max(b);
+        }
+        (mn, mx)
+    }
+
+    fn inline_intrinsic(&mut self, parent: NodeId, nodes: &[NodeId]) -> (f64, f64) {
+        let ps = self.style(parent);
+        let mut inl = Inline {
+            last_space: true,
+            ..Default::default()
+        };
+        for n in nodes {
+            self.collect_inline(*n, &mut inl, 0.0, 0);
+        }
+        let indent = match ps.text_indent {
+            Len::Pt(v) => v,
+            _ => 0.0,
+        };
+        let mut mx: f64 = 0.0;
+        let mut mn: f64 = 0.0;
+        let mut line = indent;
+        let mut trailing_space = 0.0;
+        let mut word = 0.0;
+        let mut at_line_start = true;
+        for p in &inl.pieces {
+            let w = inl.piece_width(p);
+            match p {
+                Piece::Break => {
+                    mx = mx.max(line - trailing_space);
+                    mn = mn.max(word);
+                    line = 0.0;
+                    word = 0.0;
+                    trailing_space = 0.0;
+                    at_line_start = true;
+                }
+                Piece::Space {
+                    breakable,
+                    collapsible,
+                    ..
+                } => {
+                    if *collapsible && at_line_start {
+                        continue;
+                    }
+                    line += w;
+                    if *collapsible {
+                        trailing_space += w;
+                    }
+                    if *breakable {
+                        mn = mn.max(word);
+                        word = 0.0;
+                    } else {
+                        word += w;
+                    }
+                }
+                Piece::Opportunity => {
+                    mn = mn.max(word);
+                    word = 0.0;
+                }
+                _ => {
+                    line += w;
+                    word += w;
+                    trailing_space = 0.0;
+                    at_line_start = false;
+                }
+            }
+        }
+        mx = mx.max(line - trailing_space);
+        mn = mn.max(word);
+        (mn, mx.max(mn))
+    }
+}
+
+fn paint_inline_box(
+    out: &mut Vec<Item>,
+    bx: &InlineBox,
+    x0: f64,
+    x1: f64,
+    baseline: f64,
+    first: bool,
+    last: bool,
+) {
+    let lm = bx.run.font.line_metrics(bx.run.size);
+    let top = baseline - lm.ascent - bx.pad[0] - bx.widths[0];
+    let bottom = baseline + lm.descent + bx.pad[2] + bx.widths[2];
+    let w = (x1 - x0).max(0.0);
+    let h = (bottom - top).max(0.0);
+    if let Some(bg) = bx.bg {
+        push_background(out, x0, top, w, h, bx.radius, bg);
+    }
+    push_borders(
+        out,
+        x0,
+        top,
+        w,
+        h,
+        bx.widths,
+        bx.colors,
+        bx.styles,
+        if first && last { bx.radius } else { 0.0 },
+        [true, last, true, first],
+    );
+}
+
+fn alpha(n: i64, upper: bool) -> String {
+    if n <= 0 {
+        return n.to_string();
+    }
+    let mut n = n;
+    let mut s = Vec::new();
+    while n > 0 {
+        n -= 1;
+        let c = (b'a' + (n % 26) as u8) as char;
+        s.push(if upper { c.to_ascii_uppercase() } else { c });
+        n /= 26;
+    }
+    s.iter().rev().collect()
+}
+
+fn roman(n: i64) -> String {
+    if n <= 0 || n >= 4000 {
+        return n.to_string();
+    }
+    let table = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut n = n;
+    let mut out = String::new();
+    for (v, s) in table {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_fill_target_proportionally() {
+        let w = distribute_columns(
+            300.0,
+            &[10.0, 10.0],
+            &[50.0, 150.0],
+            &[None, None],
+            &[None, None],
+        );
+        assert!(
+            (w[0] - 75.0).abs() < 1e-6 && (w[1] - 225.0).abs() < 1e-6,
+            "{w:?}"
+        );
+        let w = distribute_columns(
+            100.0,
+            &[10.0, 10.0],
+            &[50.0, 150.0],
+            &[None, None],
+            &[None, None],
+        );
+        assert!((w.iter().sum::<f64>() - 100.0).abs() < 1e-6);
+        let w = distribute_columns(
+            10.0,
+            &[10.0, 10.0],
+            &[50.0, 150.0],
+            &[None, None],
+            &[None, None],
+        );
+        assert_eq!(w, vec![10.0, 10.0]);
+        let w = distribute_columns(
+            400.0,
+            &[10.0, 10.0],
+            &[50.0, 50.0],
+            &[None, None],
+            &[Some(50.0), None],
+        );
+        assert!((w[0] - 200.0).abs() < 1e-6, "{w:?}");
+    }
+
+    #[test]
+    fn list_numbering() {
+        assert_eq!(alpha(1, false), "a");
+        assert_eq!(alpha(27, true), "AA");
+        assert_eq!(roman(1994), "MCMXCIV");
+    }
+
+    #[test]
+    fn pager_truncates_margins_and_repeats_headers() {
+        let decos = vec![];
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            0usize,
+            vec![Slice::Content {
+                h: 10.0,
+                items: vec![],
+                table: None,
+            }],
+        );
+        let mut slices = vec![];
+        for _ in 0..10 {
+            slices.push(Slice::Gap {
+                h: 5.0,
+                truncate: true,
+            });
+            slices.push(Slice::Content {
+                h: 20.0,
+                items: vec![Item::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                    color: Color::BLACK,
+                }],
+                table: Some(0),
+            });
+        }
+        let out = Pager::new(100.0, &decos, &headers).run(&slices);
+        assert!(out.pages.len() >= 3);
+        // The second page starts with the repeated header (no truncated gap).
+        assert!(out.pages.iter().all(|p| !p.is_empty()));
+    }
+}

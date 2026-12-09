@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #111; margin: 0; }\n.upper { text-transform: uppercase; letter-spacing: 0; font-weight: bold; }\n.center { text-align: center; }\n.right { text-align: right; font-style: italic; }\npre { background: #f1f5f9; border: 1px solid #cbd5e1; padding: 8pt; font-family: \"Courier New\", monospace; font-size: 9pt; }\nol.roman { list-style-type: upper-roman; }\n</style></head><body>\n<h1 class=\"center\">Typography &amp; List Formatting</h1>\n<p class=\"upper\">uppercase heading transform</p>\n<p class=\"right\">Right-aligned italic caption with H<sub>2</sub>O and x<sup>2</sup>.</p>\n<hr>\n<pre>fn render(html: &amp;str) -&gt; PdfArtifact {\n    html_css_pdf_core::render_html_to_pdf(html, &amp;opts)\n}</pre>\n<ul>\n  <li>Top-level disc bullet\n    <ul><li>Nested circle bullet</li></ul>\n  </li>\n</ul>\n<ol class=\"roman\">\n  <li>First Roman Section</li>\n  <li>Second Roman Section</li>\n  <li>Third Roman Section</li>\n</ol>\n</body></html>",
+  "expected_text_snippets": [
+    "Typography & List Formatting",
+    "UPPERCASE HEADING TRANSFORM",
+    "render_html_to_pdf",
+    "First Roman Section",
+    "III."
+  ]
+}

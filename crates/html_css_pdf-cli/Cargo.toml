@@ -11,3 +11,5 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+html_css_pdf-core = { path = "../html_css_pdf-core" }
+serde_json.workspace = true

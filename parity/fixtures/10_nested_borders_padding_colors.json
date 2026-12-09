@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; }\n.outer { border: 2px solid #1e40af; padding: 14pt; background: rgb(239, 246, 255); border-radius: 6pt; }\n.mid { border: 2px dashed hsl(142, 71%, 35%); padding: 12pt; background: rgba(34, 197, 94, 0.12); margin-top: 8pt; }\n.inner { border: 2px dotted #b45309; padding: 10pt; background: #fffbeb; margin-top: 8pt; color: #78350f; }\n.split { border-top: 3px solid crimson; border-right: 1px solid gray; border-bottom: 3px solid navy; border-left: 6px solid teal; padding: 8pt; margin-top: 12pt; background: whitesmoke; }\n</style></head><body>\n<div class=\"outer\">\n  <strong>Outer Solid Rounded Box (#1e40af / rgb)</strong>\n  <div class=\"mid\">\n    <strong>Middle Dashed Box (hsl / rgba)</strong>\n    <div class=\"inner\">Inner Dotted Box (#b45309) with nested padding geometry.</div>\n  </div>\n</div>\n<div class=\"split\">Per-side asymmetric border widths and named CSS colors (crimson, navy, teal).</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Outer Solid Rounded Box",
+    "Middle Dashed Box",
+    "Inner Dotted Box",
+    "asymmetric border widths"
+  ]
+}
