@@ -191,5 +191,174 @@ fn cli_serve_gotenberg_drop_in_and_cli_attach_end_to_end() {
     assert!(attached_info.has_trailer_id);
     assert_eq!(attached_info.unembedded_font_count, 0);
 
+    let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn gotenberg_form_fields_headers_footers_scale_background_and_validation() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let port = free_port();
+
+    let mut child = Command::new(bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn html-css-pdf-rs serve");
+
+    let mut ready = false;
+    for _ in 0..80 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = Vec::new();
+            if s.read_to_end(&mut buf).is_ok()
+                && String::from_utf8_lossy(&buf).contains(r#"{"status":"up"}"#)
+            {
+                ready = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(ready, "serve binary failed to become healthy");
+
+    let post_multipart = |fields: &[(&str, Option<&str>, &str)]| -> (u16, String, Vec<u8>) {
+        let boundary = "----GotenbergFormFieldsBoundary555";
+        let mut mp = String::new();
+        for &(name, filename, body) in fields {
+            mp.push_str(&format!("--{boundary}\r\n"));
+            if let Some(fname) = filename {
+                mp.push_str(&format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\nContent-Type: text/html\r\n\r\n{body}\r\n"
+                ));
+            } else {
+                mp.push_str(&format!(
+                    "Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{body}\r\n"
+                ));
+            }
+        }
+        mp.push_str(&format!("--{boundary}--\r\n"));
+        let req = format!(
+            "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            mp.len(),
+            mp
+        );
+        http_request(port, req.as_bytes())
+    };
+
+    // 1. Custom 4in x 6in thermal label + landscape=true + custom margins
+    let label_html = "<!doctype html><html><head><title>Thermal Label</title></head><body><h1>SHIP-4X6</h1></body></html>";
+    let (status, _, pdf) = post_multipart(&[
+        ("files", Some("index.html"), label_html),
+        ("paperWidth", None, "4"),
+        ("paperHeight", None, "6"),
+        ("landscape", None, "true"),
+        ("marginTop", None, "0.25"),
+        ("marginBottom", None, "0.25"),
+        ("marginLeft", None, "0.25"),
+        ("marginRight", None, "0.25"),
+    ]);
+    assert_eq!(status, 200);
+    let info = inspect_pdf(&pdf).expect("valid label pdf");
+    assert_eq!(info.page_count, 1);
+    let mb = info.media_boxes[0];
+    // Landscape swaps 4x6 in (288x432 pt) -> 432x288 pt.
+    assert!((mb[2] - 432.0).abs() < 0.5, "got width {}", mb[2]);
+    assert!((mb[3] - 288.0).abs() < 0.5, "got height {}", mb[3]);
+
+    // 2. preferCssPageSize=true lets @page { size: A4; } beat paperWidth/paperHeight
+    let css_page_html = "<!doctype html><html><head><style>@page { size: A4; margin: 12mm; }</style></head><body><p>CSS Size Wins</p></body></html>";
+    let (status, _, pdf_css) = post_multipart(&[
+        ("files", Some("index.html"), css_page_html),
+        ("paperWidth", None, "4"),
+        ("paperHeight", None, "6"),
+        ("preferCssPageSize", None, "true"),
+    ]);
+    assert_eq!(status, 200);
+    let info_css = inspect_pdf(&pdf_css).expect("valid css-size pdf");
+    let mb_css = info_css.media_boxes[0];
+    assert!((mb_css[2] - 595.28).abs() < 0.5, "got width {}", mb_css[2]);
+    assert!((mb_css[3] - 841.89).abs() < 0.5, "got height {}", mb_css[3]);
+
+    // 3. header.html + footer.html with pageNumber/totalPages/title + pdfa=PDF/A-3b
+    let multi_html = r#"<!doctype html><html><head><title>Annual Audit</title><style>
+        @page { size: A4; margin: 22mm 16mm; }
+        .pb { page-break-before: always; }
+        .card { background: #dbeafe; padding: 12pt; }
+    </style></head><body>
+        <div class="card"><h1>Section 1</h1></div>
+        <div class="pb"><div class="card"><h1>Section 2</h1></div></div>
+    </body></html>"#;
+    let hdr_html =
+        r#"<div style="font-size:8pt;color:#475569;">HDR: <span class="title"></span></div>"#;
+    let ftr_html = r#"<div style="font-size:8pt;text-align:center;">FTR Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>"#;
+    let (status, _, pdf_hf) = post_multipart(&[
+        ("files", Some("index.html"), multi_html),
+        ("files", Some("header.html"), hdr_html),
+        ("files", Some("footer.html"), ftr_html),
+        ("pdfa", None, "PDF/A-3b"),
+    ]);
+    assert_eq!(status, 200);
+    let info_hf = inspect_pdf(&pdf_hf).expect("valid hf pdf");
+    assert_eq!(info_hf.page_count, 2);
+    assert!(info_hf.has_xmp_metadata);
+    assert!(info_hf.has_output_intent);
+    assert_eq!(info_hf.unembedded_font_count, 0);
+    // Verify header & footer text are extracted cleanly via pdftotext if installed
+    let tmp_hf = std::env::temp_dir().join(format!("hcp-gotenberg-hf-{port}.pdf"));
+    std::fs::write(&tmp_hf, &pdf_hf).expect("write tmp hf");
+    if let Ok(out) = Command::new("pdftotext").arg(&tmp_hf).arg("-").output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            assert!(txt.contains("HDR: Annual Audit"), "missing header: {txt}");
+            assert!(txt.contains("FTR Page 1 of 2"), "missing footer p1: {txt}");
+            assert!(txt.contains("FTR Page 2 of 2"), "missing footer p2: {txt}");
+        }
+    }
+    let _ = std::fs::remove_file(&tmp_hf);
+
+    // 4. printBackground=false suppresses background fills vs printBackground=true
+    let (status_bg_on, _, pdf_bg_on) = post_multipart(&[
+        ("files", Some("index.html"), multi_html),
+        ("printBackground", None, "true"),
+    ]);
+    let (status_bg_off, _, pdf_bg_off) = post_multipart(&[
+        ("files", Some("index.html"), multi_html),
+        ("printBackground", None, "false"),
+    ]);
+    assert_eq!(status_bg_on, 200);
+    assert_eq!(status_bg_off, 200);
+    let info_on = inspect_pdf(&pdf_bg_on).expect("bg on pdf");
+    let info_off = inspect_pdf(&pdf_bg_off).expect("bg off pdf");
+    assert!(
+        info_on.vector_op_count > info_off.vector_op_count,
+        "printBackground=false should omit box background rects ({} vs {})",
+        info_on.vector_op_count,
+        info_off.vector_op_count
+    );
+
+    // 5. scale=0.75 succeeds and emits cm transform; out-of-range scale=5.0 returns 400
+    let (status_sc, _, pdf_sc) = post_multipart(&[
+        ("files", Some("index.html"), label_html),
+        ("scale", None, "0.75"),
+    ]);
+    assert_eq!(status_sc, 200);
+    assert!(String::from_utf8_lossy(&pdf_sc).contains("0.75 0 0 0.75"));
+
+    let (status_bad_scale, _, _) = post_multipart(&[
+        ("files", Some("index.html"), label_html),
+        ("scale", None, "5.0"),
+    ]);
+    assert_eq!(status_bad_scale, 400);
+
+    let (status_bad_pw, _, _) = post_multipart(&[
+        ("files", Some("index.html"), label_html),
+        ("paperWidth", None, "not-a-number"),
+    ]);
+    assert_eq!(status_bad_pw, 400);
+
+    let _ = child.kill();
+    let _ = child.wait();
 }

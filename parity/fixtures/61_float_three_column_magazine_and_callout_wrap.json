@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Float 3-Column Executive Brief</title><style>\n@page { size: A4; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #1e293b; margin: 0; line-height: 1.45; }\n.masthead { border-bottom: 3px solid #0f172a; padding-bottom: 6pt; margin-bottom: 12pt; overflow: hidden; }\n.masthead h1 { float: left; margin: 0; font-size: 17pt; }\n.masthead .issue { float: right; font-size: 8.5pt; color: #64748b; padding-top: 6pt; }\n.clearfix::after { content: \"\"; display: block; clear: both; }\n.col3 { float: left; width: 31.3%; margin-right: 3%; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt; }\n.col3.last { margin-right: 0; }\n.col3 h3 { margin: 0 0 4pt 0; font-size: 10pt; color: #1d4ed8; }\n.article { margin-top: 14pt; }\n.pullquote { float: left; width: 36%; margin: 0 12pt 8pt 0; padding: 10pt; background: #eff6ff; border-left: 3pt solid #2563eb; font-style: italic; color: #1e3a8a; }\n.footnote { clear: both; margin-top: 16pt; padding-top: 8pt; border-top: 1px solid #cbd5e1; font-size: 8pt; color: #64748b; }\n</style></head><body>\n<div class=\"masthead\">\n  <h1>THE PRINT ENGINEERING BRIEF</h1>\n  <div class=\"issue\">ISSUE #18 · DECEMBER 2026</div>\n</div>\n<div class=\"clearfix\">\n  <div class=\"col3\">\n    <h3>1. Sub-15ms Rendering</h3>\n    <p style=\"margin:0;\">Eliminating headless browser process startup cuts invoice generation latency by more than 50x.</p>\n  </div>\n  <div class=\"col3\">\n    <h3>2. Vector Precision</h3>\n    <p style=\"margin:0;\">Native PDF Type 2 axial shadings and cubic Bezier paths remain sharp at 1200 DPI press output.</p>\n  </div>\n  <div class=\"col3 last\">\n    <h3>3. Zero-LFI Sandbox</h3>\n    <p style=\"margin:0;\">Strict in-memory multipart asset loading isolates untrusted HTML templates from host filesystems.</p>\n  </div>\n</div>\n<div class=\"article clearfix\">\n  <div class=\"pullquote\">“Deterministic byte-for-byte PDF output transforms compliance auditing from guesswork into cryptographic verification.”</div>\n  <p style=\"margin-top:0;\">Legacy HTML billing templates rely heavily on CSS floats and clearfix patterns. Supporting block-level float placement alongside clear: both ensures drop-in compatibility without rewriting decades of production templates.</p>\n  <p>By resolving shrink-to-fit widths, left/right float lanes, and BFC height containment, legacy invoices, newsletters, and letterheads render cleanly alongside modern Flexbox and CSS Grid layouts.</p>\n</div>\n<div class=\"footnote\">Published monthly by Open Paged Media Working Group · ISSN 2026-8841</div>\n</body></html>",
+  "expected_text_snippets": [
+    "THE PRINT ENGINEERING BRIEF",
+    "Sub-15ms Rendering",
+    "Vector Precision",
+    "Zero-LFI Sandbox",
+    "ISSN 2026-8841"
+  ]
+}

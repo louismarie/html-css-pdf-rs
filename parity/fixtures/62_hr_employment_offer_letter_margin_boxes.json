@@ -1,0 +1,17 @@
+{
+  "page_size": "Letter",
+  "expected_width_pt": 612.0,
+  "expected_height_pt": 792.0,
+  "expected_pages": 2,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Employment Offer Letter</title><style>\n@page {\n  size: Letter;\n  margin: 0.9in 0.85in;\n  @top-right { content: \"OFFER REF: HR-2026-908\"; font-size: 8pt; color: #64748b; }\n  @bottom-left { content: \"PRIVATE & CONFIDENTIAL\"; font-size: 8pt; color: #64748b; }\n  @bottom-right { content: \"Page \" counter(page) \" of \" counter(pages); font-size: 8.5pt; color: #0f172a; }\n}\n@page :first {\n  @top-right { content: none; }\n}\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1e293b; margin: 0; line-height: 1.5; }\n.brand { border-bottom: 2px solid #0f172a; padding-bottom: 8pt; margin-bottom: 16pt; display: flex; justify-content: space-between; }\n.brand h1 { margin: 0; font-size: 16pt; }\ntable { width: 100%; border-collapse: collapse; margin: 12pt 0; }\nth, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: left; }\nth { background: #f1f5f9; width: 34%; font-weight: bold; }\n.pb { page-break-before: always; }\n.sigs { display: flex; justify-content: space-between; margin-top: 32pt; }\n.sig-box { width: 44%; border-top: 1px solid #0f172a; padding-top: 6pt; font-size: 9pt; }\n</style></head><body>\n<div class=\"brand\">\n  <div><h1>HELIO SYSTEMS INC.</h1><div style=\"font-size:8.5pt;color:#64748b;\">500 Market Street, Suite 1200, San Francisco, CA 94105</div></div>\n  <div style=\"text-align:right;font-size:9pt;\">December 9, 2026<br><strong>Ref: HR-2026-908</strong></div>\n</div>\n<p>Dear Jordan Chen,</p>\n<p>We are pleased to extend this formal offer of employment for the position of <strong>Principal Systems Engineer</strong> at Helio Systems Inc., reporting to the Vice President of Infrastructure.</p>\n<table>\n  <tr><th>Position Title</th><td>Principal Systems Engineer (Full-Time, Exempt)</td></tr>\n  <tr><th>Start Date</th><td>January 18, 2027</td></tr>\n  <tr><th>Base Salary</th><td>$215,000 USD per annum, paid bi-weekly</td></tr>\n  <tr><th>Annual Target Bonus</th><td>15% of base salary subject to company milestones</td></tr>\n  <tr><th>Equity Grant</th><td>24,000 Restricted Stock Units (4-year vesting, 1-year cliff)</td></tr>\n  <tr><th>Work Location</th><td>Hybrid — San Francisco HQ / Remote</td></tr>\n</table>\n<p>Full benefits including comprehensive health, dental, vision, 401(k) employer match (4%), and 25 days annual paid time off begin on your start date.</p>\n<div class=\"pb\">\n  <h2 style=\"margin-top:0;font-size:13pt;color:#0f172a;\">Terms of Acceptance &amp; Confidentiality</h2>\n  <p>This offer is contingent upon completion of standard employment eligibility verification and execution of the Proprietary Information and Inventions Agreement enclosed herewith.</p>\n  <p>Please sign and return one copy of this letter no later than December 23, 2026 to confirm your acceptance.</p>\n  <div class=\"sigs\">\n    <div class=\"sig-box\"><strong>For Helio Systems Inc.</strong><br>Maya Patel, VP Engineering<br>Date: 2026-12-09</div>\n    <div class=\"sig-box\"><strong>Accepted &amp; Agreed</strong><br>Jordan Chen<br>Date: ___________________</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "HELIO SYSTEMS INC.",
+    "Principal Systems Engineer",
+    "$215,000 USD",
+    "PRIVATE & CONFIDENTIAL",
+    "OFFER REF: HR-2026-908",
+    "Page 1 of 2",
+    "Page 2 of 2"
+  ]
+}

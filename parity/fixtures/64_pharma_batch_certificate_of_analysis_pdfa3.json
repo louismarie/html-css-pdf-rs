@@ -1,0 +1,27 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "expected_attachments": 1,
+  "expected_min_shadings": 1,
+  "attachments": [
+    {
+      "filename": "coa-batch-ph-2026-0842.xml",
+      "mime_type": "application/xml",
+      "description": "GMP Batch Release XML Record",
+      "relationship": "Alternative",
+      "content_utf8": "<BatchCoA><BatchId>PH-2026-0842</BatchId><AssayPct>99.84</AssayPct><Decision>RELEASED</Decision></BatchCoA>"
+    }
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Certificate of Analysis — Batch PH-2026-0842</title>\n<meta name=\"author\" content=\"Nordic Pharma QA Lab\">\n<meta name=\"subject\" content=\"GMP Batch Release CoA\">\n<style>\n@page { size: A4; margin: 16mm; @bottom-center { content: \"GMP ARCHIVAL RECORD (PDF/A-3b) — Page \" counter(page) \" of \" counter(pages); font-size: 8pt; color: #475569; } }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\n.banner { background: #064e3b; color: #ffffff; padding: 10pt 12pt; border-radius: 4pt; display: flex; justify-content: space-between; align-items: center; margin-bottom: 10pt; }\n.banner h1 { margin: 0; font-size: 14pt; }\n.meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6pt; margin-bottom: 10pt; }\n.meta div { border: 1px solid #cbd5e1; padding: 5pt 7pt; border-radius: 3pt; background: #f8fafc; }\ntable { width: 100%; border-collapse: collapse; margin-bottom: 10pt; }\nth, td { border: 1px solid #cbd5e1; padding: 5pt 6pt; text-align: left; }\nth { background: #ecfdf5; color: #065f46; font-size: 8.5pt; }\n.pass { color: #15803d; font-weight: bold; }\n.chrom { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt; background: #ffffff; }\n</style></head><body>\n<div class=\"banner\">\n  <div><h1>CERTIFICATE OF ANALYSIS (CoA)</h1><div style=\"font-size:8pt;color:#a7f3d0;\">EU GMP Annex 16 · ISO 19005-3 PDF/A-3b Archival</div></div>\n  <div style=\"text-align:right;font-size:9pt;\"><strong>BATCH: PH-2026-0842</strong><br>RELEASED</div>\n</div>\n<div class=\"meta\">\n  <div><strong>Product:</strong> Acetaminophen API USP</div>\n  <div><strong>Mfg Date:</strong> 2026-11-18</div>\n  <div><strong>Retest Date:</strong> 2029-11-18</div>\n</div>\n<table>\n  <thead><tr><th>Test Parameter</th><th>Method</th><th>Specification</th><th>Observed Result</th><th>Status</th></tr></thead>\n  <tbody>\n    <tr><td>Assay (HPLC, dried basis)</td><td>Ph. Eur. 2.2.29</td><td>99.0% – 101.0%</td><td>99.84%</td><td class=\"pass\">PASS</td></tr>\n    <tr><td>Related Substance K</td><td>HPLC-UV 254nm</td><td>≤ 0.05%</td><td>0.008%</td><td class=\"pass\">PASS</td></tr>\n    <tr><td>Loss on Drying (105 °C)</td><td>USP &lt;731&gt;</td><td>≤ 0.50%</td><td>0.14%</td><td class=\"pass\">PASS</td></tr>\n    <tr><td>Heavy Metals (ICP-MS)</td><td>ICH Q3D</td><td>≤ 10 ppm</td><td>&lt; 1.0 ppm</td><td class=\"pass\">PASS</td></tr>\n    <tr><td>Microbial Enumeration</td><td>Ph. Eur. 2.6.12</td><td>&lt; 100 CFU/g</td><td>&lt; 10 CFU/g</td><td class=\"pass\">PASS</td></tr>\n  </tbody>\n</table>\n<div class=\"chrom\">\n  <div style=\"font-weight:bold;margin-bottom:4pt;color:#065f46;\">HPLC-UV Chromatogram Trace (254 nm)</div>\n  <svg width=\"490\" height=\"125\" viewBox=\"0 0 490 125\">\n    <defs>\n      <linearGradient id=\"peakGrad\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\">\n        <stop offset=\"0%\" stop-color=\"#059669\"/>\n        <stop offset=\"100%\" stop-color=\"#d1fae5\"/>\n      </linearGradient>\n    </defs>\n    <line x1=\"35\" y1=\"100\" x2=\"470\" y2=\"100\" stroke=\"#334155\" stroke-width=\"1\"/>\n    <line x1=\"35\" y1=\"15\" x2=\"35\" y2=\"100\" stroke=\"#334155\" stroke-width=\"1\"/>\n    <path d=\"M 35 100 L 180 100 C 205 100, 215 18, 230 18 C 245 18, 255 100, 280 100 L 470 100 Z\" fill=\"url(#peakGrad)\" fill-opacity=\"0.5\"/>\n    <path d=\"M 35 100 L 180 100 C 205 100, 215 18, 230 18 C 245 18, 255 100, 280 100 L 340 100 C 348 100, 352 90, 356 90 C 360 90, 364 100, 372 100 L 470 100\" fill=\"none\" stroke=\"#047857\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n    <text x=\"230\" y=\"12\" text-anchor=\"middle\" font-size=\"8.5\" font-weight=\"bold\" fill=\"#065f46\">Main Peak RT 4.82 min (99.84%)</text>\n    <text x=\"250\" y=\"117\" text-anchor=\"middle\" font-size=\"8\" fill=\"#475569\">Retention Time (minutes)</text>\n  </svg>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "CERTIFICATE OF ANALYSIS",
+    "PH-2026-0842",
+    "99.84%",
+    "Main Peak RT 4.82 min (99.84%)",
+    "GMP ARCHIVAL RECORD (PDF/A-3b)"
+  ]
+}

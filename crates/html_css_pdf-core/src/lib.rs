@@ -118,10 +118,35 @@ pub struct RenderOptions {
     /// resolvable by relative name or basename from `<img src>` / `url()` references.
     #[serde(default)]
     pub assets: BTreeMap<String, Vec<u8>>,
+    /// Paint CSS background colors, gradients, and background images (Gotenberg `printBackground`; default `true`).
+    #[serde(default = "default_true")]
+    pub print_background: bool,
+    /// When `true`, `@page { size: ... }` takes precedence over `width_pt`/`height_pt`/`landscape`
+    /// (Gotenberg `preferCssPageSize`; default `false`).
+    #[serde(default)]
+    pub prefer_css_page_size: bool,
+    /// Uniform page content scale factor (`0.1..=2.0`, Gotenberg `scale`; default `1.0`).
+    #[serde(default = "default_scale")]
+    pub scale: f64,
+    /// Optional Gotenberg `header.html` template rendered into the top margin area of every page
+    /// (supports `<span class="pageNumber">`, `<span class="totalPages">`, `<span class="title">`).
+    #[serde(default)]
+    pub header_html: Option<String>,
+    /// Optional Gotenberg `footer.html` template rendered into the bottom margin area of every page.
+    #[serde(default)]
+    pub footer_html: Option<String>,
 }
 
 fn default_bookmarks() -> bool {
     true
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_scale() -> f64 {
+    1.0
 }
 
 impl Default for RenderOptions {
@@ -143,6 +168,11 @@ impl Default for RenderOptions {
             bookmarks: true,
             file_access: FileAccess::Unrestricted,
             assets: BTreeMap::new(),
+            print_background: true,
+            prefer_css_page_size: false,
+            scale: 1.0,
+            header_html: None,
+            footer_html: None,
         }
     }
 }
@@ -177,6 +207,100 @@ struct MarginBoxSpec {
     font: FontKey,
     size: f64,
     color: Color,
+    background: Option<Color>,
+    border_top: Option<(f64, Color)>,
+    border_bottom: Option<(f64, Color)>,
+    letter_spacing: f64,
+    uppercase: bool,
+    lowercase: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PageSelector {
+    name: Option<String>,
+    first: bool,
+    left: bool,
+    right: bool,
+}
+
+impl PageSelector {
+    fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Some(Self {
+                name: None,
+                first: false,
+                left: false,
+                right: false,
+            });
+        }
+        let mut name: Option<String> = None;
+        let mut first = false;
+        let mut left = false;
+        let mut right = false;
+        let mut rest = s;
+        while !rest.is_empty() {
+            rest = rest.trim_start();
+            if rest.is_empty() {
+                break;
+            }
+            if let Some(after) = rest.strip_prefix(':') {
+                let end = after
+                    .find(|c: char| c.is_whitespace() || c == ':')
+                    .unwrap_or(after.len());
+                let pseudo = after.get(..end).unwrap_or("").to_ascii_lowercase();
+                match pseudo.as_str() {
+                    "first" => first = true,
+                    "left" => left = true,
+                    "right" => right = true,
+                    _ => return None,
+                }
+                rest = after.get(end..).unwrap_or("");
+            } else {
+                let end = rest
+                    .find(|c: char| c.is_whitespace() || c == ':')
+                    .unwrap_or(rest.len());
+                let ident = rest.get(..end).unwrap_or("").trim();
+                if ident.is_empty() || name.is_some() {
+                    return None;
+                }
+                name = Some(ident.to_string());
+                rest = rest.get(end..).unwrap_or("");
+            }
+        }
+        Some(Self {
+            name,
+            first,
+            left,
+            right,
+        })
+    }
+
+    fn matches(&self, page_num: usize, page_name: Option<&str>) -> bool {
+        if let Some(ref n) = self.name {
+            if page_name != Some(n.as_str()) {
+                return false;
+            }
+        }
+        if self.first && page_num != 1 {
+            return false;
+        }
+        if self.left && !page_num.is_multiple_of(2) {
+            return false;
+        }
+        if self.right && page_num.is_multiple_of(2) {
+            return false;
+        }
+        true
+    }
+
+    fn specificity(&self) -> (u8, u8, u8) {
+        (
+            u8::from(self.name.is_some()),
+            u8::from(self.first),
+            u8::from(self.left || self.right),
+        )
+    }
 }
 
 fn parse_page_size_decl(value: &str, cur_w: f64, cur_h: f64) -> Option<(f64, f64)> {
@@ -280,23 +404,74 @@ fn apply_page_margin_decl(decl: &Declaration, margins: &mut [f64; 4], page_w: f6
     }
 }
 
-fn parse_margin_box(
+fn parse_simple_border_line(val: &str, default_color: Color) -> Option<(f64, Color)> {
+    let parts = split_components(val);
+    if parts.is_empty() {
+        return None;
+    }
+    let mut width = 0.75;
+    let mut color = default_color;
+    let mut has_style = false;
+    for p in &parts {
+        let low = p.to_ascii_lowercase();
+        if low == "none" || low == "hidden" {
+            return None;
+        } else if matches!(
+            low.as_str(),
+            "solid" | "dashed" | "dotted" | "double" | "inset" | "outset"
+        ) {
+            has_style = true;
+        } else if let Some(Len::Pt(pt)) = parse_length(&low, 9.0, 12.0) {
+            if pt > 0.0 {
+                width = pt;
+            }
+        } else if let Some(Some(c)) = parse_color(p, default_color) {
+            color = c;
+        }
+    }
+    if has_style || width > 0.0 {
+        Some((width, color))
+    } else {
+        None
+    }
+}
+
+fn apply_margin_box_decls(
     slot: &str,
     decls: &[Declaration],
     custom_families: &BTreeMap<String, u16>,
-) -> Option<MarginBoxSpec> {
+    boxes: &mut BTreeMap<String, Option<MarginBoxSpec>>,
+) {
+    let mut explicit_none = false;
     let mut content: Option<String> = None;
-    let mut family = Family::Sans;
-    let mut bold = false;
-    let mut italic = false;
-    let mut size = 9.0;
-    let mut color = Color::rgb8(85, 85, 85);
+    let existing = boxes.get(slot).and_then(|o| o.clone());
+    let mut family = existing.as_ref().map_or(Family::Sans, |m| m.font.family);
+    let mut bold = existing.as_ref().is_some_and(|m| m.font.bold);
+    let mut italic = existing.as_ref().is_some_and(|m| m.font.italic);
+    let mut size = existing.as_ref().map_or(9.0, |m| m.size);
+    let mut color = existing
+        .as_ref()
+        .map_or(Color::rgb8(85, 85, 85), |m| m.color);
+    let mut background = existing.as_ref().and_then(|m| m.background);
+    let mut border_top = existing.as_ref().and_then(|m| m.border_top);
+    let mut border_bottom = existing.as_ref().and_then(|m| m.border_bottom);
+    let mut letter_spacing = existing.as_ref().map_or(0.0, |m| m.letter_spacing);
+    let mut uppercase = existing.as_ref().is_some_and(|m| m.uppercase);
+    let mut lowercase = existing.as_ref().is_some_and(|m| m.lowercase);
 
     for d in decls {
         match d.name.as_str() {
             "content" => {
                 let v = d.value.trim();
-                if !v.eq_ignore_ascii_case("none") && !v.eq_ignore_ascii_case("normal") {
+                if v.eq_ignore_ascii_case("none")
+                    || v.eq_ignore_ascii_case("normal")
+                    || v == "\"\""
+                    || v == "''"
+                {
+                    explicit_none = true;
+                    content = None;
+                } else {
+                    explicit_none = false;
                     content = Some(v.to_string());
                 }
             }
@@ -321,41 +496,168 @@ fn parse_margin_box(
                     color = c;
                 }
             }
+            "background" | "background-color" => {
+                if let Some(c) = parse_color(&d.value, color) {
+                    background = c;
+                }
+            }
+            "border-top" => {
+                border_top = parse_simple_border_line(&d.value, color);
+            }
+            "border-bottom" => {
+                border_bottom = parse_simple_border_line(&d.value, color);
+            }
+            "letter-spacing" => {
+                if let Some(Len::Pt(pt)) = parse_length(&d.value, size, 12.0) {
+                    letter_spacing = pt;
+                }
+            }
+            "text-transform" => {
+                let l = d.value.trim().to_ascii_lowercase();
+                uppercase = l == "uppercase";
+                lowercase = l == "lowercase";
+            }
             _ => {}
         }
     }
 
-    let content = content?;
-    Some(MarginBoxSpec {
-        slot: slot.to_string(),
-        content,
-        font: FontKey {
-            family,
-            bold,
-            italic,
-        },
-        size,
-        color,
-    })
+    if explicit_none {
+        boxes.insert(slot.to_string(), None);
+        return;
+    }
+    let final_content = content.or_else(|| existing.map(|m| m.content));
+    let Some(final_content) = final_content else {
+        return;
+    };
+    boxes.insert(
+        slot.to_string(),
+        Some(MarginBoxSpec {
+            slot: slot.to_string(),
+            content: final_content,
+            font: FontKey {
+                family,
+                bold,
+                italic,
+            },
+            size,
+            color,
+            background,
+            border_top,
+            border_bottom,
+            letter_spacing,
+            uppercase,
+            lowercase,
+        }),
+    );
 }
 
-fn eval_margin_content(expr: &str, page_num: usize, total_pages: usize) -> String {
+fn format_page_counter(val: usize, style: &str) -> String {
+    let roman = |mut n: usize, upper: bool| -> String {
+        if n == 0 || n >= 4000 {
+            return n.to_string();
+        }
+        let table = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut s = String::new();
+        for (v, sym) in table {
+            while n >= v {
+                s.push_str(sym);
+                n -= v;
+            }
+        }
+        if upper {
+            s.to_ascii_uppercase()
+        } else {
+            s
+        }
+    };
+    let alpha = |mut n: usize, upper: bool| -> String {
+        if n == 0 {
+            return "0".to_string();
+        }
+        let mut chars = Vec::new();
+        while n > 0 {
+            n -= 1;
+            let base = if upper { b'A' } else { b'a' };
+            chars.push(char::from(base + (n % 26) as u8));
+            n /= 26;
+        }
+        chars.reverse();
+        chars.into_iter().collect()
+    };
+    match style.trim().to_ascii_lowercase().as_str() {
+        "lower-roman" => roman(val, false),
+        "upper-roman" => roman(val, true),
+        "lower-alpha" | "lower-latin" => alpha(val, false),
+        "upper-alpha" | "upper-latin" => alpha(val, true),
+        "decimal-leading-zero" => format!("{val:02}"),
+        _ => val.to_string(),
+    }
+}
+
+fn unescape_css_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn eval_margin_content(
+    expr: &str,
+    page_num: usize,
+    total_pages: usize,
+    page_strings: &BTreeMap<String, String>,
+    custom_counters: &BTreeMap<String, usize>,
+) -> String {
     let mut out = String::new();
     for tok in split_components(expr) {
         let t = tok.trim();
         if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
             || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
         {
-            out.push_str(t.get(1..t.len() - 1).unwrap_or(""));
+            out.push_str(&unescape_css_quoted(t.get(1..t.len() - 1).unwrap_or("")));
         } else {
             let low = t.to_ascii_lowercase();
             if low.starts_with("counter(") && low.ends_with(')') {
                 let inner = low.get(8..low.len().saturating_sub(1)).unwrap_or("").trim();
-                let name = inner.split(',').next().unwrap_or("").trim();
+                let mut parts = inner.split(',');
+                let name = parts.next().unwrap_or("").trim();
+                let style = parts.next().unwrap_or("decimal").trim();
                 match name {
-                    "page" => out.push_str(&page_num.to_string()),
-                    "pages" => out.push_str(&total_pages.to_string()),
-                    _ => {}
+                    "page" => out.push_str(&format_page_counter(page_num, style)),
+                    "pages" => out.push_str(&format_page_counter(total_pages, style)),
+                    other => {
+                        if let Some(&v) = custom_counters.get(other) {
+                            out.push_str(&format_page_counter(v, style));
+                        }
+                    }
+                }
+            } else if low.starts_with("string(") && low.ends_with(')') {
+                let inner = t.get(7..t.len().saturating_sub(1)).unwrap_or("").trim();
+                let name = inner.split(',').next().unwrap_or("").trim();
+                if let Some(val) = page_strings.get(name) {
+                    out.push_str(val);
                 }
             }
         }
@@ -363,47 +665,7 @@ fn eval_margin_content(expr: &str, page_num: usize, total_pages: usize) -> Strin
     out
 }
 
-fn resolve_page_config(
-    sheet: &Stylesheet,
-    opts: &RenderOptions,
-    custom_families: &BTreeMap<String, u16>,
-) -> (PageGeometry, Vec<MarginBoxSpec>) {
-    let mut width = if opts.width_pt.is_finite() && opts.width_pt > 10.0 {
-        opts.width_pt
-    } else {
-        595.28
-    };
-    let mut height = if opts.height_pt.is_finite() && opts.height_pt > 10.0 {
-        opts.height_pt
-    } else {
-        841.89
-    };
-    if opts.landscape && width < height {
-        std::mem::swap(&mut width, &mut height);
-    }
-    let mut margins = opts.margin_pt;
-    let mut margin_boxes: Vec<MarginBoxSpec> = Vec::new();
-
-    for rule in &sheet.pages {
-        if !rule.selector.is_empty() {
-            continue;
-        }
-        apply_page_rule(
-            rule,
-            opts,
-            custom_families,
-            &mut width,
-            &mut height,
-            &mut margins,
-            &mut margin_boxes,
-        );
-    }
-
-    if opts.landscape && width < height {
-        std::mem::swap(&mut width, &mut height);
-    }
-
-    // Clamp margins so content area stays positive.
+fn clamp_margins(width: f64, height: f64, margins: &mut [f64; 4]) {
     if margins[1] + margins[3] >= width - 10.0 {
         let scale = (width - 10.0).max(0.0) / (margins[1] + margins[3]).max(1.0);
         margins[1] *= scale;
@@ -414,102 +676,377 @@ fn resolve_page_config(
         margins[0] *= scale;
         margins[2] *= scale;
     }
+}
 
+fn resolve_page_for(
+    sheet: &Stylesheet,
+    opts: &RenderOptions,
+    custom_families: &BTreeMap<String, u16>,
+    page_num: usize,
+    page_name: Option<&str>,
+) -> (PageGeometry, Vec<MarginBoxSpec>, BTreeMap<String, usize>) {
+    let mut width = if opts.width_pt.is_finite() && opts.width_pt > 10.0 {
+        opts.width_pt
+    } else {
+        595.28
+    };
+    let mut height = if opts.height_pt.is_finite() && opts.height_pt > 10.0 {
+        opts.height_pt
+    } else {
+        841.89
+    };
+    if opts.landscape && width < height && !opts.prefer_css_page_size {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let mut margins = opts.margin_pt;
+    let mut margin_boxes: BTreeMap<String, Option<MarginBoxSpec>> = BTreeMap::new();
+    let mut custom_counters: BTreeMap<String, usize> = BTreeMap::new();
+    let mut css_set_size = false;
+
+    let mut matching: Vec<((u8, u8, u8), usize, &PageRule)> = Vec::new();
+    for (idx, rule) in sheet.pages.iter().enumerate() {
+        if let Some(sel) = PageSelector::parse(&rule.selector) {
+            if sel.matches(page_num, page_name) {
+                matching.push((sel.specificity(), idx, rule));
+            }
+        }
+    }
+    matching.sort_by_key(|&(spec, idx, _)| (spec, idx));
+
+    let allow_css_size = !opts.override_page_size || opts.prefer_css_page_size;
+    for (_, _, rule) in matching {
+        if allow_css_size {
+            for decl in &rule.declarations {
+                if decl.name == "size" {
+                    if let Some((w, h)) = parse_page_size_decl(&decl.value, width, height) {
+                        width = w;
+                        height = h;
+                        css_set_size = true;
+                    }
+                }
+            }
+        }
+        if !opts.override_margins {
+            for decl in &rule.declarations {
+                apply_page_margin_decl(decl, &mut margins, width, height);
+            }
+        }
+        for decl in &rule.declarations {
+            if decl.name == "counter-reset" {
+                let parts = split_components(&decl.value);
+                let mut i = 0;
+                while let Some(cname) = parts.get(i) {
+                    if cname.eq_ignore_ascii_case("none") {
+                        break;
+                    }
+                    let val = parts.get(i + 1).and_then(|v| v.parse::<usize>().ok());
+                    if let Some(v) = val {
+                        custom_counters.insert(cname.to_ascii_lowercase(), v);
+                        i += 2;
+                    } else {
+                        custom_counters.insert(cname.to_ascii_lowercase(), 0);
+                        i += 1;
+                    }
+                }
+            }
+        }
+        for (slot, decls) in &rule.margin_boxes {
+            apply_margin_box_decls(slot, decls, custom_families, &mut margin_boxes);
+        }
+    }
+
+    if opts.landscape && width < height && !(opts.prefer_css_page_size && css_set_size) {
+        std::mem::swap(&mut width, &mut height);
+    }
+
+    clamp_margins(width, height, &mut margins);
+
+    let active_boxes: Vec<MarginBoxSpec> = margin_boxes.into_values().flatten().collect();
     (
         PageGeometry {
             width_pt: width,
             height_pt: height,
             margin_pt: margins,
         },
-        margin_boxes,
+        active_boxes,
+        custom_counters,
     )
 }
 
-fn apply_page_rule(
-    rule: &PageRule,
+fn collect_named_page_dims(
+    sheet: &Stylesheet,
     opts: &RenderOptions,
     custom_families: &BTreeMap<String, u16>,
-    width: &mut f64,
-    height: &mut f64,
-    margins: &mut [f64; 4],
-    margin_boxes: &mut Vec<MarginBoxSpec>,
-) {
-    if !opts.override_page_size {
-        for decl in &rule.declarations {
-            if decl.name == "size" {
-                if let Some((w, h)) = parse_page_size_decl(&decl.value, *width, *height) {
-                    *width = w;
-                    *height = h;
-                }
+    eff_scale: f64,
+) -> (BTreeMap<String, (f64, f64)>, Option<f64>) {
+    let mut named_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut has_first_rule = false;
+    for rule in &sheet.pages {
+        if let Some(sel) = PageSelector::parse(&rule.selector) {
+            if let Some(n) = sel.name {
+                named_names.insert(n);
+            }
+            if sel.first {
+                has_first_rule = true;
             }
         }
     }
-    if !opts.override_margins {
-        for decl in &rule.declarations {
-            apply_page_margin_decl(decl, margins, *width, *height);
-        }
+    let mut named_dims = BTreeMap::new();
+    for name in named_names {
+        let (g, _, _) = resolve_page_for(sheet, opts, custom_families, 2, Some(&name));
+        named_dims.insert(
+            name,
+            (
+                g.content_width() / eff_scale,
+                g.content_height() / eff_scale,
+            ),
+        );
     }
-    for (slot, decls) in &rule.margin_boxes {
-        if let Some(spec) = parse_margin_box(slot, decls, custom_families) {
-            if let Some(existing) = margin_boxes.iter_mut().find(|m| m.slot == spec.slot) {
-                *existing = spec;
-            } else {
-                margin_boxes.push(spec);
-            }
-        }
-    }
+    let first_page_h = if has_first_rule {
+        let (g1, _, _) = resolve_page_for(sheet, opts, custom_families, 1, None);
+        Some(g1.content_height() / eff_scale)
+    } else {
+        None
+    };
+    (named_dims, first_page_h)
 }
 
-fn build_margin_box_items(
+#[allow(clippy::too_many_arguments)]
+fn build_margin_box_items_for_page(
     specs: &[MarginBoxSpec],
     geom: PageGeometry,
+    page_num: usize,
     page_count: usize,
+    page_strings: &BTreeMap<String, String>,
+    custom_counters: &BTreeMap<String, usize>,
     fonts: &FontRegistry,
-) -> Vec<Vec<Item>> {
-    if specs.is_empty() {
-        return Vec::new();
-    }
-    let mut per_page = Vec::with_capacity(page_count);
-    for idx in 0..page_count {
-        let page_num = idx + 1;
-        let mut items = Vec::new();
-        for spec in specs {
-            let text = eval_margin_content(&spec.content, page_num, page_count);
-            if text.is_empty() {
-                continue;
+    print_background: bool,
+) -> Vec<Item> {
+    let mut items = Vec::new();
+    for spec in specs {
+        let mut text = eval_margin_content(
+            &spec.content,
+            page_num,
+            page_count,
+            page_strings,
+            custom_counters,
+        );
+        if spec.uppercase {
+            text = text.to_uppercase();
+        } else if spec.lowercase {
+            text = text.to_lowercase();
+        }
+        if text.is_empty() {
+            continue;
+        }
+        let is_top = spec.slot.starts_with("top-");
+        let is_bottom = spec.slot.starts_with("bottom-");
+        if !is_top && !is_bottom {
+            continue;
+        }
+        let tw = fonts.text_width(spec.font, &text, spec.size)
+            + (text.chars().count() as f64) * spec.letter_spacing;
+        let y = if is_top {
+            (geom.margin_pt[0] / 2.0 + spec.size * 0.35).min(geom.margin_pt[0] - 2.0)
+        } else {
+            (geom.height_pt - geom.margin_pt[2] / 2.0 + spec.size * 0.35).min(geom.height_pt - 2.0)
+        };
+        let x = if spec.slot.ends_with("-left-corner") {
+            4.0
+        } else if spec.slot.ends_with("-right-corner") {
+            (geom.width_pt - geom.margin_pt[1] + 4.0).min(geom.width_pt - tw - 4.0)
+        } else if spec.slot.ends_with("-left") {
+            geom.margin_pt[3]
+        } else if spec.slot.ends_with("-right") {
+            (geom.width_pt - geom.margin_pt[1] - tw).max(geom.margin_pt[3])
+        } else {
+            geom.margin_pt[3] + (geom.content_width() - tw).max(0.0) / 2.0
+        };
+        let box_top = if is_top {
+            0.0
+        } else {
+            geom.height_pt - geom.margin_pt[2]
+        };
+        let box_h = if is_top {
+            geom.margin_pt[0]
+        } else {
+            geom.margin_pt[2]
+        };
+        if print_background {
+            if let Some(bg) = spec.background {
+                items.push(Item::Rect {
+                    x: geom.margin_pt[3],
+                    y: box_top,
+                    w: geom.content_width(),
+                    h: box_h,
+                    color: bg,
+                });
             }
-            let tw = fonts.text_width(spec.font, &text, spec.size);
-            let is_top = spec.slot.starts_with("top-");
-            let is_bottom = spec.slot.starts_with("bottom-");
-            if !is_top && !is_bottom {
-                continue;
-            }
-            let y = if is_top {
-                (geom.margin_pt[0] / 2.0 + spec.size * 0.35).min(geom.margin_pt[0] - 2.0)
-            } else {
-                (geom.height_pt - geom.margin_pt[2] / 2.0 + spec.size * 0.35)
-                    .min(geom.height_pt - 2.0)
-            };
-            let x = if spec.slot.ends_with("-left") {
-                geom.margin_pt[3]
-            } else if spec.slot.ends_with("-right") {
-                (geom.width_pt - geom.margin_pt[1] - tw).max(geom.margin_pt[3])
-            } else {
-                geom.margin_pt[3] + (geom.content_width() - tw).max(0.0) / 2.0
-            };
-            items.push(Item::Text {
-                x,
-                y: y.max(spec.size),
-                font: spec.font,
-                size: spec.size,
-                color: spec.color,
-                text,
-                letter_spacing: 0.0,
+        }
+        if let Some((bw, bc)) = spec.border_top {
+            items.push(Item::Line {
+                x1: geom.margin_pt[3],
+                y1: box_top + bw * 0.5,
+                x2: geom.width_pt - geom.margin_pt[1],
+                y2: box_top + bw * 0.5,
+                width: bw,
+                color: bc,
+                dash: None,
             });
         }
-        per_page.push(items);
+        if let Some((bw, bc)) = spec.border_bottom {
+            let ly = box_top + box_h - bw * 0.5;
+            items.push(Item::Line {
+                x1: geom.margin_pt[3],
+                y1: ly,
+                x2: geom.width_pt - geom.margin_pt[1],
+                y2: ly,
+                width: bw,
+                color: bc,
+                dash: None,
+            });
+        }
+        items.push(Item::Text {
+            x,
+            y: y.max(spec.size),
+            font: spec.font,
+            size: spec.size,
+            color: spec.color,
+            text,
+            letter_spacing: spec.letter_spacing,
+        });
     }
-    per_page
+    items
+}
+
+/// Substitute Gotenberg / Chromium header/footer template magic classes:
+/// `<span class="pageNumber">`, `<span class="totalPages">`, `<span class="title">`.
+fn substitute_gotenberg_template(
+    tpl: &str,
+    page_num: usize,
+    total_pages: usize,
+    title: &str,
+) -> String {
+    let mut out = String::with_capacity(tpl.len() + 64);
+    let mut rest = tpl;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(rest.get(..lt).unwrap_or(""));
+        let after_lt = rest.get(lt..).unwrap_or("");
+        let Some(gt) = after_lt.find('>') else {
+            out.push_str(after_lt);
+            return out;
+        };
+        let tag = after_lt.get(..=gt).unwrap_or("");
+        let tag_low = tag.to_ascii_lowercase();
+        let replacement = if tag_low.contains("class=") && !tag_low.starts_with("</") {
+            let has_cls = |needle: &str| -> bool {
+                tag_low.contains(&format!("\"{needle}\""))
+                    || tag_low.contains(&format!("'{needle}'"))
+                    || tag_low.contains(&format!(" {needle}\""))
+                    || tag_low.contains(&format!("\"{needle} "))
+                    || tag_low.contains(&format!(" {needle} "))
+            };
+            if has_cls("pagenumber") {
+                Some(page_num.to_string())
+            } else if has_cls("totalpages") {
+                Some(total_pages.to_string())
+            } else if has_cls("title") {
+                Some(title.to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        out.push_str(tag);
+        let after_tag = after_lt.get(gt + 1..).unwrap_or("");
+        if let Some(val) = replacement {
+            // Skip any placeholder inner text before the matching closing tag.
+            if let Some(close_lt) = after_tag.find("</") {
+                out.push_str(&val);
+                rest = after_tag.get(close_lt..).unwrap_or("");
+            } else {
+                out.push_str(&val);
+                rest = after_tag;
+            }
+        } else {
+            rest = after_tag;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_gotenberg_margin_fragment(
+    tpl: &str,
+    is_header: bool,
+    geom: PageGeometry,
+    page_num: usize,
+    total_pages: usize,
+    title: &str,
+    fonts: &FontRegistry,
+    custom_families: &BTreeMap<String, u16>,
+    opts: &RenderOptions,
+    shared_images: &mut Vec<images::DecodedImage>,
+) -> Vec<Item> {
+    let band_h = if is_header {
+        geom.margin_pt[0]
+    } else {
+        geom.margin_pt[2]
+    };
+    if band_h <= 2.0 {
+        return Vec::new();
+    }
+    let html = substitute_gotenberg_template(tpl, page_num, total_pages, title);
+    let doc = dom::parse(&html);
+    let css_src = format!(
+        "body {{ margin: 0; font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #334155; }}\n{}",
+        doc.styles.join("\n")
+    );
+    let sheet = css::parse_stylesheet(&css_src);
+    let styles = style::compute_all_with_fonts(&doc, &sheet, custom_families);
+    let pseudos = style::compute_pseudo_and_counters(&doc, &sheet, &styles, custom_families);
+    let res = ResourceLoader::new(
+        opts.file_access,
+        opts.base_dir.as_deref(),
+        Some(&opts.assets),
+    );
+    let mut eng = LayoutEngine::new_with_resources(&doc, &styles, Some(&pseudos), fonts, res);
+    eng.set_print_background(opts.print_background);
+    let slices = eng.layout_root_sized(geom.content_width(), band_h);
+    let paged = eng.paginate(&slices, f64::INFINITY);
+    let img_offset = shared_images.len();
+    shared_images.extend(eng.images);
+    let mut items: Vec<Item> = paged.pages.into_iter().flatten().collect();
+    if items.is_empty() {
+        return items;
+    }
+    let frag_h = paged.end_y.max(0.0);
+    let dx = geom.origin_x_pt();
+    let band_top = if is_header {
+        0.0
+    } else {
+        geom.height_pt - band_h
+    };
+    let dy = band_top + ((band_h - frag_h) * 0.5).max(2.0);
+    for it in &mut items {
+        if let Item::Image { image_id, .. } = it {
+            *image_id += img_offset;
+        }
+        it.translate(dx, dy);
+    }
+    let mut clipped = Vec::with_capacity(items.len() + 2);
+    clipped.push(Item::PushClip {
+        x: 0.0,
+        y: band_top,
+        w: geom.width_pt,
+        h: band_h,
+        r: 0.0,
+    });
+    clipped.extend(items);
+    clipped.push(Item::PopState);
+    clipped
 }
 
 fn collect_extracted_text(pages: &[Vec<Item>], margin_items: &[Vec<Item>]) -> String {
@@ -590,20 +1127,85 @@ pub fn render_html_to_pdf_with_cache(
         }
     }
 
-    let (geom, margin_specs) = resolve_page_config(&sheet, opts, &custom_families);
+    let eff_scale = if opts.scale.is_finite() && (0.1..=2.0).contains(&opts.scale) {
+        opts.scale
+    } else {
+        1.0
+    };
+    let (default_geom, _, _) = resolve_page_for(&sheet, opts, &custom_families, 2, None);
+    let (named_dims, first_page_h) =
+        collect_named_page_dims(&sheet, opts, &custom_families, eff_scale);
     let styles = style::compute_all_with_fonts(&doc, &sheet, &custom_families);
     let pseudos = style::compute_pseudo_and_counters(&doc, &sheet, &styles, &custom_families);
 
     let mut engine =
         LayoutEngine::new_with_resources(&doc, &styles, Some(&pseudos), &fonts, resources);
-    let slices = engine.layout_root_sized(geom.content_width(), geom.content_height());
-    let mut paged = engine.paginate(&slices, geom.content_height());
+    engine.set_page_dimensions(named_dims, first_page_h);
+    engine.set_print_background(opts.print_background);
+    let layout_w = default_geom.content_width() / eff_scale;
+    let layout_h = default_geom.content_height() / eff_scale;
+    let slices = engine.layout_root_sized(layout_w, layout_h);
+    let mut paged = engine.paginate(&slices, layout_h);
     if paged.pages.is_empty() {
         paged.pages.push(Vec::new());
+        paged.page_names.push(None);
+        paged.page_strings.push(BTreeMap::new());
     }
 
     let page_count = paged.pages.len();
-    let margin_items = build_margin_box_items(&margin_specs, geom, page_count, &fonts);
+    let doc_title = doc.title.as_deref().unwrap_or("");
+    let mut page_geoms: Vec<PageGeometry> = Vec::with_capacity(page_count);
+    let mut margin_items: Vec<Vec<Item>> = Vec::with_capacity(page_count);
+    let empty_strings = BTreeMap::new();
+    for idx in 0..page_count {
+        let page_num = idx + 1;
+        let pname = paged.page_names.get(idx).and_then(|o| o.as_deref());
+        let (pgeom, pspecs, pcounters) =
+            resolve_page_for(&sheet, opts, &custom_families, page_num, pname);
+        page_geoms.push(pgeom);
+        let pstrings = paged.page_strings.get(idx).unwrap_or(&empty_strings);
+        let mut mitems = build_margin_box_items_for_page(
+            &pspecs,
+            pgeom,
+            page_num,
+            page_count,
+            pstrings,
+            &pcounters,
+            &fonts,
+            opts.print_background,
+        );
+        if let Some(ref hdr_tpl) = opts.header_html {
+            mitems.extend(render_gotenberg_margin_fragment(
+                hdr_tpl,
+                true,
+                pgeom,
+                page_num,
+                page_count,
+                doc_title,
+                &fonts,
+                &custom_families,
+                opts,
+                &mut engine.images,
+            ));
+        }
+        if let Some(ref ftr_tpl) = opts.footer_html {
+            mitems.extend(render_gotenberg_margin_fragment(
+                ftr_tpl,
+                false,
+                pgeom,
+                page_num,
+                page_count,
+                doc_title,
+                &fonts,
+                &custom_families,
+                opts,
+                &mut engine.images,
+            ));
+        }
+        margin_items.push(mitems);
+    }
+
+    let first_geom = page_geoms.first().copied().unwrap_or(default_geom);
     let extracted_text = collect_extracted_text(&paged.pages, &margin_items);
     let meta = PdfMetadata {
         title: doc.title.clone(),
@@ -611,23 +1213,24 @@ pub fn render_html_to_pdf_with_cache(
         subject: doc.meta.subject.clone(),
         keywords: doc.meta.keywords.clone(),
     };
-    let written = pdf::write_pdf_full(
+    let written = pdf::write_pdf_per_page(
         &paged.pages,
         &margin_items,
         &engine.images,
         &fonts,
-        geom,
+        &page_geoms,
         &meta,
         &opts.attachments,
         opts.pdfa3,
         opts.bookmarks,
+        eff_scale,
     )?;
 
     Ok(PdfArtifact {
         bytes: written.bytes,
         page_count,
-        page_width_pt: geom.width_pt,
-        page_height_pt: geom.height_pt,
+        page_width_pt: first_geom.width_pt,
+        page_height_pt: first_geom.height_pt,
         extracted_text,
         vector_op_count: written.vector_op_count,
     })
@@ -1823,5 +2426,210 @@ mod tests {
             !lossy.contains("00000000000000000000"),
             "extreme SVG/CSS numbers must be clamped in PDF stream"
         );
+    }
+
+    #[test]
+    fn at_page_first_left_right_named_pages_and_margin_boxes() {
+        let html = r#"<!doctype html><html><head><style>
+            @page {
+                size: A4;
+                margin: 20mm;
+                @top-left { content: "DOC-TITLE"; font-size: 8pt; }
+                @bottom-center { content: "Page " counter(page) " of " counter(pages); font-size: 8.5pt; }
+            }
+            @page :first {
+                @top-left { content: none; }
+                @bottom-center { content: none; }
+            }
+            @page :left {
+                @top-right { content: "EVEN-LEFT"; font-size: 8pt; }
+            }
+            @page :right {
+                @top-right { content: "ODD-RIGHT"; font-size: 8pt; }
+            }
+            @page wide {
+                size: A4 landscape;
+                margin: 14mm;
+                @bottom-right { content: "APPENDIX-WIDE"; font-size: 8pt; }
+            }
+            .pb { page-break-before: always; }
+            .appendix { page: wide; }
+        </style></head><body>
+            <h1>Cover Page</h1>
+            <div class="pb"><h1>Page Two (Even Left)</h1></div>
+            <div class="appendix"><h1>Page Three (Wide Landscape)</h1></div>
+            <div class="pb"><h1>Page Four (Back to Portrait)</h1></div>
+        </body></html>"#;
+        let art = must_render(html, &RenderOptions::default());
+        assert_eq!(art.page_count, 4);
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("inspect failed");
+        };
+        assert_eq!(info.media_boxes.len(), 4);
+        // Pages 1, 2, 4 are portrait A4 (~595x842); Page 3 is landscape A4 (~842x595).
+        assert!((info.media_boxes[0][2] - 595.28).abs() < 0.5);
+        assert!((info.media_boxes[1][2] - 595.28).abs() < 0.5);
+        assert!((info.media_boxes[2][2] - 841.89).abs() < 0.5);
+        assert!((info.media_boxes[2][3] - 595.28).abs() < 0.5);
+        assert!((info.media_boxes[3][2] - 595.28).abs() < 0.5);
+        // Page 1 suppresses @top-left and @bottom-center; pages 2,3,4 emit them.
+        assert!(!art.extracted_text.contains("Page 1 of 4"));
+        assert!(art.extracted_text.contains("Page 2 of 4"));
+        assert!(art.extracted_text.contains("Page 3 of 4"));
+        assert!(art.extracted_text.contains("Page 4 of 4"));
+        assert!(art.extracted_text.contains("EVEN-LEFT"));
+        assert!(art.extracted_text.contains("ODD-RIGHT"));
+        assert!(art.extracted_text.contains("APPENDIX-WIDE"));
+    }
+
+    #[test]
+    fn break_after_avoid_prevents_orphaned_heading() {
+        let mut filler = String::new();
+        for i in 1..=32 {
+            filler.push_str(&format!("<p style=\"margin:0 0 10pt 0;\">Line {i}</p>"));
+        }
+        let html = format!(
+            "<!doctype html><html><head><style>\
+             @page {{ size: A4; margin: 18mm; }}\
+             body {{ margin: 0; font-family: sans-serif; font-size: 10pt; line-height: 1.2; }}\
+             h2 {{ break-after: avoid; page-break-after: avoid; font-size: 13pt; margin: 8pt 0 6pt 0; }}\
+             </style></head><body>\
+             {filler}\
+             <h2>KEEP_WITH_PARA_HEADING</h2>\
+             <p style=\"margin:0;\">FOLLOWING_PARAGRAPH_LINE_1</p>\
+             <p style=\"margin:0;\">FOLLOWING_PARAGRAPH_LINE_2</p>\
+             </body></html>"
+        );
+        let doc = dom::parse(&html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let custom = BTreeMap::new();
+        let styles = style::compute_all_with_fonts(&doc, &sheet, &custom);
+        let fonts = FontRegistry::default();
+        let mut eng = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let page_h = 740.0;
+        let slices = eng.layout_root_sized(490.0, page_h);
+        let paged = eng.paginate(&slices, page_h);
+        assert_eq!(paged.pages.len(), 2);
+        let page_of = |needle: &str| -> Option<usize> {
+            paged.pages.iter().position(|p| {
+                p.iter()
+                    .any(|it| matches!(it, Item::Text { text, .. } if text.contains(needle)))
+            })
+        };
+        let h_page = page_of("KEEP_WITH_PARA_HEADING");
+        let p_page = page_of("FOLLOWING_PARAGRAPH_LINE_1");
+        assert_eq!(
+            h_page, p_page,
+            "heading with break-after: avoid must move to the same page as its following paragraph ({h_page:?} vs {p_page:?})"
+        );
+    }
+
+    #[test]
+    fn svg_linear_gradient_tspan_rotated_text_linecap_and_opacity() {
+        let html = r##"<!doctype html><html><body>
+            <svg width="240" height="140" viewBox="0 0 240 140">
+                <defs>
+                    <linearGradient id="areaGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                        <stop offset="0%" stop-color="#2563eb"/>
+                        <stop offset="100%" stop-color="#93c5fd"/>
+                    </linearGradient>
+                </defs>
+                <path d="M 20 110 L 60 60 L 120 75 L 200 25 L 200 110 Z" fill="url(#areaGrad)" fill-opacity="0.45"/>
+                <path d="M 20 110 L 60 60 L 120 75 L 200 25" fill="none" stroke="#1d4ed8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6,3" stroke-opacity="0.9"/>
+                <path d="M 180 60 A 25 25 0 1 1 155 85" fill="none" stroke="#0f766e" stroke-width="8" stroke-linecap="round"/>
+                <text x="12" y="70" transform="rotate(-90 12 70)" text-anchor="middle" font-size="9" fill="#475569">Revenue</text>
+                <text x="120" y="128" text-anchor="middle" font-size="10" fill="#0f172a">
+                    <tspan font-weight="bold">Q4 Total:</tspan><tspan fill="#16a34a"> +24%</tspan>
+                </text>
+            </svg>
+        </body></html>"##;
+        let art = must_render(html, &RenderOptions::default());
+        let Ok(info) = inspect_pdf(&art.bytes) else {
+            panic!("inspect failed");
+        };
+        assert!(
+            info.shading_count >= 1,
+            "expected SVG linearGradient /Shading"
+        );
+        assert!(info.extgstate_count >= 1, "expected SVG opacity /ExtGState");
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("1 J"), "expected round linecap operator");
+        assert!(lossy.contains("1 j"), "expected round linejoin operator");
+        assert!(art.extracted_text.contains("Revenue"));
+        assert!(art.extracted_text.contains("Q4 Total:"));
+        assert!(art.extracted_text.contains("+24%"));
+    }
+
+    #[test]
+    fn float_left_right_and_clear_both_layout() {
+        let html = r#"<!doctype html><html><head><style>
+            @page { size: A4; margin: 16mm; }
+            body { margin: 0; font-family: sans-serif; font-size: 10pt; }
+            .hdr { overflow: hidden; border-bottom: 1pt solid #333; padding-bottom: 8pt; }
+            .left { float: left; width: 48%; }
+            .right { float: right; width: 48%; text-align: right; }
+            .after { clear: both; margin-top: 12pt; }
+        </style></head><body>
+            <div class="hdr">
+                <div class="left">LEFT_COL</div>
+                <div class="right">RIGHT_COL</div>
+            </div>
+            <div class="after">CLEARED_BELOW</div>
+        </body></html>"#;
+        let doc = dom::parse(html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let custom = BTreeMap::new();
+        let styles = style::compute_all_with_fonts(&doc, &sheet, &custom);
+        let fonts = FontRegistry::default();
+        let mut eng = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let slices = eng.layout_root_sized(500.0, 750.0);
+        let paged = eng.paginate(&slices, 750.0);
+        let find_pos = |needle: &str| -> Option<(f64, f64)> {
+            paged.pages.first()?.iter().find_map(|it| match it {
+                Item::Text { x, y, text, .. } if text.contains(needle) => Some((*x, *y)),
+                _ => None,
+            })
+        };
+        let (Some((lx, ly)), Some((rx, ry)), Some((_, cy))) = (
+            find_pos("LEFT_COL"),
+            find_pos("RIGHT_COL"),
+            find_pos("CLEARED_BELOW"),
+        ) else {
+            panic!("expected LEFT_COL, RIGHT_COL, CLEARED_BELOW text items");
+        };
+        assert!(
+            (ly - ry).abs() < 1.0,
+            "floated left and right columns must sit on the same row ({ly} vs {ry})"
+        );
+        assert!(
+            rx > lx + 200.0,
+            "right float must be placed on the right side ({rx} vs {lx})"
+        );
+        assert!(
+            cy > ly + 15.0,
+            "clear: both element must appear below the floated header ({cy} vs {ly})"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_at_page_floats_and_svg_gradients_never_panic(
+            sel in "[a-zA-Z0-9: ,_-]{0,24}",
+            path_d in "[MLHVCSQTAZmlhvcsqtaz0-9., +-]{0,60}",
+            float_dir in prop_oneof!["left", "right", "none"],
+            clear_dir in prop_oneof!["left", "right", "both", "none"],
+        ) {
+            let html = format!(
+                "<!doctype html><html><head><style>\
+                 @page {sel} {{ size: A4; margin: 12mm; @top-left {{ content: \"H\" counter(page); }} }}\
+                 .f {{ float: {float_dir}; width: 40%; }} .c {{ clear: {clear_dir}; }}\
+                 </style></head><body>\
+                 <div class=\"f\">A</div><div class=\"c\">B</div>\
+                 <svg width=\"80\" height=\"40\"><defs><linearGradient id=\"g\"><stop offset=\"0%\" stop-color=\"#111\"/><stop offset=\"100%\" stop-color=\"#eee\"/></linearGradient></defs><path d=\"{path_d}\" fill=\"url(#g)\"/></svg>\
+                 </body></html>"
+            );
+            let res = render_html_to_pdf(&html, &RenderOptions::default());
+            prop_assert!(res.is_ok());
+        }
     }
 }

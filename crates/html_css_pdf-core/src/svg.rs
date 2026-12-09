@@ -7,12 +7,14 @@
 //! `stroke-width`, `stroke-dasharray`, `opacity`, `fill-opacity`,
 //! `stroke-opacity`, `text-anchor`, `font-size`, `font-weight`, `font-family`).
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crate::css;
 use crate::dom::{Document, NodeData, NodeId};
 use crate::fonts::{self, Family, FontKey};
-use crate::layout::{Item, PathOp};
+use crate::layout::{Item, PathGradient, PathOp, PathStroke};
+use crate::style::GradientStop;
 use crate::ttf::FontRegistry;
 use crate::values::{parse_color, parse_length, Color, Len, PX};
 
@@ -111,12 +113,31 @@ impl Matrix {
 }
 
 #[derive(Debug, Clone)]
+enum SvgPaint {
+    Color(Color),
+    Gradient(String),
+}
+
+#[derive(Debug, Clone)]
+struct SvgLinearGradient {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    user_space: bool,
+    href: Option<String>,
+    stops: Vec<(f64, Color, f64)>,
+}
+
+#[derive(Debug, Clone)]
 struct SvgState {
     transform: Matrix,
-    fill: Option<Color>,
+    fill: Option<SvgPaint>,
     stroke: Option<Color>,
     stroke_width: f64,
     stroke_dash: Option<Vec<f64>>,
+    stroke_linecap: u8,
+    stroke_linejoin: u8,
     opacity: f64,
     fill_opacity: f64,
     stroke_opacity: f64,
@@ -140,10 +161,12 @@ impl Default for SvgState {
     fn default() -> Self {
         Self {
             transform: Matrix::IDENTITY,
-            fill: Some(Color::BLACK),
+            fill: Some(SvgPaint::Color(Color::BLACK)),
             stroke: None,
             stroke_width: 1.0,
             stroke_dash: None,
+            stroke_linecap: 0,
+            stroke_linejoin: 0,
             opacity: 1.0,
             fill_opacity: 1.0,
             stroke_opacity: 1.0,
@@ -165,6 +188,153 @@ fn blend_white(c: Color, alpha: f64) -> Color {
         g: c.g * a + (1.0 - a),
         b: c.b * a + (1.0 - a),
     }
+}
+
+fn parse_grad_coord(raw: &str, user_space: bool) -> Option<f64> {
+    let s = raw.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        return v.is_finite().then_some(v / 100.0);
+    }
+    if user_space {
+        parse_svg_unit_num(s)
+    } else {
+        let v: f64 = s.parse().ok()?;
+        v.is_finite().then_some(v)
+    }
+}
+
+fn parse_stop_offset(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        return v.is_finite().then_some((v / 100.0).clamp(0.0, 1.0));
+    }
+    let v: f64 = s.parse().ok()?;
+    v.is_finite().then_some(v.clamp(0.0, 1.0))
+}
+
+fn collect_gradients(
+    doc: &Document,
+    node: NodeId,
+    out: &mut BTreeMap<String, SvgLinearGradient>,
+    depth: usize,
+) {
+    if depth > MAX_SVG_DEPTH {
+        return;
+    }
+    if let Some(name) = doc.element_name(node) {
+        if name == "lineargradient" {
+            if let Some(id) = doc
+                .attr(node, "id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let user_space = doc
+                    .attr(node, "gradientunits")
+                    .is_some_and(|u| u.trim().eq_ignore_ascii_case("userspaceonuse"));
+                let x1 = doc
+                    .attr(node, "x1")
+                    .and_then(|v| parse_grad_coord(v, user_space))
+                    .unwrap_or(0.0);
+                let y1 = doc
+                    .attr(node, "y1")
+                    .and_then(|v| parse_grad_coord(v, user_space))
+                    .unwrap_or(0.0);
+                let x2 = doc
+                    .attr(node, "x2")
+                    .and_then(|v| parse_grad_coord(v, user_space))
+                    .unwrap_or(if user_space { 0.0 } else { 1.0 });
+                let y2 = doc
+                    .attr(node, "y2")
+                    .and_then(|v| parse_grad_coord(v, user_space))
+                    .unwrap_or(0.0);
+                let href = doc
+                    .attr(node, "href")
+                    .or_else(|| doc.attr(node, "xlink:href"))
+                    .map(|h| h.trim().trim_start_matches('#').to_string())
+                    .filter(|h| !h.is_empty());
+                let mut stops = Vec::new();
+                for &ch in doc.children(node) {
+                    if doc.element_name(ch) == Some("stop") {
+                        let pos = doc
+                            .attr(ch, "offset")
+                            .and_then(parse_stop_offset)
+                            .unwrap_or(0.0);
+                        let mut stop_color = Color::BLACK;
+                        let mut stop_opacity = 1.0f64;
+                        if let Some(sc) = doc.attr(ch, "stop-color") {
+                            if let Some(Some(c)) = parse_color(sc, Color::BLACK) {
+                                stop_color = c;
+                            }
+                        }
+                        if let Some(so) = doc.attr(ch, "stop-opacity") {
+                            if let Ok(a) = so.trim().parse::<f64>() {
+                                if a.is_finite() {
+                                    stop_opacity = a.clamp(0.0, 1.0);
+                                }
+                            }
+                        }
+                        if let Some(style_str) = doc.attr(ch, "style") {
+                            for decl in css::parse_declarations(style_str) {
+                                match decl.name.as_str() {
+                                    "stop-color" => {
+                                        if let Some(Some(c)) =
+                                            parse_color(&decl.value, Color::BLACK)
+                                        {
+                                            stop_color = c;
+                                        }
+                                    }
+                                    "stop-opacity" => {
+                                        if let Ok(a) = decl.value.trim().parse::<f64>() {
+                                            if a.is_finite() {
+                                                stop_opacity = a.clamp(0.0, 1.0);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        stops.push((pos, stop_color, stop_opacity));
+                    }
+                }
+                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                out.insert(
+                    id.to_string(),
+                    SvgLinearGradient {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        user_space,
+                        href,
+                        stops,
+                    },
+                );
+            }
+            return;
+        }
+    }
+    for &ch in doc.children(node) {
+        collect_gradients(doc, ch, out, depth + 1);
+    }
+}
+
+fn resolve_gradient_stops<'a>(
+    gradients: &'a BTreeMap<String, SvgLinearGradient>,
+    id: &str,
+    depth: usize,
+) -> Option<&'a [(f64, Color, f64)]> {
+    if depth > 8 {
+        return None;
+    }
+    let g = gradients.get(id)?;
+    if !g.stops.is_empty() {
+        return Some(&g.stops);
+    }
+    let href = g.href.as_deref()?;
+    resolve_gradient_stops(gradients, href, depth + 1)
 }
 
 /// Intrinsic `(width_pt, height_pt)` of an `<svg>` element from its `width`,
@@ -239,19 +409,24 @@ pub fn render_svg(
     };
     apply_presentation_attrs(doc, svg_node, &mut state);
 
+    let mut gradients: BTreeMap<String, SvgLinearGradient> = BTreeMap::new();
+    collect_gradients(doc, svg_node, &mut gradients, 0);
+
     let clip = Some([box_x, box_y, box_w, box_h]);
     let mut items = Vec::new();
     for &child in doc.children(svg_node) {
-        render_node(doc, child, &state, clip, fonts, &mut items, 0);
+        render_node(doc, child, &state, clip, &gradients, fonts, &mut items, 0);
     }
     items
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_node(
     doc: &Document,
     node: NodeId,
     parent_state: &SvgState,
     clip: Option<[f64; 4]>,
+    gradients: &BTreeMap<String, SvgLinearGradient>,
     fonts: &FontRegistry,
     out: &mut Vec<Item>,
     depth: usize,
@@ -293,7 +468,7 @@ fn render_node(
     match name {
         "g" | "svg" | "a" => {
             for &child in doc.children(node) {
-                render_node(doc, child, &state, clip, fonts, out, depth + 1);
+                render_node(doc, child, &state, clip, gradients, fonts, out, depth + 1);
             }
         }
         "rect" => {
@@ -307,7 +482,7 @@ fn render_node(
                 let rx = rx_opt.or(ry_opt).unwrap_or(0.0).clamp(0.0, w * 0.5);
                 let ry = ry_opt.or(rx_opt).unwrap_or(0.0).clamp(0.0, h * 0.5);
                 let ops = build_rect_ops(x, y, w, h, rx, ry);
-                emit_path(ops, &state, clip, out);
+                emit_path(ops, &state, clip, gradients, out);
             }
         }
         "circle" => {
@@ -316,7 +491,7 @@ fn render_node(
             let r = attr_num(doc, node, "r").unwrap_or(0.0);
             if r > 0.0 {
                 let ops = build_ellipse_ops(cx, cy, r, r);
-                emit_path(ops, &state, clip, out);
+                emit_path(ops, &state, clip, gradients, out);
             }
         }
         "ellipse" => {
@@ -326,7 +501,7 @@ fn render_node(
             let ry = attr_num(doc, node, "ry").unwrap_or(0.0);
             if rx > 0.0 && ry > 0.0 {
                 let ops = build_ellipse_ops(cx, cy, rx, ry);
-                emit_path(ops, &state, clip, out);
+                emit_path(ops, &state, clip, gradients, out);
             }
         }
         "line" => {
@@ -337,7 +512,7 @@ fn render_node(
             let ops = vec![PathOp::MoveTo(x1, y1), PathOp::LineTo(x2, y2)];
             let mut line_state = state.clone();
             line_state.fill = None;
-            emit_path(ops, &line_state, clip, out);
+            emit_path(ops, &line_state, clip, gradients, out);
         }
         "polyline" | "polygon" => {
             if let Some(pts_str) = doc.attr(node, "points") {
@@ -354,7 +529,7 @@ fn render_node(
                     if name == "polygon" {
                         ops.push(PathOp::Close);
                     }
-                    emit_path(ops, &state, clip, out);
+                    emit_path(ops, &state, clip, gradients, out);
                 }
             }
         }
@@ -362,62 +537,340 @@ fn render_node(
             if let Some(d) = doc.attr(node, "d") {
                 let ops = parse_path_d(d);
                 if !ops.is_empty() {
-                    emit_path(ops, &state, clip, out);
+                    emit_path(ops, &state, clip, gradients, out);
                 }
             }
         }
         "text" => {
-            let x = attr_num(doc, node, "x").unwrap_or(0.0);
-            let y = attr_num(doc, node, "y").unwrap_or(0.0);
-            let dx = attr_num(doc, node, "dx").unwrap_or(0.0);
-            let dy = attr_num(doc, node, "dy").unwrap_or(0.0);
-            let raw_text = collect_svg_text(doc, node);
-            let text = raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !text.is_empty() {
-                if let Some(fill) = state.fill {
-                    let alpha = state.opacity * state.fill_opacity;
-                    if alpha > 0.001 {
-                        let color = if alpha < 0.999 {
-                            blend_white(fill, alpha)
-                        } else {
-                            fill
-                        };
-                        let scale = state.transform.scale_factor();
-                        let font_size = (state.font_size * scale).max(1.0);
-                        let font = FontKey {
-                            family: state.font_family,
-                            bold: state.bold,
-                            italic: state.italic,
-                        };
-                        let (mut tx, mut ty) = state.transform.apply(x + dx, y + dy);
-                        let tw = fonts.text_width(font, &text, font_size);
-                        match state.text_anchor {
-                            TextAnchor::Start => {}
-                            TextAnchor::Middle => tx -= tw * 0.5,
-                            TextAnchor::End => tx -= tw,
-                        }
-                        if let Some(db) = doc.attr(node, "dominant-baseline") {
-                            let db_low = db.trim().to_ascii_lowercase();
-                            if db_low == "middle" || db_low == "central" {
-                                ty += font_size * 0.35;
-                            } else if db_low == "hanging" || db_low == "text-before-edge" {
-                                ty += font_size * 0.78;
-                            }
-                        }
-                        out.push(Item::Text {
-                            x: tx,
-                            y: ty,
-                            font,
-                            size: font_size,
-                            color,
-                            text,
-                            letter_spacing: 0.0,
-                        });
-                    }
-                }
-            }
+            render_svg_text(doc, node, &state, gradients, fonts, out);
         }
         _ => {}
+    }
+}
+
+fn svg_fill_solid_color(
+    state: &SvgState,
+    gradients: &BTreeMap<String, SvgLinearGradient>,
+) -> Option<Color> {
+    match state.fill.as_ref()? {
+        SvgPaint::Color(c) => Some(*c),
+        SvgPaint::Gradient(id) => resolve_gradient_stops(gradients, id, 0)
+            .and_then(|s| s.first())
+            .map(|&(_, c, _)| c),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_text_span(
+    text: String,
+    local_x: f64,
+    local_y: f64,
+    anchor_shift_pt: f64,
+    baseline_shift_pt: f64,
+    state: &SvgState,
+    gradients: &BTreeMap<String, SvgLinearGradient>,
+    out: &mut Vec<Item>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let Some(color) = svg_fill_solid_color(state, gradients) else {
+        return;
+    };
+    let alpha = (state.opacity * state.fill_opacity).clamp(0.0, 1.0);
+    if alpha <= 0.001 {
+        return;
+    }
+    let scale = state.transform.scale_factor();
+    let font_size = (state.font_size * scale).max(1.0);
+    let font = FontKey {
+        family: state.font_family,
+        bold: state.bold,
+        italic: state.italic,
+    };
+    let (tx, ty) = state.transform.apply(local_x, local_y);
+    let rot = state.transform.b.atan2(state.transform.a);
+    let has_rot = rot.abs() > 1e-4;
+    let has_alpha = alpha < 0.999;
+
+    if has_rot {
+        let (sin_r, cos_r) = rot.sin_cos();
+        let e = tx - cos_r * tx + sin_r * ty;
+        let f = ty - sin_r * tx - cos_r * ty;
+        out.push(Item::PushState {
+            opacity: alpha,
+            transform: Some([cos_r, sin_r, -sin_r, cos_r, e, f]),
+        });
+        out.push(Item::Text {
+            x: tx + anchor_shift_pt,
+            y: ty + baseline_shift_pt,
+            font,
+            size: font_size,
+            color,
+            text,
+            letter_spacing: 0.0,
+        });
+        out.push(Item::PopState);
+    } else if has_alpha {
+        out.push(Item::PushState {
+            opacity: alpha,
+            transform: None,
+        });
+        out.push(Item::Text {
+            x: tx + anchor_shift_pt,
+            y: ty + baseline_shift_pt,
+            font,
+            size: font_size,
+            color,
+            text,
+            letter_spacing: 0.0,
+        });
+        out.push(Item::PopState);
+    } else {
+        out.push(Item::Text {
+            x: tx + anchor_shift_pt,
+            y: ty + baseline_shift_pt,
+            font,
+            size: font_size,
+            color,
+            text,
+            letter_spacing: 0.0,
+        });
+    }
+}
+
+fn dominant_baseline_shift(doc: &Document, node: NodeId, font_size: f64) -> f64 {
+    if let Some(db) = doc.attr(node, "dominant-baseline") {
+        let db_low = db.trim().to_ascii_lowercase();
+        if db_low == "middle" || db_low == "central" {
+            return font_size * 0.35;
+        } else if db_low == "hanging" || db_low == "text-before-edge" {
+            return font_size * 0.78;
+        }
+    }
+    0.0
+}
+
+fn render_svg_text(
+    doc: &Document,
+    node: NodeId,
+    state: &SvgState,
+    gradients: &BTreeMap<String, SvgLinearGradient>,
+    fonts: &FontRegistry,
+    out: &mut Vec<Item>,
+) {
+    let base_x = attr_num(doc, node, "x").unwrap_or(0.0);
+    let base_y = attr_num(doc, node, "y").unwrap_or(0.0);
+    let base_dx = attr_num(doc, node, "dx").unwrap_or(0.0);
+    let base_dy = attr_num(doc, node, "dy").unwrap_or(0.0);
+
+    let has_tspan = doc
+        .children(node)
+        .iter()
+        .any(|&c| doc.element_name(c) == Some("tspan"));
+
+    let scale = state.transform.scale_factor();
+
+    if !has_tspan {
+        let raw_text = collect_svg_text(doc, node);
+        let text = raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return;
+        }
+        let font_size = (state.font_size * scale).max(1.0);
+        let font = FontKey {
+            family: state.font_family,
+            bold: state.bold,
+            italic: state.italic,
+        };
+        let tw = fonts.text_width(font, &text, font_size);
+        let anchor_shift = match state.text_anchor {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => -tw * 0.5,
+            TextAnchor::End => -tw,
+        };
+        let bl_shift = dominant_baseline_shift(doc, node, font_size);
+        emit_text_span(
+            text,
+            base_x + base_dx,
+            base_y + base_dy,
+            anchor_shift,
+            bl_shift,
+            state,
+            gradients,
+            out,
+        );
+        return;
+    }
+
+    // Structured `<tspan>` layout: group runs into visual chunks broken whenever a `<tspan>`
+    // specifies an explicit `x`, `y`, or non-zero `dy`.
+    struct TspanRun {
+        text: String,
+        state: SvgState,
+        width_pt: f64,
+        dx_pt: f64,
+        bl_shift: f64,
+    }
+    struct TspanChunk {
+        local_x: f64,
+        local_y: f64,
+        anchor: TextAnchor,
+        runs: Vec<TspanRun>,
+    }
+
+    let mut cur_x = base_x + base_dx;
+    let mut cur_y = base_y + base_dy;
+    let mut chunks: Vec<TspanChunk> = Vec::new();
+    let parent_bl = doc.attr(node, "dominant-baseline");
+
+    for &child in doc.children(node) {
+        match doc.node(child).map(|n| &n.data) {
+            Some(NodeData::Text(t)) => {
+                let text = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    continue;
+                }
+                let fs = (state.font_size * scale).max(1.0);
+                let fk = FontKey {
+                    family: state.font_family,
+                    bold: state.bold,
+                    italic: state.italic,
+                };
+                let w = fonts.text_width(fk, &text, fs);
+                let bl = dominant_baseline_shift(doc, node, fs);
+                if chunks.is_empty() {
+                    chunks.push(TspanChunk {
+                        local_x: cur_x,
+                        local_y: cur_y,
+                        anchor: state.text_anchor,
+                        runs: Vec::new(),
+                    });
+                }
+                if let Some(ch) = chunks.last_mut() {
+                    ch.runs.push(TspanRun {
+                        text,
+                        state: state.clone(),
+                        width_pt: w,
+                        dx_pt: 0.0,
+                        bl_shift: bl,
+                    });
+                }
+            }
+            Some(NodeData::Element { name, .. }) if name == "tspan" => {
+                let mut tstate = state.clone();
+                apply_presentation_attrs(doc, child, &mut tstate);
+                let raw = collect_svg_text(doc, child);
+                let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                let opt_x = attr_num(doc, child, "x");
+                let opt_y = attr_num(doc, child, "y");
+                let dx_u = attr_num(doc, child, "dx").unwrap_or(0.0);
+                let dy_u = attr_num(doc, child, "dy").unwrap_or(0.0);
+                let new_chunk =
+                    chunks.is_empty() || opt_x.is_some() || opt_y.is_some() || dy_u.abs() > 1e-6;
+                if let Some(nx) = opt_x {
+                    cur_x = nx;
+                }
+                if let Some(ny) = opt_y {
+                    cur_y = ny;
+                }
+                cur_y += dy_u;
+                if new_chunk {
+                    chunks.push(TspanChunk {
+                        local_x: cur_x + dx_u,
+                        local_y: cur_y,
+                        anchor: tstate.text_anchor,
+                        runs: Vec::new(),
+                    });
+                }
+                if text.is_empty() {
+                    continue;
+                }
+                let fs = (tstate.font_size * scale).max(1.0);
+                let fk = FontKey {
+                    family: tstate.font_family,
+                    bold: tstate.bold,
+                    italic: tstate.italic,
+                };
+                let w = fonts.text_width(fk, &text, fs);
+                let bl = if doc.attr(child, "dominant-baseline").is_some() {
+                    dominant_baseline_shift(doc, child, fs)
+                } else if parent_bl.is_some() {
+                    dominant_baseline_shift(doc, node, fs)
+                } else {
+                    0.0
+                };
+                let run_dx = if new_chunk { 0.0 } else { dx_u * scale };
+                if let Some(ch) = chunks.last_mut() {
+                    ch.runs.push(TspanRun {
+                        text,
+                        state: tstate,
+                        width_pt: w,
+                        dx_pt: run_dx,
+                        bl_shift: bl,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for chunk in chunks {
+        if chunk.runs.is_empty() {
+            continue;
+        }
+        let space_w = if chunk.runs.len() > 1 {
+            let fs = (state.font_size * scale).max(1.0);
+            fonts.char_width(
+                FontKey {
+                    family: state.font_family,
+                    bold: state.bold,
+                    italic: state.italic,
+                },
+                ' ',
+                fs,
+            )
+        } else {
+            0.0
+        };
+        let total_w: f64 = chunk
+            .runs
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let gap = if i > 0 && r.dx_pt.abs() < 1e-6 {
+                    space_w
+                } else {
+                    r.dx_pt
+                };
+                gap + r.width_pt
+            })
+            .sum();
+        let mut cursor_pt = match chunk.anchor {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => -total_w * 0.5,
+            TextAnchor::End => -total_w,
+        };
+        for (i, r) in chunk.runs.into_iter().enumerate() {
+            if i > 0 {
+                cursor_pt += if r.dx_pt.abs() < 1e-6 {
+                    space_w
+                } else {
+                    r.dx_pt
+                };
+            }
+            emit_text_span(
+                r.text,
+                chunk.local_x,
+                chunk.local_y,
+                cursor_pt,
+                r.bl_shift,
+                &r.state,
+                gradients,
+                out,
+            );
+            cursor_pt += r.width_pt;
+        }
     }
 }
 
@@ -435,11 +888,60 @@ fn collect_svg_text(doc: &Document, node: NodeId) -> String {
     out
 }
 
-fn emit_path(ops: Vec<PathOp>, state: &SvgState, clip: Option<[f64; 4]>, out: &mut Vec<Item>) {
+fn path_local_bbox(ops: &[PathOp]) -> (f64, f64, f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut push = |x: f64, y: f64| {
+        if x < min_x {
+            min_x = x;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        if y > max_y {
+            max_y = y;
+        }
+    };
+    for op in ops {
+        match *op {
+            PathOp::MoveTo(x, y) | PathOp::LineTo(x, y) => push(x, y),
+            PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                push(x1, y1);
+                push(x2, y2);
+                push(x3, y3);
+            }
+            PathOp::Close => {}
+        }
+    }
+    if !min_x.is_finite() {
+        (0.0, 0.0, 1.0, 1.0)
+    } else {
+        (min_x, min_y, max_x, max_y)
+    }
+}
+
+fn emit_path(
+    ops: Vec<PathOp>,
+    state: &SvgState,
+    clip: Option<[f64; 4]>,
+    gradients: &BTreeMap<String, SvgLinearGradient>,
+    out: &mut Vec<Item>,
+) {
     if ops.is_empty() || state.opacity <= 0.001 {
         return;
     }
     let m = state.transform;
+    let local_bbox = if matches!(state.fill, Some(SvgPaint::Gradient(_))) {
+        Some(path_local_bbox(&ops))
+    } else {
+        None
+    };
+
     let transformed: Vec<PathOp> = ops
         .into_iter()
         .map(|op| match op {
@@ -461,40 +963,100 @@ fn emit_path(ops: Vec<PathOp>, state: &SvgState, clip: Option<[f64; 4]>, out: &m
         })
         .collect();
 
-    let fill = state.fill.and_then(|c| {
-        let a = state.opacity * state.fill_opacity;
-        if a <= 0.001 {
-            None
-        } else if a < 0.999 {
-            Some(blend_white(c, a))
-        } else {
-            Some(c)
+    let mut fill_opacity = (state.opacity * state.fill_opacity).clamp(0.0, 1.0);
+    let mut fill: Option<Color> = None;
+    let mut fill_gradient: Option<PathGradient> = None;
+
+    if fill_opacity > 0.001 {
+        match state.fill.as_ref() {
+            Some(SvgPaint::Color(c)) => {
+                fill = Some(*c);
+            }
+            Some(SvgPaint::Gradient(id)) => {
+                if let (Some(g), Some(raw_stops)) =
+                    (gradients.get(id), resolve_gradient_stops(gradients, id, 0))
+                {
+                    let (gx0, gy0, gx1, gy1) = if g.user_space {
+                        (g.x1, g.y1, g.x2, g.y2)
+                    } else {
+                        let (bx0, by0, bx1, by1) = local_bbox.unwrap_or((0.0, 0.0, 1.0, 1.0));
+                        let bw = (bx1 - bx0).max(1e-6);
+                        let bh = (by1 - by0).max(1e-6);
+                        (
+                            bx0 + g.x1 * bw,
+                            by0 + g.y1 * bh,
+                            bx0 + g.x2 * bw,
+                            by0 + g.y2 * bh,
+                        )
+                    };
+                    let (px0, py0) = m.apply(gx0, gy0);
+                    let (px1, py1) = m.apply(gx1, gy1);
+                    let uniform_stop_alpha = raw_stops.first().map_or(1.0, |s| s.2);
+                    let all_same_alpha = raw_stops
+                        .iter()
+                        .all(|s| (s.2 - uniform_stop_alpha).abs() < 1e-3);
+                    let stops: Vec<GradientStop> = raw_stops
+                        .iter()
+                        .map(|&(pos, col, sa)| GradientStop {
+                            color: if all_same_alpha || sa >= 0.999 {
+                                col
+                            } else {
+                                blend_white(col, sa)
+                            },
+                            pos,
+                        })
+                        .collect();
+                    if all_same_alpha && uniform_stop_alpha < 0.999 {
+                        fill_opacity = (fill_opacity * uniform_stop_alpha).clamp(0.0, 1.0);
+                    }
+                    if stops.len() >= 2 {
+                        fill_gradient = Some(PathGradient {
+                            x0: px0,
+                            y0: py0,
+                            x1: px1,
+                            y1: py1,
+                            stops,
+                        });
+                    } else if let Some(first) = stops.first() {
+                        fill = Some(first.color);
+                    }
+                }
+            }
+            None => {}
         }
-    });
+    }
 
     let scale = m.scale_factor();
     let stroke = state.stroke.and_then(|c| {
-        let a = state.opacity * state.stroke_opacity;
+        let sa = (state.opacity * state.stroke_opacity).clamp(0.0, 1.0);
         let sw = state.stroke_width * scale;
-        if a <= 0.001 || sw <= 0.0 {
+        if sa <= 0.001 || sw <= 0.0 {
             None
         } else {
-            let col = if a < 0.999 { blend_white(c, a) } else { c };
             let dash = state
                 .stroke_dash
                 .as_ref()
                 .map(|d| d.iter().map(|v| (v * scale).max(0.1)).collect());
-            Some((col, sw, dash))
+            Some(PathStroke {
+                color: c,
+                width: sw,
+                dash,
+                linecap: state.stroke_linecap,
+                linejoin: state.stroke_linejoin,
+                opacity: sa,
+            })
         }
     });
 
-    if fill.is_none() && stroke.is_none() {
+    if fill.is_none() && fill_gradient.is_none() && stroke.is_none() {
         return;
     }
 
     out.push(Item::Path {
         ops: transformed,
         fill,
+        fill_opacity,
+        fill_gradient,
         fill_even_odd: state.fill_even_odd,
         stroke,
         clip,
@@ -509,6 +1071,8 @@ fn apply_presentation_attrs(doc: &Document, node: NodeId, state: &mut SvgState) 
         "stroke",
         "stroke-width",
         "stroke-dasharray",
+        "stroke-linecap",
+        "stroke-linejoin",
         "opacity",
         "fill-opacity",
         "stroke-opacity",
@@ -531,6 +1095,23 @@ fn apply_presentation_attrs(doc: &Document, node: NodeId, state: &mut SvgState) 
     }
 }
 
+fn parse_url_fragment_id(v: &str) -> Option<String> {
+    let trimmed = v.trim();
+    if trimmed.len() >= 5 && trimmed[..4].eq_ignore_ascii_case("url(") {
+        let close = trimmed.find(')')?;
+        let inner = trimmed
+            .get(4..close)?
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        let id = inner.strip_prefix('#')?;
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
 fn apply_prop(name: &str, val: &str, state: &mut SvgState) {
     let v = val.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("inherit") {
@@ -545,8 +1126,10 @@ fn apply_prop(name: &str, val: &str, state: &mut SvgState) {
         "fill" => {
             if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
                 state.fill = None;
+            } else if let Some(id) = parse_url_fragment_id(v) {
+                state.fill = Some(SvgPaint::Gradient(id));
             } else if let Some(c) = parse_color(v, state.color) {
-                state.fill = c;
+                state.fill = c.map(SvgPaint::Color);
             }
         }
         "stroke" => {
@@ -572,6 +1155,20 @@ fn apply_prop(name: &str, val: &str, state: &mut SvgState) {
                     state.stroke_dash = Some(nums);
                 }
             }
+        }
+        "stroke-linecap" => {
+            state.stroke_linecap = match v.to_ascii_lowercase().as_str() {
+                "round" => 1,
+                "square" => 2,
+                _ => 0,
+            };
+        }
+        "stroke-linejoin" => {
+            state.stroke_linejoin = match v.to_ascii_lowercase().as_str() {
+                "round" => 1,
+                "bevel" => 2,
+                _ => 0,
+            };
         }
         "opacity" => {
             if let Ok(a) = v.parse::<f64>() {

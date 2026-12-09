@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expect_vector_ops": false,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Bound Book Spread (:left / :right)</title><style>\n@page {\n  size: A4;\n  margin: 22mm 18mm 22mm 18mm;\n}\n@page :first {\n  @top-left { content: none; }\n  @top-right { content: none; }\n  @bottom-center { content: \"i\"; font-size: 9pt; color: #475569; }\n}\n@page :left {\n  margin-left: 16mm;\n  margin-right: 26mm;\n  @top-left { content: \"CHAPTER 4 — PAGED MEDIA LAYOUT\"; font-size: 8pt; color: #64748b; }\n  @bottom-left { content: \"Page \" counter(page); font-size: 8.5pt; color: #0f172a; font-weight: bold; }\n}\n@page :right {\n  margin-left: 26mm;\n  margin-right: 16mm;\n  @top-right { content: \"TYPESETTING HANDBOOK\"; font-size: 8pt; color: #64748b; }\n  @bottom-right { content: \"Page \" counter(page); font-size: 8.5pt; color: #0f172a; font-weight: bold; }\n}\nbody { font-family: Georgia, \"Times New Roman\", serif; font-size: 11pt; color: #1e293b; margin: 0; line-height: 1.55; }\nh1 { font-size: 20pt; margin: 0 0 12pt 0; color: #0f172a; }\nh2 { font-size: 13pt; margin: 16pt 0 6pt 0; color: #1e3a8a; }\n.pb { page-break-before: always; }\n</style></head><body>\n<h1>Chapter 4: Book Spreads &amp; Mirrored Margins</h1>\n<p>First page (recto opener) uses @page :first to suppress running heads while placing a centered folio in the bottom margin.</p>\n<p>Traditional book typography differentiates verso (even, :left) and recto (odd, :right) pages with mirrored inner binding gutters and outer running heads.</p>\n<div class=\"pb\">\n  <h2>4.1 Verso Page Rules (@page :left)</h2>\n  <p>This even-numbered page matches @page :left, placing the chapter header at @top-left and the page number at @bottom-left.</p>\n</div>\n<div class=\"pb\">\n  <h2>4.2 Recto Page Rules (@page :right)</h2>\n  <p>This odd-numbered page matches @page :right, placing the book title at @top-right and the page number at @bottom-right.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Chapter 4: Book Spreads",
+    "CHAPTER 4 — PAGED MEDIA LAYOUT",
+    "TYPESETTING HANDBOOK",
+    "Page 2",
+    "Page 3"
+  ]
+}

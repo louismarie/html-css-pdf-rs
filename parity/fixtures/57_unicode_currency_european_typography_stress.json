@@ -1,0 +1,18 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Unicode &amp; European Typography Stress</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; line-height: 1.45; }\nh1 { font-size: 15pt; color: #1e293b; border-bottom: 2px solid #2563eb; padding-bottom: 5pt; margin: 0 0 10pt 0; }\n.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8pt; margin-bottom: 10pt; }\n.card { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt; background: #f8fafc; }\n.card h2 { margin: 0 0 4pt 0; font-size: 10pt; color: #1d4ed8; }\ntable { width: 100%; border-collapse: collapse; margin-top: 8pt; }\nth, td { border: 1px solid #cbd5e1; padding: 5pt 6pt; text-align: left; }\nth { background: #1e293b; color: #ffffff; font-size: 8.5pt; }\n.mono { font-family: monospace; font-size: 8.5pt; }\n</style></head><body>\n<h1>International Typography, Currency &amp; Legal Symbols (§ © ® ™)</h1>\n<div class=\"grid\">\n  <div class=\"card\">\n    <h2>Western &amp; Central European</h2>\n    <p style=\"margin:0;\"><strong>Français:</strong> Éclairage à l’œuvre — reçu n°42, coût 1 290,50 €.<br>\n    <strong>Deutsch:</strong> Überprüfung der Straße &amp; Größe — gemäß § 14 UStG.<br>\n    <strong>Español:</strong> Niño, año 2026 — ¡Éxito y precisión técnica!<br>\n    <strong>Polski / Čeština:</strong> Łódź, Gdańsk, Příliš žluťoučký kůň.</p>\n  </div>\n  <div class=\"card\">\n    <h2>Currencies &amp; Editorial Punctuation</h2>\n    <p style=\"margin:0;\">Euro: <strong>1 450,00 €</strong> · Pound: <strong>£1,240.00</strong> · Yen: <strong>¥228,000</strong> · Rupee: <strong>₹1,18,500</strong><br>\n    Legal: <strong>§ 12.4</strong> · <strong>© 2026</strong> · <strong>®</strong> · <strong>™</strong><br>\n    Dashes &amp; Quotes: em—dash, en–dash, ellipsis…, «guillemets», “quotes”.</p>\n  </div>\n</div>\n<table>\n  <thead><tr><th>Locale</th><th>Sample Phrase</th><th>Currency Amount</th><th>Math / Units</th></tr></thead>\n  <tbody>\n    <tr><td>FR-FR</td><td>Facture acquittée — TVA incluse</td><td>2 480,00 €</td><td>21,5 °C ± 0,2 °C</td></tr>\n    <tr><td>EN-GB</td><td>Sterling Settlement — Net 14</td><td>£2,115.40</td><td>10 × 12 ÷ 4 = 30</td></tr>\n    <tr><td>DE-DE</td><td>Rückerstattung gemäß § 19 Abs. 1</td><td>1.890,00 €</td><td>≥ 99,5% · ≤ 0,1%</td></tr>\n    <tr><td>SV-SE / NO</td><td>Årsmöte i Malmö &amp; Øresund</td><td>19 500 kr</td><td>H<sub>2</sub>O · m<sup>2</sup></td></tr>\n    <tr><td>EL-GR</td><td>Αναφορά Ποιότητας — Έκδοση 5</td><td>€ 940,00</td><td>Δx ≈ 0.01 mm</td></tr>\n  </tbody>\n</table>\n<p class=\"mono\" style=\"margin-top:10pt;\">Checkmarks &amp; Arrows: ✓ PASS · • Bullet · → Next · ← Prev · 100% Unicode ToUnicode CMap</p>\n</body></html>",
+  "expected_text_snippets": [
+    "§ © ® ™",
+    "1 450,00 €",
+    "£1,240.00",
+    "¥228,000",
+    "em—dash",
+    "ellipsis…",
+    "Łódź",
+    "Αναφορά Ποιότητας"
+  ]
+}

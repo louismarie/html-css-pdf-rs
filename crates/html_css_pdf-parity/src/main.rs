@@ -663,11 +663,19 @@ fn eval_fixture(
         let chrome_info = inspect_pdf(&chrome_bytes)?;
         let page_count_match = chrome_info.page_count == art.page_count;
 
-        let mediabox_match = chrome_info.media_boxes.first().is_some_and(|cmb| {
-            let cw = cmb[2] - cmb[0];
-            let ch = cmb[3] - cmb[1];
-            (cw - art.page_width_pt).abs() <= 1.0 && (ch - art.page_height_pt).abs() <= 1.0
-        });
+        let mediabox_match = !info.media_boxes.is_empty()
+            && info.media_boxes.len() == chrome_info.media_boxes.len()
+            && info
+                .media_boxes
+                .iter()
+                .zip(chrome_info.media_boxes.iter())
+                .all(|(rmb, cmb)| {
+                    let rw = rmb[2] - rmb[0];
+                    let rh = rmb[3] - rmb[1];
+                    let cw = cmb[2] - cmb[0];
+                    let ch = cmb[3] - cmb[1];
+                    (rw - cw).abs() <= 1.0 && (rh - ch).abs() <= 1.0
+                });
 
         let rust_pdftotext = extract_pdftotext(&rust_pdf, true)?;
         let chrome_pdftotext = extract_pdftotext(&chrome_pdf, false)?;

@@ -3,8 +3,6 @@
 //! dropped), and `@page` rules including margin-box at-rules such as
 //! `@bottom-center { content: "Page " counter(page) }`.
 
-use std::collections::BTreeMap;
-
 use crate::dom::{Document, NodeId};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -681,11 +679,8 @@ fn parse_font_face_block(body: &str, sheet: &mut Stylesheet) {
 }
 
 fn parse_page_block(selector: &str, body: &str, sheet: &mut Stylesheet) {
-    let mut rule = PageRule {
-        selector: selector.trim().to_string(),
-        ..Default::default()
-    };
     let mut decl_text = String::new();
+    let mut margin_boxes: Vec<(String, Vec<Declaration>)> = Vec::new();
     let mut rest = body;
     while let Some(at) = rest.find('@') {
         decl_text.push_str(rest.get(..at).unwrap_or(""));
@@ -697,12 +692,31 @@ fn parse_page_block(selector: &str, body: &str, sheet: &mut Stylesheet) {
         let name = after.get(1..open).unwrap_or("").trim().to_ascii_lowercase();
         let close = matching_brace(after, open).unwrap_or(after.len().saturating_sub(1));
         let inner = after.get(open + 1..close).unwrap_or("");
-        rule.margin_boxes.push((name, parse_declarations(inner)));
+        margin_boxes.push((name, parse_declarations(inner)));
         rest = after.get(close + 1..).unwrap_or("");
     }
     decl_text.push_str(rest);
-    rule.declarations = parse_declarations(&decl_text);
-    sheet.pages.push(rule);
+    let declarations = parse_declarations(&decl_text);
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        sheet.pages.push(PageRule {
+            selector: String::new(),
+            declarations,
+            margin_boxes,
+        });
+    } else {
+        for sel in split_top(trimmed, b',') {
+            let s = sel.trim();
+            if s.is_empty() {
+                continue;
+            }
+            sheet.pages.push(PageRule {
+                selector: s.to_string(),
+                declarations: declarations.clone(),
+                margin_boxes: margin_boxes.clone(),
+            });
+        }
+    }
 }
 
 fn parse_into(css: &str, sheet: &mut Stylesheet, depth: usize) {
@@ -899,7 +913,11 @@ impl MatchResult {
 /// keys keep rendering deterministic.
 #[derive(Debug, Default)]
 pub struct MatchCache {
-    sibling_scans: BTreeMap<(usize, usize), Vec<u8>>,
+    /// Small list of `(suffix_key, per_node_result)` tables — stylesheets rarely have more than a
+    /// handful of `~` combinators, so scanning this slice avoids BTreeMap overhead in hot loops.
+    sibling_scans: Vec<((usize, usize), Vec<u8>)>,
+    /// Reusable scratch buffer for `sibling_scan` chains (zero per-call heap allocations).
+    scratch_chain: Vec<NodeId>,
 }
 
 impl MatchCache {
@@ -907,35 +925,29 @@ impl MatchCache {
         Self::default()
     }
 
-    fn get_sibling(&self, suffix_key: (usize, usize), node: NodeId) -> Option<MatchResult> {
-        self.sibling_scans
-            .get(&suffix_key)
-            .and_then(|slots| slots.get(node).copied())
-            .and_then(MatchResult::decode)
+    fn slot_index(&mut self, suffix_key: (usize, usize), doc_len: usize) -> usize {
+        if let Some(pos) = self
+            .sibling_scans
+            .iter()
+            .position(|(k, _)| *k == suffix_key)
+        {
+            if let Some((_, slots)) = self.sibling_scans.get_mut(pos) {
+                if slots.len() < doc_len {
+                    slots.resize(doc_len, 0);
+                }
+            }
+            return pos;
+        }
+        let pos = self.sibling_scans.len();
+        self.sibling_scans.push((suffix_key, vec![0u8; doc_len]));
+        pos
     }
 
-    fn set_siblings(
-        &mut self,
-        suffix_key: (usize, usize),
-        doc_len: usize,
-        nodes: &[NodeId],
-        result: MatchResult,
-    ) {
-        let max_id = nodes.iter().copied().max().unwrap_or(0);
-        let needed = doc_len.max(max_id.saturating_add(1));
-        let slots = self
-            .sibling_scans
-            .entry(suffix_key)
-            .or_insert_with(|| vec![0u8; needed]);
-        if slots.len() < needed {
-            slots.resize(needed, 0);
-        }
-        let code = result.encode();
-        for &c in nodes {
-            if let Some(slot) = slots.get_mut(c) {
-                *slot = code;
-            }
-        }
+    fn get_sibling_at(&self, slot_idx: usize, node: NodeId) -> Option<MatchResult> {
+        self.sibling_scans
+            .get(slot_idx)
+            .and_then(|(_, slots)| slots.get(node).copied())
+            .and_then(MatchResult::decode)
     }
 }
 
@@ -990,13 +1002,17 @@ fn sibling_scan(
     cache: &mut MatchCache,
 ) -> MatchResult {
     let suffix_key = (rest.as_ptr() as usize, rest.len());
-    let mut chain: Vec<NodeId> = Vec::new();
+    let slot_idx = cache.slot_index(suffix_key, doc.nodes.len());
+    if let Some(r) = cache.get_sibling_at(slot_idx, anchor) {
+        return r;
+    }
+    let chain_start = cache.scratch_chain.len();
     let mut n = anchor;
     let result = loop {
-        if let Some(r) = cache.get_sibling(suffix_key, n) {
+        if let Some(r) = cache.get_sibling_at(slot_idx, n) {
             break r;
         }
-        chain.push(n);
+        cache.scratch_chain.push(n);
         let Some(prev) = doc.sibling_position(n).prev_element else {
             break MatchResult::RestartFromClosestDescendant;
         };
@@ -1005,7 +1021,15 @@ fn sibling_scan(
             decisive => break decisive,
         }
     };
-    cache.set_siblings(suffix_key, doc.nodes.len(), &chain, result);
+    let code = result.encode();
+    if let Some((_, slots)) = cache.sibling_scans.get_mut(slot_idx) {
+        for &c in cache.scratch_chain.get(chain_start..).unwrap_or(&[]) {
+            if let Some(slot) = slots.get_mut(c) {
+                *slot = code;
+            }
+        }
+    }
+    cache.scratch_chain.truncate(chain_start);
     result
 }
 

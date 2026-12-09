@@ -459,6 +459,29 @@ fn parse_multipart(body: &[u8], boundary: &str) -> Result<Vec<MultipartPart>, &'
     Ok(parts)
 }
 
+fn parse_gotenberg_length_pt(raw: &str, min_pt: f64) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(inches) = s.parse::<f64>() {
+        if inches.is_finite() {
+            let pt = inches * 72.0;
+            if pt >= min_pt {
+                return Some(pt);
+            }
+        }
+        return None;
+    }
+    RenderOptions::parse_margin_pt(s)
+        .ok()
+        .filter(|&pt| pt.is_finite() && pt >= min_pt)
+}
+
+fn parse_gotenberg_bool(val: &str) -> bool {
+    val.eq_ignore_ascii_case("true") || val == "1"
+}
+
 fn handle_gotenberg_html(
     stream: &mut TcpStream,
     req: &HttpRequest,
@@ -483,6 +506,8 @@ fn handle_gotenberg_html(
     };
     let mut index_html: Option<Vec<u8>> = None;
     let mut fallback_html: Option<Vec<u8>> = None;
+    let mut header_bytes: Option<Vec<u8>> = None;
+    let mut footer_bytes: Option<Vec<u8>> = None;
     let mut opts = RenderOptions {
         file_access: FileAccess::Deny,
         base_dir: None,
@@ -497,6 +522,10 @@ fn handle_gotenberg_html(
             let low = fname.to_ascii_lowercase();
             if low == "index.html" || low.ends_with("/index.html") {
                 index_html = Some(part.body);
+            } else if low == "header.html" || low.ends_with("/header.html") {
+                header_bytes = Some(part.body);
+            } else if low == "footer.html" || low.ends_with("/footer.html") {
+                footer_bytes = Some(part.body);
             } else if fallback_html.is_none() && (low.ends_with(".html") || low.ends_with(".htm")) {
                 fallback_html = Some(part.body);
             } else if let Some(key) = sanitize_asset_filename(fname) {
@@ -507,59 +536,109 @@ fn handle_gotenberg_html(
         let val = String::from_utf8_lossy(&part.body).trim().to_string();
         match part.name.as_str() {
             "index.html" => index_html = Some(part.body),
+            "header.html" => header_bytes = Some(part.body),
+            "footer.html" => footer_bytes = Some(part.body),
             "landscape" => {
-                opts.landscape = val.eq_ignore_ascii_case("true") || val == "1";
+                opts.landscape = parse_gotenberg_bool(&val);
             }
-            "paperWidth" => {
-                if let Ok(inches) = val.parse::<f64>() {
-                    if inches.is_finite() && inches > 0.5 {
-                        opts.width_pt = inches * 72.0;
-                        got_paper_w = true;
-                    }
+            "printBackground" => {
+                opts.print_background = parse_gotenberg_bool(&val);
+            }
+            "preferCssPageSize" => {
+                opts.prefer_css_page_size = parse_gotenberg_bool(&val);
+            }
+            "scale" => match val.parse::<f64>() {
+                Ok(s) if s.is_finite() && (0.1..=2.0).contains(&s) => {
+                    opts.scale = s;
                 }
-            }
-            "paperHeight" => {
-                if let Ok(inches) = val.parse::<f64>() {
-                    if inches.is_finite() && inches > 0.5 {
-                        opts.height_pt = inches * 72.0;
-                        got_paper_h = true;
-                    }
+                _ => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'scale' form field (expected float in 0.1..=2.0)",
+                    );
                 }
-            }
-            "marginTop" => {
-                if let Ok(inches) = val.parse::<f64>() {
-                    if inches.is_finite() && inches >= 0.0 {
-                        opts.margin_pt[0] = inches * 72.0;
-                        got_margin = true;
-                    }
+            },
+            "paperWidth" => match parse_gotenberg_length_pt(&val, 36.0) {
+                Some(pt) => {
+                    opts.width_pt = pt;
+                    got_paper_w = true;
                 }
-            }
-            "marginRight" => {
-                if let Ok(inches) = val.parse::<f64>() {
-                    if inches.is_finite() && inches >= 0.0 {
-                        opts.margin_pt[1] = inches * 72.0;
-                        got_margin = true;
-                    }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'paperWidth' form field",
+                    );
                 }
-            }
-            "marginBottom" => {
-                if let Ok(inches) = val.parse::<f64>() {
-                    if inches.is_finite() && inches >= 0.0 {
-                        opts.margin_pt[2] = inches * 72.0;
-                        got_margin = true;
-                    }
+            },
+            "paperHeight" => match parse_gotenberg_length_pt(&val, 36.0) {
+                Some(pt) => {
+                    opts.height_pt = pt;
+                    got_paper_h = true;
                 }
-            }
-            "marginLeft" => {
-                if let Ok(inches) = val.parse::<f64>() {
-                    if inches.is_finite() && inches >= 0.0 {
-                        opts.margin_pt[3] = inches * 72.0;
-                        got_margin = true;
-                    }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'paperHeight' form field",
+                    );
                 }
-            }
+            },
+            "marginTop" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[0] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginTop' form field",
+                    );
+                }
+            },
+            "marginRight" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[1] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginRight' form field",
+                    );
+                }
+            },
+            "marginBottom" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[2] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginBottom' form field",
+                    );
+                }
+            },
+            "marginLeft" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[3] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginLeft' form field",
+                    );
+                }
+            },
             "pdfa3" => {
-                opts.pdfa3 = val.eq_ignore_ascii_case("true") || val == "1";
+                opts.pdfa3 = parse_gotenberg_bool(&val);
             }
             "bookmarks" => {
                 opts.bookmarks = !(val.eq_ignore_ascii_case("false") || val == "0");
@@ -568,6 +647,31 @@ fn handle_gotenberg_html(
                 opts.pdfa3 = val.to_ascii_lowercase().contains("3b");
             }
             _ => {}
+        }
+    }
+
+    if let Some(hb) = header_bytes {
+        match String::from_utf8(hb) {
+            Ok(s) => opts.header_html = Some(s),
+            Err(_) => {
+                return write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    "header.html must be valid UTF-8",
+                );
+            }
+        }
+    }
+    if let Some(fb) = footer_bytes {
+        match String::from_utf8(fb) {
+            Ok(s) => opts.footer_html = Some(s),
+            Err(_) => {
+                return write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    "footer.html must be valid UTF-8",
+                );
+            }
         }
     }
 

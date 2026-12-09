@@ -20,9 +20,10 @@ use crate::fonts::{Family, FontKey};
 use crate::images::{self, DecodedImage};
 use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
-    Align, BackgroundSize, BorderStyle, BoxShadow, ComputedStyle, Display, GradientStop, GridTrack,
-    Justify, LineHeight, LinearGradient, ListStyle, OverflowWrap, Position, PseudoStyles,
-    TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak,
+    Align, BackgroundSize, BorderStyle, BoxShadow, Clear, ComputedStyle, Display, Float,
+    GradientStop, GridTrack, Justify, LineHeight, LinearGradient, ListStyle, OverflowWrap,
+    Position, PseudoStyles, TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign,
+    WhiteSpace, WordBreak,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -48,6 +49,29 @@ pub enum PathOp {
     LineTo(f64, f64),
     CurveTo(f64, f64, f64, f64, f64, f64),
     Close,
+}
+
+/// Axial linear gradient fill for an arbitrary vector [`Item::Path`] (pt, y downwards).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathGradient {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub stops: Vec<GradientStop>,
+}
+
+/// Stroke style for an arbitrary vector [`Item::Path`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathStroke {
+    pub color: Color,
+    pub width: f64,
+    pub dash: Option<Vec<f64>>,
+    /// PDF line cap style (`0` = butt, `1` = round, `2` = square).
+    pub linecap: u8,
+    /// PDF line join style (`0` = miter, `1` = round, `2` = bevel).
+    pub linejoin: u8,
+    pub opacity: f64,
 }
 
 /// Interactive link destination: external URI or internal document anchor (`#id`).
@@ -133,8 +157,10 @@ pub enum Item {
     Path {
         ops: Vec<PathOp>,
         fill: Option<Color>,
+        fill_opacity: f64,
+        fill_gradient: Option<PathGradient>,
         fill_even_odd: bool,
-        stroke: Option<(Color, f64, Option<Vec<f64>>)>,
+        stroke: Option<PathStroke>,
         clip: Option<[f64; 4]>,
     },
     Image {
@@ -219,7 +245,12 @@ impl Item {
                     c[1] += dy;
                 }
             }
-            Item::Path { ops, clip, .. } => {
+            Item::Path {
+                ops,
+                fill_gradient,
+                clip,
+                ..
+            } => {
                 for op in ops {
                     match op {
                         PathOp::MoveTo(x, y) | PathOp::LineTo(x, y) => {
@@ -236,6 +267,12 @@ impl Item {
                         }
                         PathOp::Close => {}
                     }
+                }
+                if let Some(pg) = fill_gradient {
+                    pg.x0 += dx;
+                    pg.y0 += dy;
+                    pg.x1 += dx;
+                    pg.y1 += dy;
                 }
                 if let Some(c) = clip {
                     c[0] += dx;
@@ -280,6 +317,14 @@ pub enum Slice {
     Forced,
     KeepStart,
     KeepEnd,
+    AvoidBreakAfterStart,
+    AvoidBreakAfterEnd,
+    SwitchPageImmediate(Option<String>),
+    SwitchPage(Option<String>),
+    StringSet {
+        name: String,
+        value: String,
+    },
 }
 
 /// An overlay of `position: absolute` items anchored to a positioned box `Deco`.
@@ -558,12 +603,26 @@ fn push_background(out: &mut Vec<Item>, x: f64, y: f64, w: f64, h: f64, r: f64, 
 
 // ---------------------------------------------------------------- Flow
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Flow {
     slices: Vec<Slice>,
     pos: f64,
     neg: f64,
     starts: Vec<usize>,
+    /// `true` for flattened sub-layouts (cells, flex, grid, floats); `false` only for the root paginated flow.
+    sub_flow: bool,
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self {
+            slices: Vec::new(),
+            pos: 0.0,
+            neg: 0.0,
+            starts: Vec::new(),
+            sub_flow: true,
+        }
+    }
 }
 
 impl Flow {
@@ -626,10 +685,23 @@ pub struct PagedOutput {
     pub pages: Vec<Vec<Item>>,
     /// Final cursor position on the last page.
     pub end_y: f64,
+    /// Active CSS named page (`page: <ident>`) for each output page (`None` = default page).
+    pub page_names: Vec<Option<String>>,
+    /// Named strings (`string-set`) active on each output page for `@page` `content: string(...)`.
+    pub page_strings: Vec<BTreeMap<String, String>>,
 }
 
 struct Pager<'a> {
+    default_page_h: f64,
+    named_page_h: Option<&'a BTreeMap<String, f64>>,
+    first_page_h: Option<f64>,
     page_h: f64,
+    page_heights: Vec<f64>,
+    page_names: Vec<Option<String>>,
+    current_page_name: Option<String>,
+    desired_page_name: Option<String>,
+    page_strings: Vec<BTreeMap<String, String>>,
+    active_strings: BTreeMap<String, String>,
     decos: &'a [Deco],
     headers: &'a BTreeMap<usize, Vec<Slice>>,
     footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
@@ -652,8 +724,34 @@ impl<'a> Pager<'a> {
         footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
         fixed_overlays: &'a [FixedOverlay],
     ) -> Self {
+        Self::new_with_pages(page_h, None, None, decos, headers, footers, fixed_overlays)
+    }
+
+    fn new_with_pages(
+        page_h: f64,
+        named_page_h: Option<&'a BTreeMap<String, f64>>,
+        first_page_h: Option<f64>,
+        decos: &'a [Deco],
+        headers: &'a BTreeMap<usize, Vec<Slice>>,
+        footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
+        fixed_overlays: &'a [FixedOverlay],
+    ) -> Self {
+        let initial_h = if page_h.is_finite() {
+            first_page_h.unwrap_or(page_h)
+        } else {
+            page_h
+        };
         Pager {
-            page_h,
+            default_page_h: page_h,
+            named_page_h,
+            first_page_h,
+            page_h: initial_h,
+            page_heights: vec![initial_h],
+            page_names: vec![None],
+            current_page_name: None,
+            desired_page_name: None,
+            page_strings: vec![BTreeMap::new()],
+            active_strings: BTreeMap::new(),
             decos,
             headers,
             footers,
@@ -666,6 +764,48 @@ impl<'a> Pager<'a> {
             open: BTreeMap::new(),
             pending_anchors: Vec::new(),
             pending_bookmarks: Vec::new(),
+        }
+    }
+
+    fn height_for(&self, page_idx: usize, name: Option<&str>) -> f64 {
+        if !self.default_page_h.is_finite() {
+            return self.default_page_h;
+        }
+        if let Some(n) = name {
+            if let Some(&h) = self.named_page_h.and_then(|m| m.get(n)) {
+                return h;
+            }
+        }
+        if page_idx == 0 {
+            if let Some(fh) = self.first_page_h {
+                return fh;
+            }
+        }
+        self.default_page_h
+    }
+
+    fn ensure_page_name(&mut self) {
+        if !self.default_page_h.is_finite() {
+            return;
+        }
+        if self.desired_page_name != self.current_page_name {
+            let target = self.desired_page_name.clone();
+            if self.placed {
+                self.new_page_with_name(target);
+                // Switching to a different CSS named page is a forced break (preserve top margin).
+                self.after_forced = true;
+            } else {
+                self.current_page_name = target.clone();
+                let pidx = self.page();
+                let h = self.height_for(pidx, self.current_page_name.as_deref());
+                self.page_h = h;
+                if let Some(slot) = self.page_names.last_mut() {
+                    *slot = target;
+                }
+                if let Some(slot) = self.page_heights.last_mut() {
+                    *slot = h;
+                }
+            }
         }
     }
 
@@ -699,7 +839,19 @@ impl<'a> Pager<'a> {
     }
 
     fn new_page(&mut self) {
+        let name = self.current_page_name.clone();
+        self.new_page_with_name(name);
+    }
+
+    fn new_page_with_name(&mut self, name: Option<String>) {
+        let next_idx = self.pages.len();
+        let next_h = self.height_for(next_idx, name.as_deref());
         self.pages.push(Vec::new());
+        self.page_names.push(name.clone());
+        self.page_heights.push(next_h);
+        self.page_strings.push(self.active_strings.clone());
+        self.current_page_name = name;
+        self.page_h = next_h;
         self.y = 0.0;
         self.placed = false;
         self.after_forced = false;
@@ -828,12 +980,9 @@ impl<'a> Pager<'a> {
         let end_seq = self.next_seq();
 
         for p in p0..=p1 {
+            let ph = self.page_heights.get(p).copied().unwrap_or(self.page_h);
             let raw_top = if p == p0 { y0 } else { 0.0 };
-            let raw_bottom = if p == p1 {
-                y1
-            } else {
-                self.page_h.max(raw_top)
-            };
+            let raw_bottom = if p == p1 { y1 } else { ph.max(raw_top) };
             let top = raw_top + deco.rel_dy;
             let bottom = raw_bottom + deco.rel_dy;
             let h = (bottom - top).max(0.0);
@@ -1048,19 +1197,44 @@ impl<'a> Pager<'a> {
             }
         }
         let mut glue = vec![0.0f64; n];
+        let mut avoid_after_h = vec![0.0f64; n];
+        let mut avoid_stack: Vec<(f64, f64)> = Vec::new();
         let mut acc = 0.0;
         for (i, s) in slices.iter().enumerate().rev() {
             match s {
-                Slice::Content { h, .. } => acc = *h,
-                Slice::Gap { h, .. } => acc += h.max(0.0),
-                Slice::HeightGap(h) => acc += h.max(0.0),
+                Slice::AvoidBreakAfterEnd => {
+                    avoid_stack.push((acc, 0.0));
+                }
+                Slice::AvoidBreakAfterStart => {
+                    if let Some((after_h, block_h)) = avoid_stack.pop() {
+                        let total = block_h + after_h;
+                        if let Some(slot) = avoid_after_h.get_mut(i) {
+                            *slot = total;
+                        }
+                        if total <= self.default_page_h {
+                            acc = acc.max(total);
+                        }
+                    }
+                }
+                Slice::Content { h, .. } => {
+                    for (_, bh) in &mut avoid_stack {
+                        *bh += *h;
+                    }
+                    acc = *h;
+                }
+                Slice::Gap { h, .. } | Slice::HeightGap(h) => {
+                    for (_, bh) in &mut avoid_stack {
+                        *bh += h.max(0.0);
+                    }
+                    acc += h.max(0.0);
+                }
                 Slice::KeepStart => {
                     let kh = keep_h.get(i).copied().unwrap_or(0.0);
-                    if kh <= self.page_h {
+                    if kh <= self.default_page_h {
                         acc = acc.max(kh);
                     }
                 }
-                Slice::Forced => acc = 0.0,
+                Slice::Forced | Slice::SwitchPage(_) | Slice::SwitchPageImmediate(_) => acc = 0.0,
                 _ => {}
             }
             if let Some(g) = glue.get_mut(i) {
@@ -1070,6 +1244,7 @@ impl<'a> Pager<'a> {
         for (i, s) in slices.iter().enumerate() {
             match s {
                 Slice::Content { h, items, table } => {
+                    self.ensure_page_name();
                     self.place_content(*h, items, *table, true);
                 }
                 Slice::Gap { h, truncate } => {
@@ -1082,6 +1257,7 @@ impl<'a> Pager<'a> {
                     }
                 }
                 Slice::HeightGap(h) => {
+                    self.ensure_page_name();
                     if *h <= 0.0 || !self.page_h.is_finite() {
                         self.y = (self.y + h).max(0.0);
                     } else {
@@ -1101,6 +1277,10 @@ impl<'a> Pager<'a> {
                     }
                 }
                 Slice::BoxStart(d) => {
+                    let is_root = self.decos.get(*d).is_some_and(|deco| deco.is_root);
+                    if !is_root {
+                        self.ensure_page_name();
+                    }
                     let g = glue.get(i).copied().unwrap_or(0.0);
                     if self.placed && self.y + g > self.page_h + EPS && g <= self.page_h {
                         self.new_page();
@@ -1115,12 +1295,34 @@ impl<'a> Pager<'a> {
                     self.pending_bookmarks.push((*level, title.clone()));
                 }
                 Slice::KeepStart => {
+                    self.ensure_page_name();
                     let k = keep_h.get(i).copied().unwrap_or(0.0);
                     if self.placed && self.y + k > self.page_h + EPS && k <= self.page_h {
                         self.new_page();
                     }
                 }
                 Slice::KeepEnd => {}
+                Slice::AvoidBreakAfterStart => {
+                    self.ensure_page_name();
+                    let k = avoid_after_h.get(i).copied().unwrap_or(0.0);
+                    if self.placed && self.y + k > self.page_h + EPS && k <= self.page_h {
+                        self.new_page();
+                    }
+                }
+                Slice::AvoidBreakAfterEnd => {}
+                Slice::SwitchPageImmediate(name) => {
+                    self.desired_page_name = name.clone();
+                    self.ensure_page_name();
+                }
+                Slice::SwitchPage(name) => {
+                    self.desired_page_name = name.clone();
+                }
+                Slice::StringSet { name, value } => {
+                    self.active_strings.insert(name.clone(), value.clone());
+                    if let Some(map) = self.page_strings.last_mut() {
+                        map.entry(name.clone()).or_insert_with(|| value.clone());
+                    }
+                }
                 Slice::Forced => {
                     if self.placed {
                         self.new_page();
@@ -1135,14 +1337,18 @@ impl<'a> Pager<'a> {
             self.close_box(d);
         }
         // Paint any `position: fixed` overlays on EVERY output page.
-        if !self.fixed_overlays.is_empty() && self.page_h.is_finite() {
+        if !self.fixed_overlays.is_empty() && self.default_page_h.is_finite() {
             let page_count = self.pages.len();
             for p in 0..page_count {
+                let ph = self
+                    .page_heights
+                    .get(p)
+                    .copied()
+                    .unwrap_or(self.default_page_h);
                 for ov in self.fixed_overlays {
-                    let base_y = match (ov.top.resolve(self.page_h), ov.bottom.resolve(self.page_h))
-                    {
+                    let base_y = match (ov.top.resolve(ph), ov.bottom.resolve(ph)) {
                         (Some(t), _) => t,
-                        (None, Some(b)) => (self.page_h - b - ov.height).max(0.0),
+                        (None, Some(b)) => (ph - b - ov.height).max(0.0),
                         (None, None) => 0.0,
                     };
                     for it in &ov.items {
@@ -1165,7 +1371,12 @@ impl<'a> Pager<'a> {
                 p.into_iter().map(|(_, it)| it).collect()
             })
             .collect();
-        PagedOutput { pages, end_y }
+        PagedOutput {
+            pages,
+            end_y,
+            page_names: self.page_names,
+            page_strings: self.page_strings,
+        }
     }
 }
 
@@ -1206,8 +1417,8 @@ impl RunStyle {
         };
         let line_height = match s.line_height {
             LineHeight::Normal => fonts.line_metrics(s.font(), s.font_size).normal_line_height,
-            LineHeight::Factor(f) => f * s.font_size,
-            LineHeight::Pt(v) => v,
+            LineHeight::Factor(f) => layout_unit(f * s.font_size),
+            LineHeight::Pt(v) => layout_unit(v),
         };
         let wraps = s.white_space.wraps();
         let break_all = wraps && s.word_break == WordBreak::BreakAll;
@@ -1698,6 +1909,19 @@ pub struct LayoutEngine<'a> {
     rel_dy: f64,
     page_w: f64,
     page_h: f64,
+    /// Per-named-page content `(width, height)` in pt for `@page <name>` rules.
+    named_page_dims: BTreeMap<String, (f64, f64)>,
+    /// Per-named-page content height in pt for `Pager`.
+    named_page_h: BTreeMap<String, f64>,
+    /// Optional first-page content height override (`@page :first` margins).
+    first_page_h: Option<f64>,
+    /// Active named page during root layout (`None` = default page).
+    current_page_name: Option<String>,
+    /// Whether CSS box backgrounds (`background-color`, `background-image`, gradients) are painted.
+    print_background: bool,
+    /// Remaining uncleared float overhang (pt) from non-BFC children, for sibling `clear: left|right|both`.
+    uncleared_float_l: f64,
+    uncleared_float_r: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1757,7 +1981,43 @@ impl<'a> LayoutEngine<'a> {
             rel_dy: 0.0,
             page_w: 538.58,
             page_h: 785.19,
+            named_page_dims: BTreeMap::new(),
+            named_page_h: BTreeMap::new(),
+            first_page_h: None,
+            current_page_name: None,
+            print_background: true,
+            uncleared_float_l: 0.0,
+            uncleared_float_r: 0.0,
         }
+    }
+
+    /// Configure per-named-page content dimensions `(width_pt, height_pt)` and
+    /// optional `@page :first` content height for pagination.
+    pub fn set_page_dimensions(
+        &mut self,
+        named_dims: BTreeMap<String, (f64, f64)>,
+        first_page_h: Option<f64>,
+    ) {
+        self.named_page_h = named_dims
+            .iter()
+            .map(|(k, &(_, h))| (k.clone(), h))
+            .collect();
+        self.named_page_dims = named_dims;
+        self.first_page_h = first_page_h;
+    }
+
+    /// Control whether CSS backgrounds (colors, gradients, background images) are painted.
+    pub fn set_print_background(&mut self, print_background: bool) {
+        self.print_background = print_background;
+    }
+
+    fn page_content_dims(&self, name: Option<&str>, default_w: f64, default_h: f64) -> (f64, f64) {
+        if let Some(n) = name {
+            if let Some(&dims) = self.named_page_dims.get(n) {
+                return dims;
+            }
+        }
+        (default_w, default_h)
     }
 
     fn is_replaced(&self, id: NodeId) -> bool {
@@ -1988,7 +2248,8 @@ impl<'a> LayoutEngine<'a> {
         is_root: bool,
     ) -> Option<usize> {
         let has_border = (0..4).any(|i| s.has_border(i));
-        let bg_image = if !s.visibility_hidden {
+        let paint_bg = self.print_background && !s.visibility_hidden;
+        let bg_image = if paint_bg {
             s.background_image_url
                 .as_deref()
                 .and_then(|u| self.load_image_by_src(u))
@@ -2002,27 +2263,27 @@ impl<'a> LayoutEngine<'a> {
         } else {
             None
         };
-        let has_effects = s.background_gradient.is_some()
+        let eff_bg = if paint_bg { s.background } else { None };
+        let eff_grad = if paint_bg {
+            s.background_gradient.clone()
+        } else {
+            None
+        };
+        let has_effects = eff_grad.is_some()
             || bg_image.is_some()
             || !s.box_shadows.is_empty()
             || !s.transform.is_empty()
             || s.opacity < 1.0 - 1e-4
             || (s.overflow_hidden && !is_root);
-        if !force
-            && ((s.background.is_none() && !has_border && !has_effects) || s.visibility_hidden)
-        {
+        if !force && ((eff_bg.is_none() && !has_border && !has_effects) || s.visibility_hidden) {
             return None;
         }
         let visible = !s.visibility_hidden;
         self.decos.push(Deco {
             x,
             w,
-            bg: if visible { s.background } else { None },
-            bg_gradient: if visible {
-                s.background_gradient.clone()
-            } else {
-                None
-            },
+            bg: eff_bg,
+            bg_gradient: eff_grad,
             bg_image,
             box_shadows: if visible {
                 s.box_shadows.clone()
@@ -2230,7 +2491,11 @@ impl<'a> LayoutEngine<'a> {
     pub fn layout_root_sized(&mut self, w: f64, h: f64) -> Vec<Slice> {
         self.page_w = w;
         self.page_h = h;
-        let mut flow = Flow::default();
+        self.current_page_name = None;
+        let mut flow = Flow {
+            sub_flow: false,
+            ..Flow::default()
+        };
         let html = self.doc.html;
         self.layout_block(html, 0.0, w, &mut flow, Forced::default());
         flow.flush();
@@ -2238,8 +2503,10 @@ impl<'a> LayoutEngine<'a> {
     }
 
     pub fn paginate(&self, slices: &[Slice], page_h: f64) -> PagedOutput {
-        Pager::new(
+        Pager::new_with_pages(
             page_h,
+            Some(&self.named_page_h),
+            self.first_page_h,
             &self.decos,
             &self.headers,
             &self.footers,
@@ -2302,7 +2569,7 @@ impl<'a> LayoutEngine<'a> {
             || margin_r != 0.0;
         let box_id = if decorated {
             inl.boxes.push(InlineBox {
-                bg: if st.visibility_hidden {
+                bg: if st.visibility_hidden || !self.print_background {
                     None
                 } else {
                     st.background
@@ -2348,15 +2615,52 @@ impl<'a> LayoutEngine<'a> {
         out.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
+    fn is_float(&self, id: NodeId) -> bool {
+        self.doc.element_name(id).is_some()
+            && self.display(id) != Display::None
+            && !self.is_out_of_flow(id)
+            && self.style(id).float != Float::None
+    }
+
+    fn apply_uncleared_clear(&mut self, clear: Clear, flow: &mut Flow) {
+        let gap = match clear {
+            Clear::None => 0.0,
+            Clear::Left => {
+                let g = self.uncleared_float_l;
+                self.uncleared_float_l = 0.0;
+                self.uncleared_float_r = (self.uncleared_float_r - g).max(0.0);
+                g
+            }
+            Clear::Right => {
+                let g = self.uncleared_float_r;
+                self.uncleared_float_r = 0.0;
+                self.uncleared_float_l = (self.uncleared_float_l - g).max(0.0);
+                g
+            }
+            Clear::Both => {
+                let g = self.uncleared_float_l.max(self.uncleared_float_r);
+                self.uncleared_float_l = 0.0;
+                self.uncleared_float_r = 0.0;
+                g
+            }
+        };
+        if gap > EPS {
+            flow.fixed_gap(gap);
+        }
+    }
+
     fn layout_children(&mut self, node: NodeId, x: f64, w: f64, flow: &mut Flow) {
         let kids: Vec<NodeId> = self.doc.children(node).to_vec();
-        let before_pseudo = self
+        if kids.iter().any(|&c| self.is_float(c)) {
+            self.layout_children_with_floats(node, &kids, x, w, flow);
+            return;
+        }
+        let mut pending_before: Option<Box<(ComputedStyle, String)>> = self
             .pseudo_before(node)
-            .map(|(st, t)| (st.clone(), t.to_string()));
-        let after_pseudo = self
+            .map(|(st, t)| Box::new((st.clone(), t.to_string())));
+        let after_pseudo: Option<Box<(ComputedStyle, String)>> = self
             .pseudo_after(node)
-            .map(|(st, t)| (st.clone(), t.to_string()));
-        let mut pending_before = before_pseudo;
+            .map(|(st, t)| Box::new((st.clone(), t.to_string())));
         let mut run: Vec<NodeId> = Vec::new();
         for c in kids {
             if self.doc.element_name(c).is_some() && self.display(c) == Display::None {
@@ -2372,29 +2676,357 @@ impl<'a> LayoutEngine<'a> {
                     self.layout_inline_run_with_pseudos(
                         node,
                         &std::mem::take(&mut run),
-                        b.as_ref().map(|(s, t)| (s, t.as_str())),
+                        b.as_deref().map(|(s, t)| (s, t.as_str())),
                         None,
                         x,
                         w,
                         flow,
                     );
                 }
+                let clear = self.style(c).clear;
+                if clear != Clear::None {
+                    self.apply_uncleared_clear(clear, flow);
+                }
+                let before_idx = flow.slices.len();
                 self.layout_block(c, x, w, flow, Forced::default());
+                if self.uncleared_float_l > 0.0 || self.uncleared_float_r > 0.0 {
+                    let adv = flow.measure_from(before_idx);
+                    if adv > 0.0 {
+                        self.uncleared_float_l = (self.uncleared_float_l - adv).max(0.0);
+                        self.uncleared_float_r = (self.uncleared_float_r - adv).max(0.0);
+                    }
+                }
             } else {
                 run.push(c);
             }
         }
         if !run.is_empty() || pending_before.is_some() || after_pseudo.is_some() {
+            let after_clear = after_pseudo
+                .as_deref()
+                .map_or(Clear::None, |(st, _)| st.clear);
             let b = pending_before.take();
             self.layout_inline_run_with_pseudos(
                 node,
                 &run,
-                b.as_ref().map(|(s, t)| (s, t.as_str())),
-                after_pseudo.as_ref().map(|(s, t)| (s, t.as_str())),
+                b.as_deref().map(|(s, t)| (s, t.as_str())),
+                after_pseudo.as_deref().map(|(s, t)| (s, t.as_str())),
                 x,
                 w,
                 flow,
             );
+            if after_clear != Clear::None {
+                self.apply_uncleared_clear(after_clear, flow);
+            }
+        }
+    }
+
+    fn layout_children_with_floats(
+        &mut self,
+        node: NodeId,
+        kids: &[NodeId],
+        x: f64,
+        w: f64,
+        flow: &mut Flow,
+    ) {
+        #[derive(Default)]
+        struct FloatBand {
+            active: bool,
+            /// `(right_edge_rel, top_y, bottom_y)`
+            lefts: Vec<(f64, f64, f64)>,
+            /// `(left_edge_rel, top_y, bottom_y)`
+            rights: Vec<(f64, f64, f64)>,
+            items: Vec<Item>,
+            cur_y: f64,
+            max_l: f64,
+            max_r: f64,
+            /// Trailing vertical margin of the last non-floated block in this band, for margin collapsing.
+            prev_mb: f64,
+        }
+
+        impl FloatBand {
+            fn max_bottom(&self) -> f64 {
+                self.max_l.max(self.max_r)
+            }
+
+            fn clear_y(&self, clear: Clear) -> f64 {
+                match clear {
+                    Clear::None => self.cur_y,
+                    Clear::Left => self.cur_y.max(self.max_l),
+                    Clear::Right => self.cur_y.max(self.max_r),
+                    Clear::Both => self.cur_y.max(self.max_bottom()),
+                }
+            }
+
+            fn band_at(&self, y: f64, avail_w: f64) -> (f64, f64) {
+                let lx = self
+                    .lefts
+                    .iter()
+                    .filter(|f| f.1 <= y + EPS && f.2 > y + EPS)
+                    .map(|f| f.0)
+                    .fold(0.0f64, f64::max);
+                let rx = self
+                    .rights
+                    .iter()
+                    .filter(|f| f.1 <= y + EPS && f.2 > y + EPS)
+                    .map(|f| f.0)
+                    .fold(avail_w, f64::min);
+                (lx, rx.max(lx))
+            }
+
+            fn next_y_above(&self, y: f64) -> Option<f64> {
+                self.lefts
+                    .iter()
+                    .chain(self.rights.iter())
+                    .map(|f| f.2)
+                    .filter(|&b| b > y + EPS)
+                    .fold(None, |acc: Option<f64>, b| {
+                        Some(acc.map_or(b, |cur| cur.min(b)))
+                    })
+            }
+
+            fn flush(&mut self, flow: &mut Flow, include_floats: bool) -> (f64, f64) {
+                if !self.active {
+                    return (0.0, 0.0);
+                }
+                let h = if include_floats {
+                    self.cur_y.max(self.max_bottom())
+                } else {
+                    self.cur_y
+                };
+                let rem_l = (self.max_l - h).max(0.0);
+                let rem_r = (self.max_r - h).max(0.0);
+                flow.content(h, std::mem::take(&mut self.items), None);
+                self.active = false;
+                self.lefts.clear();
+                self.rights.clear();
+                self.cur_y = 0.0;
+                self.max_l = 0.0;
+                self.max_r = 0.0;
+                self.prev_mb = 0.0;
+                (rem_l, rem_r)
+            }
+        }
+
+        let before_pseudo = self
+            .pseudo_before(node)
+            .map(|(st, t)| (st.clone(), t.to_string()));
+        let after_pseudo = self
+            .pseudo_after(node)
+            .map(|(st, t)| (st.clone(), t.to_string()));
+        let mut pending_before = before_pseudo;
+        let mut run: Vec<NodeId> = Vec::new();
+        let mut band = FloatBand::default();
+
+        let flush_inline_into_band = |eng: &mut Self,
+                                      band: &mut FloatBand,
+                                      run: &mut Vec<NodeId>,
+                                      before: Option<(ComputedStyle, String)>,
+                                      after: Option<(&ComputedStyle, &str)>,
+                                      flow: &mut Flow| {
+            if run.is_empty() && before.is_none() && after.is_none() {
+                return;
+            }
+            let taken = std::mem::take(run);
+            if !band.active {
+                eng.layout_inline_run_with_pseudos(
+                    node,
+                    &taken,
+                    before.as_ref().map(|(s, t)| (s, t.as_str())),
+                    after,
+                    x,
+                    w,
+                    flow,
+                );
+                return;
+            }
+            let (lx, rx) = band.band_at(band.cur_y, w);
+            let slot_w = (rx - lx).max(1.0);
+            let lines = eng.inline_lines_with_pseudos(
+                node,
+                &taken,
+                before.as_ref().map(|(s, t)| (s, t.as_str())),
+                after,
+                x + lx,
+                slot_w,
+            );
+            for (lh, mut litems) in lines {
+                for it in &mut litems {
+                    it.translate(0.0, band.cur_y);
+                }
+                band.items.extend(litems);
+                band.cur_y += lh;
+            }
+            if band.cur_y >= band.max_bottom() - EPS {
+                band.flush(flow, true);
+            }
+        };
+
+        for &c in kids {
+            if self.doc.element_name(c).is_some() && self.display(c) == Display::None {
+                continue;
+            }
+            if self.is_out_of_flow(c) {
+                self.layout_absolute(c);
+                continue;
+            }
+            if self.is_float(c) {
+                let b = pending_before.take();
+                flush_inline_into_band(self, &mut band, &mut run, b, None, flow);
+                let cs = self.style(c);
+                if cs.clear != Clear::None {
+                    band.cur_y = band.clear_y(cs.clear);
+                }
+                let ml = cs.margin_side(3, w);
+                let mr = cs.margin_side(1, w);
+                let frame_h = cs.padding_side(1, w) + cs.padding_side(3, w) + cs.bw(1) + cs.bw(3);
+                let to_bb = |val: f64| {
+                    if cs.border_box {
+                        val.max(frame_h)
+                    } else {
+                        val + frame_h
+                    }
+                };
+                let mut bw = match cs.width.resolve(w) {
+                    Some(rw) => to_bb(rw.max(0.0)),
+                    None => {
+                        let (min_c, max_c) = self.intrinsic(c);
+                        max_c.min((w - ml - mr).max(min_c))
+                    }
+                };
+                if let Some(mx) = cs.max_width.resolve(w) {
+                    bw = bw.min(to_bb(mx.max(0.0)));
+                }
+                if let Some(mn) = cs.min_width.resolve(w) {
+                    bw = bw.max(to_bb(mn.max(0.0)));
+                }
+                let mw = (ml + bw + mr).max(0.0);
+                let mut fy = band.cur_y;
+                let mut lx_at = 0.0;
+                let mut rx_at = w;
+                for _ in 0..64 {
+                    let (lx, rx) = band.band_at(fy, w);
+                    lx_at = lx;
+                    rx_at = rx;
+                    if (rx - lx) + EPS >= mw || (lx <= EPS && rx >= w - EPS) {
+                        break;
+                    }
+                    match band.next_y_above(fy) {
+                        Some(ny) => fy = ny,
+                        None => break,
+                    }
+                }
+                let fx_margin = match cs.float {
+                    Float::Left => lx_at,
+                    Float::Right => (rx_at - mw).max(lx_at),
+                    Float::None => lx_at,
+                };
+                let mut sub = Flow::default();
+                let saved_marker = self.marker.take();
+                let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
+                self.layout_block(
+                    c,
+                    x + fx_margin,
+                    w,
+                    &mut sub,
+                    Forced {
+                        bw: Some(bw),
+                        bh: None,
+                    },
+                );
+                self.rel_dy = saved_rel_dy;
+                self.marker = saved_marker;
+                let (mut f_items, fh) = self.flatten(sub);
+                for it in &mut f_items {
+                    it.translate(0.0, fy);
+                }
+                band.items.extend(f_items);
+                match cs.float {
+                    Float::Left => {
+                        band.lefts.push((lx_at + mw, fy, fy + fh));
+                        band.max_l = band.max_l.max(fy + fh);
+                    }
+                    Float::Right => {
+                        band.rights.push((fx_margin, fy, fy + fh));
+                        band.max_r = band.max_r.max(fy + fh);
+                    }
+                    Float::None => {}
+                }
+                band.active = true;
+            } else if self.is_block_level(c) {
+                let b = pending_before.take();
+                flush_inline_into_band(self, &mut band, &mut run, b, None, flow);
+                let cs = self.style(c);
+                if band.active {
+                    if cs.clear != Clear::None {
+                        band.cur_y = band.clear_y(cs.clear);
+                        if band.cur_y >= band.max_bottom() - EPS {
+                            band.flush(flow, true);
+                            self.layout_block(c, x, w, flow, Forced::default());
+                            continue;
+                        }
+                    }
+                    let (lx, rx) = band.band_at(band.cur_y, w);
+                    let slot_w = (rx - lx).max(1.0);
+                    // Collapse this block's top margin with the previous sibling's bottom margin.
+                    let mt = cs.margin_side(0, slot_w);
+                    let mb = cs.margin_side(2, slot_w);
+                    let overlap = if band.prev_mb > 0.0 && mt > 0.0 {
+                        band.prev_mb.min(mt)
+                    } else {
+                        0.0
+                    };
+                    band.cur_y = (band.cur_y - overlap).max(0.0);
+                    let mut sub = Flow::default();
+                    let saved_marker = self.marker.take();
+                    let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
+                    self.layout_block(c, x + lx, slot_w, &mut sub, Forced::default());
+                    self.rel_dy = saved_rel_dy;
+                    self.marker = saved_marker;
+                    let (mut c_items, ch) = self.flatten(sub);
+                    for it in &mut c_items {
+                        it.translate(0.0, band.cur_y);
+                    }
+                    band.items.extend(c_items);
+                    band.cur_y += ch;
+                    band.prev_mb = mb;
+                    if band.cur_y >= band.max_bottom() - EPS {
+                        band.flush(flow, true);
+                    }
+                } else {
+                    if cs.clear != Clear::None {
+                        self.apply_uncleared_clear(cs.clear, flow);
+                    }
+                    self.layout_block(c, x, w, flow, Forced::default());
+                }
+            } else {
+                run.push(c);
+            }
+        }
+
+        let after_clear = after_pseudo
+            .as_ref()
+            .map_or(Clear::None, |(st, _)| st.clear);
+        let b = pending_before.take();
+        flush_inline_into_band(
+            self,
+            &mut band,
+            &mut run,
+            b,
+            after_pseudo.as_ref().map(|(s, t)| (s, t.as_str())),
+            flow,
+        );
+        if band.active {
+            if after_clear != Clear::None {
+                band.cur_y = band.clear_y(after_clear);
+            }
+            let parent_s = self.style(node);
+            let is_root = node == self.doc.html || node == self.doc.body;
+            let include_floats = parent_s.is_bfc_root() || is_root || after_clear != Clear::None;
+            let (rem_l, rem_r) = band.flush(flow, include_floats);
+            if !include_floats {
+                self.uncleared_float_l = self.uncleared_float_l.max(rem_l);
+                self.uncleared_float_r = self.uncleared_float_r.max(rem_r);
+            }
         }
     }
 
@@ -2459,21 +3091,52 @@ impl<'a> LayoutEngine<'a> {
     fn layout_block_inner(
         &mut self,
         node: NodeId,
-        x: f64,
-        avail_w: f64,
+        mut x: f64,
+        mut avail_w: f64,
         flow: &mut Flow,
-        forced: Forced,
+        mut forced: Forced,
     ) {
-        let s = self.style(node);
+        let s = Box::new(self.style(node));
         if s.display == Display::None {
             return;
         }
+        let is_root = node == self.doc.html || node == self.doc.body;
+        let switched_page = if !flow.sub_flow && !is_root && s.page_name != self.current_page_name {
+            let prev_name = self.current_page_name.clone();
+            let prev_w = self.page_w;
+            let prev_h = self.page_h;
+            let (nw, nh) = self.page_content_dims(s.page_name.as_deref(), prev_w, prev_h);
+            self.current_page_name = s.page_name.clone();
+            self.page_w = nw;
+            self.page_h = nh;
+            flow.drop_margins();
+            flow.slices
+                .push(Slice::SwitchPageImmediate(s.page_name.clone()));
+            x = 0.0;
+            avail_w = nw;
+            forced = Forced::default();
+            Some((prev_name, prev_w, prev_h))
+        } else {
+            None
+        };
+        let restore_page =
+            |eng: &mut Self, flow: &mut Flow, sw: Option<(Option<String>, f64, f64)>| {
+                if let Some((prev_name, prev_w, prev_h)) = sw {
+                    eng.current_page_name = prev_name.clone();
+                    eng.page_w = prev_w;
+                    eng.page_h = prev_h;
+                    flow.drop_margins();
+                    flow.slices.push(Slice::SwitchPage(prev_name));
+                }
+            };
         if s.display == Display::Table {
             self.layout_table(node, x, avail_w, flow, forced);
+            restore_page(self, flow, switched_page);
             return;
         }
         if self.is_replaced(node) {
             self.layout_replaced_block(node, &s, x, avail_w, flow, forced);
+            restore_page(self, flow, switched_page);
             return;
         }
         if s.break_before {
@@ -2549,10 +3212,11 @@ impl<'a> LayoutEngine<'a> {
         let saved_rel_dy = self.rel_dy;
         self.rel_dy += rel_dy;
 
-        let is_root = node == self.doc.html || node == self.doc.body;
         let is_cb = s.position != Position::Static || node == self.doc.body;
         let keep = s.break_inside_avoid;
+        let avoid_after = s.break_after_avoid && !flow.sub_flow && !is_root;
         let deco = self.new_deco(box_x, box_w, &s, is_cb, is_root);
+        self.emit_string_set(node, &s, flow);
         if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
             if !id_attr.is_empty() {
                 flow.slices.push(Slice::Anchor(id_attr.to_string()));
@@ -2572,6 +3236,10 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         flow.add_margin(mt);
+        if avoid_after {
+            flow.flush();
+            flow.slices.push(Slice::AvoidBreakAfterStart);
+        }
         if keep {
             flow.flush();
             flow.slices.push(Slice::KeepStart);
@@ -2697,13 +3365,40 @@ impl<'a> LayoutEngine<'a> {
             }
             flow.slices.push(Slice::BoxEnd(d));
         }
-        flow.add_margin(mb);
         if keep {
             flow.slices.push(Slice::KeepEnd);
         }
+        if avoid_after {
+            flow.slices.push(Slice::AvoidBreakAfterEnd);
+        }
+        flow.add_margin(mb);
         if s.break_after {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
+        }
+        restore_page(self, flow, switched_page);
+    }
+
+    fn emit_string_set(&self, node: NodeId, s: &ComputedStyle, flow: &mut Flow) {
+        if s.string_set.is_empty() {
+            return;
+        }
+        for (name, expr) in &s.string_set {
+            let trimmed = expr.trim();
+            let low = trimmed.to_ascii_lowercase();
+            let val = if low.starts_with("content(") {
+                self.heading_bookmark_text(node)
+            } else if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+                || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+            {
+                trimmed.get(1..trimmed.len() - 1).unwrap_or("").to_string()
+            } else {
+                self.heading_bookmark_text(node)
+            };
+            flow.slices.push(Slice::StringSet {
+                name: name.clone(),
+                value: val,
+            });
         }
     }
 
@@ -2757,8 +3452,10 @@ impl<'a> LayoutEngine<'a> {
         let bx = x + ml;
         let mut items = Vec::new();
         if !s.visibility_hidden {
-            if let Some(bg) = s.background {
-                push_background(&mut items, bx, 0.0, box_w, box_h, s.border_radius, bg);
+            if self.print_background {
+                if let Some(bg) = s.background {
+                    push_background(&mut items, bx, 0.0, box_w, box_h, s.border_radius, bg);
+                }
             }
             push_borders(
                 &mut items,
@@ -2915,7 +3612,7 @@ impl<'a> LayoutEngine<'a> {
                     || margin_r != 0.0;
                 let box_id = if decorated {
                     inl.boxes.push(InlineBox {
-                        bg: if cs.visibility_hidden {
+                        bg: if cs.visibility_hidden || !self.print_background {
                             None
                         } else {
                             cs.background
@@ -5739,32 +6436,42 @@ impl<'a> LayoutEngine<'a> {
             row_h = row_h.max(rh);
         }
         let mut out = Vec::new();
-        if let Some(bg) = rs.background {
-            if collapse {
-                if let (Some(first), Some(last)) = (laid.first(), laid.last()) {
-                    out.push(Item::Rect {
-                        x: first.x,
-                        y: 0.0,
-                        w: last.x + last.w - first.x,
-                        h: row_h,
-                        color: bg,
-                    });
-                }
-            } else {
-                for l in &laid {
-                    if !l.style.visibility_hidden {
-                        push_background(&mut out, l.x, 0.0, l.w, row_h, l.style.border_radius, bg);
+        if self.print_background {
+            if let Some(bg) = rs.background {
+                if collapse {
+                    if let (Some(first), Some(last)) = (laid.first(), laid.last()) {
+                        out.push(Item::Rect {
+                            x: first.x,
+                            y: 0.0,
+                            w: last.x + last.w - first.x,
+                            h: row_h,
+                            color: bg,
+                        });
+                    }
+                } else {
+                    for l in &laid {
+                        if !l.style.visibility_hidden {
+                            push_background(
+                                &mut out,
+                                l.x,
+                                0.0,
+                                l.w,
+                                row_h,
+                                l.style.border_radius,
+                                bg,
+                            );
+                        }
                     }
                 }
             }
-        }
-        for l in &laid {
-            if l.style.visibility_hidden {
-                continue;
-            }
-            if let Some(bg) = l.style.background {
-                let rad = if collapse { 0.0 } else { l.style.border_radius };
-                push_background(&mut out, l.x, 0.0, l.w, row_h, rad, bg);
+            for l in &laid {
+                if l.style.visibility_hidden {
+                    continue;
+                }
+                if let Some(bg) = l.style.background {
+                    let rad = if collapse { 0.0 } else { l.style.border_radius };
+                    push_background(&mut out, l.x, 0.0, l.w, row_h, rad, bg);
+                }
             }
         }
         for l in laid {
@@ -6010,18 +6717,20 @@ impl<'a> LayoutEngine<'a> {
 
         let mut out = Vec::new();
         // 1. Row backgrounds
-        for (k, rs) in row_styles.iter().enumerate() {
-            if let Some(bg) = rs.background {
-                let ry = row_y.get(k).copied().unwrap_or(0.0);
-                let rh = row_heights.get(k).copied().unwrap_or(0.0);
-                if table_inner_w > 0.0 && rh > 0.0 {
-                    out.push(Item::Rect {
-                        x: table_x0,
-                        y: ry,
-                        w: table_inner_w,
-                        h: rh,
-                        color: bg,
-                    });
+        if self.print_background {
+            for (k, rs) in row_styles.iter().enumerate() {
+                if let Some(bg) = rs.background {
+                    let ry = row_y.get(k).copied().unwrap_or(0.0);
+                    let rh = row_heights.get(k).copied().unwrap_or(0.0);
+                    if table_inner_w > 0.0 && rh > 0.0 {
+                        out.push(Item::Rect {
+                            x: table_x0,
+                            y: ry,
+                            w: table_inner_w,
+                            h: rh,
+                            color: bg,
+                        });
+                    }
                 }
             }
         }
@@ -6037,15 +6746,17 @@ impl<'a> LayoutEngine<'a> {
         };
 
         // 2. Cell backgrounds
-        for l in &laid {
-            if l.style.visibility_hidden {
-                continue;
-            }
-            if let Some(bg) = l.style.background {
-                let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
-                let ch = span_height(l.r0, l.rowspan);
-                let rad = if collapse { 0.0 } else { l.style.border_radius };
-                push_background(&mut out, l.x, cy, l.w, ch, rad, bg);
+        if self.print_background {
+            for l in &laid {
+                if l.style.visibility_hidden {
+                    continue;
+                }
+                if let Some(bg) = l.style.background {
+                    let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
+                    let ch = span_height(l.r0, l.rowspan);
+                    let rad = if collapse { 0.0 } else { l.style.border_radius };
+                    push_background(&mut out, l.x, cy, l.w, ch, rad, bg);
+                }
             }
         }
 

@@ -257,6 +257,81 @@
       "id": "51_adversarial_resilience_corrupt_img_and_selectors",
       "description": "Hardened ~ general-sibling & :not() selectors, corrupt PNG/JPEG graceful fallback (zero Poppler stderr), and obfuscated javascript: URI sanitization",
       "fixture": "fixtures/51_adversarial_resilience_corrupt_img_and_selectors.json"
+    },
+    {
+      "id": "52_multipage_saas_invoice_thead_tfoot_qr_page_counters",
+      "description": "Multi-page SaaS invoice with repeating <thead> & <tfoot>, VAT breakdown, IBAN, SVG QR code, and @page Page X of Y",
+      "fixture": "fixtures/52_multipage_saas_invoice_thead_tfoot_qr_page_counters.json"
+    },
+    {
+      "id": "53_financial_quarterly_report_svg_bar_line_donut",
+      "description": "Financial quarterly report with inline SVG gradient bar chart, Bezier area line chart, and elliptical-arc donut chart with <tspan>",
+      "fixture": "fixtures/53_financial_quarterly_report_svg_bar_line_donut.json"
+    },
+    {
+      "id": "54_thermal_shipping_label_4x6_code128_barcode",
+      "description": "Thermal 4in x 6in shipping label (288x432 pt) with crisp borders, routing code, QR SVG, and Code128 SVG barcode",
+      "fixture": "fixtures/54_thermal_shipping_label_4x6_code128_barcode.json"
+    },
+    {
+      "id": "55_float_letterhead_and_clear_both_receipt",
+      "description": "Legacy float: left / float: right two-column letterhead, dual party cards, and clear: both payment receipt",
+      "fixture": "fixtures/55_float_letterhead_and_clear_both_receipt.json"
+    },
+    {
+      "id": "56_named_landscape_appendix_first_cover_break_after_avoid",
+      "description": "Mixed portrait/landscape document with @page :first cover suppression, break-after: avoid headings, and named @page wide landscape appendix",
+      "fixture": "fixtures/56_named_landscape_appendix_first_cover_break_after_avoid.json"
+    },
+    {
+      "id": "57_unicode_currency_european_typography_stress",
+      "description": "Full Unicode European accents, global currencies (€ £ ¥ ₹), legal symbols (§ © ® ™), typographic dashes/ellipsis, and math glyphs",
+      "fixture": "fixtures/57_unicode_currency_european_typography_stress.json"
+    },
+    {
+      "id": "58_at_page_left_right_book_spread_margins",
+      "description": "3-page bound book chapter exercising @page :first, @page :left (verso), and @page :right (recto) mirrored running heads & gutters",
+      "fixture": "fixtures/58_at_page_left_right_book_spread_margins.json"
+    },
+    {
+      "id": "59_svg_nested_transforms_and_rotated_axis_charts",
+      "description": "Telemetry dashboard with nested SVG <g transform>, rotated Y-axis <text>, Q/T/C/S paths, linecap/linejoin, and gradient bars",
+      "fixture": "fixtures/59_svg_nested_transforms_and_rotated_axis_charts.json"
+    },
+    {
+      "id": "60_boarding_pass_and_event_ticket_cutlines",
+      "description": "A5 landscape (595.3x419.5 pt) airline boarding pass with dashed tear perforation, SVG Code128 barcode, and QR stub",
+      "fixture": "fixtures/60_boarding_pass_and_event_ticket_cutlines.json"
+    },
+    {
+      "id": "61_float_three_column_magazine_and_callout_wrap",
+      "description": "Executive brief with 3-column float cards, .clearfix::after, floated pull-quote alongside body copy, and clear: both footer",
+      "fixture": "fixtures/61_float_three_column_magazine_and_callout_wrap.json"
+    },
+    {
+      "id": "62_hr_employment_offer_letter_margin_boxes",
+      "description": "2-page US Letter HR offer letter with @page :first header suppression, @top-right/@bottom-left/@bottom-right margin boxes, and signature blocks",
+      "fixture": "fixtures/62_hr_employment_offer_letter_margin_boxes.json"
+    },
+    {
+      "id": "63_bank_monthly_statement_repeating_thead_tfoot",
+      "description": "3-page 75-transaction commercial bank statement with zebra striping, repeating <thead> and <tfoot>, and @page counters",
+      "fixture": "fixtures/63_bank_monthly_statement_repeating_thead_tfoot.json"
+    },
+    {
+      "id": "64_pharma_batch_certificate_of_analysis_pdfa3",
+      "description": "PDF/A-3b Pharmaceutical Certificate of Analysis with embedded XML batch record, HPLC-UV SVG gradient chromatogram, and GMP sign-off",
+      "fixture": "fixtures/64_pharma_batch_certificate_of_analysis_pdfa3.json"
+    },
+    {
+      "id": "65_real_estate_rental_lease_break_after_avoid",
+      "description": "Multi-page commercial lease agreement with break-after: avoid headings, CSS article counters, PDF /Outlines bookmarks, and @page Page X of Y",
+      "fixture": "fixtures/65_real_estate_rental_lease_break_after_avoid.json"
+    },
+    {
+      "id": "66_manufacturing_work_order_svg_diagram_and_bom",
+      "description": "Shop-floor manufacturing work order with inline SVG CAD blueprint (elliptical arc fillets, dashed centerlines, bolt holes), Code128 barcode, and BOM",
+      "fixture": "fixtures/66_manufacturing_work_order_svg_diagram_and_bom.json"
     }
   ]
 }

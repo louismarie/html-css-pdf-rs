@@ -70,6 +70,23 @@ pub enum Position {
     Fixed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GridTrack {
     Pt(f64),
@@ -308,8 +325,14 @@ pub struct ComputedStyle {
     pub left: Len,
     pub object_fit: ObjectFit,
     pub break_before: bool,
+    pub break_before_avoid: bool,
     pub break_after: bool,
+    pub break_after_avoid: bool,
     pub break_inside_avoid: bool,
+    pub page_name: Option<String>,
+    pub string_set: Vec<(String, String)>,
+    pub float: Float,
+    pub clear: Clear,
     pub vertical_align: VAlign,
     pub border_collapse: bool,
     pub border_spacing: (f64, f64),
@@ -395,8 +418,14 @@ impl Default for ComputedStyle {
             left: Len::Auto,
             object_fit: ObjectFit::Fill,
             break_before: false,
+            break_before_avoid: false,
             break_after: false,
+            break_after_avoid: false,
             break_inside_avoid: false,
+            page_name: None,
+            string_set: Vec::new(),
+            float: Float::None,
+            clear: Clear::None,
             vertical_align: VAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),
@@ -461,6 +490,7 @@ impl ComputedStyle {
     pub fn is_bfc_root(&self) -> bool {
         self.overflow_hidden
             || self.flow_root
+            || self.float != Float::None
             || matches!(
                 self.display,
                 Display::Flex
@@ -559,6 +589,7 @@ const INHERITED: &[&str] = &[
     "border-spacing",
     "text-decoration-line",
     "letter-spacing",
+    "page",
 ];
 
 /// Expand a shorthand declaration into longhands (unknown properties pass
@@ -1706,8 +1737,14 @@ fn compute(
         border_spacing: parent.border_spacing,
         list_style: parent.list_style,
         visibility_hidden: parent.visibility_hidden,
+        page_name: parent.page_name.clone(),
         ..initial.clone()
     };
+    if sp.is_empty() {
+        cs.border_color = [cs.color; 4];
+        cs.column_rule_color = cs.color;
+        return cs;
+    }
     let get = |k: &str| -> Option<String> {
         let v = sp.get(k)?.trim().to_string();
         let l = v.to_ascii_lowercase();
@@ -1971,16 +2008,45 @@ fn compute(
             _ => parse_color(&v, cs.color).flatten(),
         };
     }
-    let side_names = ["top", "right", "bottom", "left"];
-    for (i, s) in side_names.iter().enumerate() {
-        if let Some(v) = get(&format!("margin-{s}")) {
+    const SIDE_KEYS: [(&str, &str, &str, &str, &str); 4] = [
+        (
+            "margin-top",
+            "padding-top",
+            "border-top-style",
+            "border-top-width",
+            "border-top-color",
+        ),
+        (
+            "margin-right",
+            "padding-right",
+            "border-right-style",
+            "border-right-width",
+            "border-right-color",
+        ),
+        (
+            "margin-bottom",
+            "padding-bottom",
+            "border-bottom-style",
+            "border-bottom-width",
+            "border-bottom-color",
+        ),
+        (
+            "margin-left",
+            "padding-left",
+            "border-left-style",
+            "border-left-width",
+            "border-left-color",
+        ),
+    ];
+    for (i, &(mk, pk, bsk, bwk, bck)) in SIDE_KEYS.iter().enumerate() {
+        if let Some(v) = get(mk) {
             if let Some(l) = len(&v) {
                 if let Some(m) = cs.margin.get_mut(i) {
                     *m = l;
                 }
             }
         }
-        if let Some(v) = get(&format!("padding-{s}")) {
+        if let Some(v) = get(pk) {
             match len(&v) {
                 Some(Len::Auto) | None => {}
                 Some(l) => {
@@ -1990,7 +2056,7 @@ fn compute(
                 }
             }
         }
-        if let Some(v) = get(&format!("border-{s}-style")) {
+        if let Some(v) = get(bsk) {
             if let Some(bs) = parse_border_style(&v) {
                 if let Some(b) = cs.border_style.get_mut(i) {
                     *b = bs;
@@ -1998,7 +2064,7 @@ fn compute(
             }
         }
         let mut width = 3.0 * PX;
-        if let Some(v) = get(&format!("border-{s}-width")) {
+        if let Some(v) = get(bwk) {
             if let Some(w) = border_width_value(&v, em, rem) {
                 width = w;
             }
@@ -2012,7 +2078,7 @@ fn compute(
             };
         }
         let mut color = cs.color;
-        if let Some(v) = get(&format!("border-{s}-color")) {
+        if let Some(v) = get(bck) {
             if let Some(c) = parse_color(&v, cs.color) {
                 match c {
                     Some(c) => color = c,
@@ -2206,14 +2272,68 @@ fn compute(
             "always" | "page" | "left" | "right" | "recto" | "verso"
         )
     };
+    let is_break_avoid = |v: &str| v.to_ascii_lowercase().starts_with("avoid");
     if let Some(v) = get("break-before") {
         cs.break_before = is_page_break(&v);
+        cs.break_before_avoid = is_break_avoid(&v);
     }
     if let Some(v) = get("break-after") {
         cs.break_after = is_page_break(&v);
+        cs.break_after_avoid = is_break_avoid(&v);
     }
     if let Some(v) = get("break-inside") {
         cs.break_inside_avoid = v.to_ascii_lowercase().starts_with("avoid");
+    }
+    if let Some(v) = get("page") {
+        let low = v.to_ascii_lowercase();
+        match low.as_str() {
+            "inherit" => cs.page_name = parent.page_name.clone(),
+            "auto" | "initial" => cs.page_name = None,
+            _ => {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    cs.page_name = Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if let Some(v) = get("string-set") {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.string_set.clear();
+        } else {
+            for part in split_commas(&v) {
+                let p = part.trim();
+                if let Some((name, val)) = p.split_once(char::is_whitespace) {
+                    let n = name.trim();
+                    let val = val.trim();
+                    if !n.is_empty() && !val.is_empty() {
+                        cs.string_set.push((n.to_string(), val.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(v) = get("float") {
+        cs.float = match v.to_ascii_lowercase().as_str() {
+            "left" | "inline-start" => Float::Left,
+            "right" | "inline-end" => Float::Right,
+            _ => Float::None,
+        };
+        if cs.float != Float::None
+            && !matches!(cs.position, Position::Absolute | Position::Fixed)
+            && matches!(cs.display, Display::Inline | Display::InlineBlock)
+        {
+            cs.display = Display::Block;
+        }
+    }
+    if let Some(v) = get("clear") {
+        cs.clear = match v.to_ascii_lowercase().as_str() {
+            "left" | "inline-start" => Clear::Left,
+            "right" | "inline-end" => Clear::Right,
+            "both" => Clear::Both,
+            _ => Clear::None,
+        };
     }
     if let Some(v) = get("vertical-align") {
         cs.vertical_align = match v.to_ascii_lowercase().as_str() {

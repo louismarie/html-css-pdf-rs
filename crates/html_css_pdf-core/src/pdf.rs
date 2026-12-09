@@ -355,27 +355,14 @@ fn shadow_layers(shadow: &BoxShadow, parent_alpha: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Format a PDF Type 2 Axial `/Shading` dictionary for a CSS linear gradient.
-fn build_linear_gradient_shading_dict(
-    x0: f64,
-    y0: f64,
-    w: f64,
-    h: f64,
-    angle_deg: f64,
+/// Format a PDF Type 2 Axial `/Shading` dictionary from explicit PDF coordinates `(px0, py0) -> (px1, py1)`.
+fn build_axial_shading_dict(
+    px0: f64,
+    py0: f64,
+    px1: f64,
+    py1: f64,
     stops: &[GradientStop],
 ) -> String {
-    let rad = angle_deg.to_radians();
-    let dx = rad.sin();
-    let dy = rad.cos();
-    let len = (w * dx.abs() + h * dy.abs()).max(1e-3);
-    let half = len * 0.5;
-    let cx = x0 + w * 0.5;
-    let cy = y0 + h * 0.5;
-    let px0 = cx - dx * half;
-    let py0 = cy - dy * half;
-    let px1 = cx + dx * half;
-    let py1 = cy + dy * half;
-
     let mut segs: Vec<(f64, f64, Color, Color)> = Vec::new();
     if let Some(first) = stops.first() {
         if first.pos > 1e-4 {
@@ -445,6 +432,29 @@ fn build_linear_gradient_shading_dict(
         fmt_num(px1),
         fmt_num(py1)
     )
+}
+
+/// Format a PDF Type 2 Axial `/Shading` dictionary for a CSS linear gradient.
+fn build_linear_gradient_shading_dict(
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    angle_deg: f64,
+    stops: &[GradientStop],
+) -> String {
+    let rad = angle_deg.to_radians();
+    let dx = rad.sin();
+    let dy = rad.cos();
+    let len = (w * dx.abs() + h * dy.abs()).max(1e-3);
+    let half = len * 0.5;
+    let cx = x0 + w * 0.5;
+    let cy = y0 + h * 0.5;
+    let px0 = cx - dx * half;
+    let py0 = cy - dy * half;
+    let px1 = cx + dx * half;
+    let py1 = cy + dy * half;
+    build_axial_shading_dict(px0, py0, px1, py1, stops)
 }
 
 /// Deterministic pure-Rust SHA-256 returning the first 16 bytes formatted as 32 uppercase hex chars
@@ -783,7 +793,7 @@ fn render_item(
     font_map: &BTreeMap<PdfFontRef, usize>,
     font_remaps: &BTreeMap<PdfFontRef, BTreeMap<u16, u16>>,
     image_map: &BTreeMap<usize, usize>,
-    gs_map: &BTreeMap<u16, usize>,
+    gs_map: &BTreeMap<(u16, u16), usize>,
     shading_cursor: &mut usize,
     alpha_stack: &mut Vec<f64>,
     vector_ops: &mut usize,
@@ -897,32 +907,64 @@ fn render_item(
         Item::Path {
             ops,
             fill,
+            fill_opacity,
+            fill_gradient,
             fill_even_odd,
             stroke,
             clip,
         } => {
-            if ops.is_empty() || (fill.is_none() && stroke.is_none()) {
+            let has_grad = fill_gradient.as_ref().is_some_and(|pg| pg.stops.len() >= 2);
+            if ops.is_empty() || (fill.is_none() && !has_grad && stroke.is_none()) {
                 return;
             }
-            stream.push_str("q\n");
-            if let Some([cx, cy, cw, ch]) = clip {
-                if *cw > 0.0 && *ch > 0.0 {
-                    let _ = writeln!(
-                        stream,
-                        "{} {} {} {} re W n",
-                        fmt_num(tx(*cx)),
-                        fmt_num(ty(*cy + *ch)),
-                        fmt_num(*cw),
-                        fmt_num(*ch)
-                    );
+            let emit_ops = |stream: &mut String| {
+                for op in ops {
+                    match op {
+                        PathOp::MoveTo(x, y) => {
+                            let _ = writeln!(stream, "{} {} m", fmt_num(tx(*x)), fmt_num(ty(*y)));
+                        }
+                        PathOp::LineTo(x, y) => {
+                            let _ = writeln!(stream, "{} {} l", fmt_num(tx(*x)), fmt_num(ty(*y)));
+                        }
+                        PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                            let _ = writeln!(
+                                stream,
+                                "{} {} {} {} {} {} c",
+                                fmt_num(tx(*x1)),
+                                fmt_num(ty(*y1)),
+                                fmt_num(tx(*x2)),
+                                fmt_num(ty(*y2)),
+                                fmt_num(tx(*x3)),
+                                fmt_num(ty(*y3))
+                            );
+                        }
+                        PathOp::Close => stream.push_str("h\n"),
+                    }
                 }
-            }
-            if let Some(fc) = fill {
-                let _ = writeln!(stream, "{} rg", fmt_color(*fc));
-            }
-            if let Some((sc, sw, dash)) = stroke {
-                let _ = write!(stream, "{} RG {} w", fmt_color(*sc), fmt_num(*sw));
-                if let Some(d) = dash {
+            };
+            let emit_clip = |stream: &mut String| {
+                if let Some([cx, cy, cw, ch]) = clip {
+                    if *cw > 0.0 && *ch > 0.0 {
+                        let _ = writeln!(
+                            stream,
+                            "{} {} {} {} re W n",
+                            fmt_num(tx(*cx)),
+                            fmt_num(ty(*cy + *ch)),
+                            fmt_num(*cw),
+                            fmt_num(*ch)
+                        );
+                    }
+                }
+            };
+            let emit_stroke_state = |stream: &mut String, st: &crate::layout::PathStroke| {
+                let _ = write!(stream, "{} RG {} w", fmt_color(st.color), fmt_num(st.width));
+                if st.linecap != 0 {
+                    let _ = write!(stream, " {} J", st.linecap.min(2));
+                }
+                if st.linejoin != 0 {
+                    let _ = write!(stream, " {} j", st.linejoin.min(2));
+                }
+                if let Some(d) = &st.dash {
                     if !d.is_empty() {
                         stream.push_str(" [");
                         for (idx, v) in d.iter().enumerate() {
@@ -935,40 +977,76 @@ fn render_item(
                     }
                 }
                 stream.push('\n');
-            }
-            for op in ops {
-                match op {
-                    PathOp::MoveTo(x, y) => {
-                        let _ = writeln!(stream, "{} {} m", fmt_num(tx(*x)), fmt_num(ty(*y)));
-                    }
-                    PathOp::LineTo(x, y) => {
-                        let _ = writeln!(stream, "{} {} l", fmt_num(tx(*x)), fmt_num(ty(*y)));
-                    }
-                    PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
-                        let _ = writeln!(
-                            stream,
-                            "{} {} {} {} {} {} c",
-                            fmt_num(tx(*x1)),
-                            fmt_num(ty(*y1)),
-                            fmt_num(tx(*x2)),
-                            fmt_num(ty(*y2)),
-                            fmt_num(tx(*x3)),
-                            fmt_num(ty(*y3))
-                        );
-                    }
-                    PathOp::Close => stream.push_str("h\n"),
-                }
-            }
-            let paint_op = match (fill.is_some(), stroke.is_some(), *fill_even_odd) {
-                (true, true, true) => "B*",
-                (true, true, false) => "B",
-                (true, false, true) => "f*",
-                (true, false, false) => "f",
-                (false, true, _) => "S",
-                (false, false, _) => "n",
             };
-            let _ = writeln!(stream, "{paint_op} Q");
-            *vector_ops += 1;
+
+            if has_grad {
+                let sh_idx = *shading_cursor;
+                *shading_cursor += 1;
+                stream.push_str("q\n");
+                emit_clip(stream);
+                let eff_fa = (cur_alpha * fill_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                if eff_fa < 1.0 - 1e-4 {
+                    let key = (alpha_key(eff_fa), alpha_key(cur_alpha));
+                    if let Some(&gs_idx) = gs_map.get(&key) {
+                        let _ = writeln!(stream, "/GS{gs_idx} gs");
+                    }
+                }
+                emit_ops(stream);
+                let clip_op = if *fill_even_odd { "W*" } else { "W" };
+                let _ = writeln!(stream, "{clip_op} n /Sh{sh_idx} sh Q");
+                *vector_ops += 1;
+                if let Some(st) = stroke {
+                    stream.push_str("q\n");
+                    emit_clip(stream);
+                    let eff_sa = (cur_alpha * st.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    if eff_sa < 1.0 - 1e-4 {
+                        let key = (alpha_key(cur_alpha), alpha_key(eff_sa));
+                        if let Some(&gs_idx) = gs_map.get(&key) {
+                            let _ = writeln!(stream, "/GS{gs_idx} gs");
+                        }
+                    }
+                    emit_stroke_state(stream, st);
+                    emit_ops(stream);
+                    stream.push_str("S Q\n");
+                    *vector_ops += 1;
+                }
+            } else {
+                stream.push_str("q\n");
+                emit_clip(stream);
+                let eff_fa = if fill.is_some() {
+                    (cur_alpha * fill_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                } else {
+                    cur_alpha
+                };
+                let eff_sa = if let Some(st) = stroke {
+                    (cur_alpha * st.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                } else {
+                    cur_alpha
+                };
+                if eff_fa < 1.0 - 1e-4 || eff_sa < 1.0 - 1e-4 {
+                    let key = (alpha_key(eff_fa), alpha_key(eff_sa));
+                    if let Some(&gs_idx) = gs_map.get(&key) {
+                        let _ = writeln!(stream, "/GS{gs_idx} gs");
+                    }
+                }
+                if let Some(fc) = fill {
+                    let _ = writeln!(stream, "{} rg", fmt_color(*fc));
+                }
+                if let Some(st) = stroke {
+                    emit_stroke_state(stream, st);
+                }
+                emit_ops(stream);
+                let paint_op = match (fill.is_some(), stroke.is_some(), *fill_even_odd) {
+                    (true, true, true) => "B*",
+                    (true, true, false) => "B",
+                    (true, false, true) => "f*",
+                    (true, false, false) => "f",
+                    (false, true, _) => "S",
+                    (false, false, _) => "n",
+                };
+                let _ = writeln!(stream, "{paint_op} Q");
+                *vector_ops += 1;
+            }
         }
         Item::Image {
             x,
@@ -1122,7 +1200,7 @@ fn render_item(
                     0.0
                 };
                 let ak = alpha_key(layer_alpha);
-                if let Some(&gs_idx) = gs_map.get(&ak) {
+                if let Some(&gs_idx) = gs_map.get(&(ak, ak)) {
                     let _ = writeln!(stream, "q /GS{gs_idx} gs {} rg", fmt_color(shadow.color));
                     push_round_rect_path(stream, tx(lx), ty(ly + lh), lw, lh, lr);
                     stream.push_str("f Q\n");
@@ -1136,7 +1214,7 @@ fn render_item(
             stream.push('q');
             if eff_alpha < 1.0 - 1e-4 {
                 let ak = alpha_key(eff_alpha);
-                if let Some(&gs_idx) = gs_map.get(&ak) {
+                if let Some(&gs_idx) = gs_map.get(&(ak, ak)) {
                     let _ = write!(stream, " /GS{gs_idx} gs");
                 }
             }
@@ -1248,8 +1326,51 @@ pub fn write_pdf_full(
     pdfa3: bool,
     emit_bookmarks: bool,
 ) -> Result<WrittenPdf, RenderError> {
-    let origin_x = geom.origin_x_pt();
-    let origin_y_top = geom.origin_y_top_pt();
+    let page_count = pages.len().max(1);
+    let geoms = vec![geom; page_count];
+    write_pdf_per_page(
+        pages,
+        margin_items,
+        images,
+        fonts,
+        &geoms,
+        meta,
+        attachments,
+        pdfa3,
+        emit_bookmarks,
+        1.0,
+    )
+}
+
+/// Serialize laid-out pages with per-page [`PageGeometry`] (for named `@page` rules,
+/// `@page :first`/`:left`/`:right`, and mixed portrait/landscape documents) and optional
+/// uniform content `scale`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdf_per_page(
+    pages: &[Vec<Item>],
+    margin_items: &[Vec<Item>],
+    images: &[DecodedImage],
+    fonts: &FontRegistry,
+    page_geoms: &[PageGeometry],
+    meta: &PdfMetadata,
+    attachments: &[Attachment],
+    pdfa3: bool,
+    emit_bookmarks: bool,
+    scale: f64,
+) -> Result<WrittenPdf, RenderError> {
+    let fallback_geom = page_geoms.first().copied().unwrap_or(PageGeometry {
+        width_pt: 595.28,
+        height_pt: 841.89,
+        margin_pt: [28.35; 4],
+    });
+    let geom_at =
+        |i: usize| -> PageGeometry { page_geoms.get(i).copied().unwrap_or(fallback_geom) };
+    let eff_scale = if scale.is_finite() && scale > 0.05 {
+        scale
+    } else {
+        1.0
+    };
+    let has_scale = (eff_scale - 1.0).abs() > 1e-4;
     let page_count = pages.len().max(1);
 
     // 1. Collect all used font refs, per-font used GID->char maps, used images,
@@ -1258,25 +1379,30 @@ pub fn write_pdf_full(
     let mut used_fonts: BTreeSet<PdfFontRef> = BTreeSet::new();
     let mut used_gids: BTreeMap<PdfFontRef, BTreeMap<u16, char>> = BTreeMap::new();
     let mut used_images: BTreeSet<usize> = BTreeSet::new();
-    let mut used_alphas: BTreeSet<u16> = BTreeSet::new();
+    let mut used_alphas: BTreeSet<(u16, u16)> = BTreeSet::new();
     let mut shading_dicts: Vec<String> = Vec::new();
     let mut anchors: BTreeMap<String, (usize, f64)> = BTreeMap::new();
     let mut raw_bookmarks: Vec<(u8, String, usize, f64)> = Vec::new();
 
     for i in 0..page_count {
-        let slices: [(&[Item], f64, f64); 2] = [
+        let pg = geom_at(i);
+        let origin_x = pg.origin_x_pt();
+        let origin_y_top = pg.origin_y_top_pt();
+        let slices: [(&[Item], f64, f64, f64); 2] = [
             (
                 pages.get(i).map_or(&[][..], Vec::as_slice),
                 origin_x,
                 origin_y_top,
+                eff_scale,
             ),
             (
                 margin_items.get(i).map_or(&[][..], Vec::as_slice),
                 0.0,
-                geom.height_pt,
+                pg.height_pt,
+                1.0,
             ),
         ];
-        for (items, ox, oy) in slices {
+        for (items, ox, oy, sc) in slices {
             let mut alpha_stack: Vec<f64> = Vec::new();
             for item in items {
                 let cur_alpha = alpha_stack.last().copied().unwrap_or(1.0);
@@ -1315,12 +1441,62 @@ pub fn write_pdf_full(
                             stops,
                         ));
                     }
+                    Item::Path {
+                        ops,
+                        fill,
+                        fill_opacity,
+                        fill_gradient,
+                        stroke,
+                        ..
+                    } if !ops.is_empty() => {
+                        let has_grad = fill_gradient.as_ref().is_some_and(|pg| pg.stops.len() >= 2);
+                        if let Some(pg) = fill_gradient {
+                            if pg.stops.len() >= 2 {
+                                shading_dicts.push(build_axial_shading_dict(
+                                    ox + pg.x0,
+                                    oy - pg.y0,
+                                    ox + pg.x1,
+                                    oy - pg.y1,
+                                    &pg.stops,
+                                ));
+                                let eff_fa =
+                                    (cur_alpha * fill_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                                if eff_fa < 1.0 - 1e-4 {
+                                    used_alphas.insert((alpha_key(eff_fa), alpha_key(cur_alpha)));
+                                }
+                                if let Some(st) = stroke {
+                                    let eff_sa =
+                                        (cur_alpha * st.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                                    if eff_sa < 1.0 - 1e-4 {
+                                        used_alphas
+                                            .insert((alpha_key(cur_alpha), alpha_key(eff_sa)));
+                                    }
+                                }
+                            }
+                        }
+                        if !has_grad && (fill.is_some() || stroke.is_some()) {
+                            let eff_fa = if fill.is_some() {
+                                (cur_alpha * fill_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                            } else {
+                                cur_alpha
+                            };
+                            let eff_sa = if let Some(st) = stroke {
+                                (cur_alpha * st.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                            } else {
+                                cur_alpha
+                            };
+                            if eff_fa < 1.0 - 1e-4 || eff_sa < 1.0 - 1e-4 {
+                                used_alphas.insert((alpha_key(eff_fa), alpha_key(eff_sa)));
+                            }
+                        }
+                    }
                     Item::BoxShadow { w, h, shadow, .. }
                         if *w > 0.0 && *h > 0.0 && !shadow.inset =>
                     {
                         for (_, layer_alpha) in shadow_layers(shadow, cur_alpha) {
                             if layer_alpha > 0.001 {
-                                used_alphas.insert(alpha_key(layer_alpha));
+                                let ak = alpha_key(layer_alpha);
+                                used_alphas.insert((ak, ak));
                             }
                         }
                     }
@@ -1328,7 +1504,8 @@ pub fn write_pdf_full(
                         let eff = (cur_alpha * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
                         alpha_stack.push(eff);
                         if eff < 1.0 - 1e-4 {
-                            used_alphas.insert(alpha_key(eff));
+                            let ak = alpha_key(eff);
+                            used_alphas.insert((ak, ak));
                         }
                     }
                     Item::PushClip { .. } => {
@@ -1338,11 +1515,11 @@ pub fn write_pdf_full(
                         alpha_stack.pop();
                     }
                     Item::Anchor { id, y } => {
-                        let pdf_y = (oy - *y).clamp(0.0, geom.height_pt);
+                        let pdf_y = (oy - *y * sc).clamp(0.0, pg.height_pt);
                         anchors.entry(id.clone()).or_insert((i, pdf_y));
                     }
                     Item::Bookmark { level, title, y } if emit_bookmarks && !title.is_empty() => {
-                        let pdf_y = (oy - *y).clamp(0.0, geom.height_pt);
+                        let pdf_y = (oy - *y * sc).clamp(0.0, pg.height_pt);
                         raw_bookmarks.push((*level, title.clone(), i, pdf_y));
                     }
                     _ => {}
@@ -1381,8 +1558,8 @@ pub fn write_pdf_full(
         image_map.insert(img_id, idx);
     }
 
-    let alpha_list: Vec<u16> = used_alphas.into_iter().collect();
-    let mut gs_map: BTreeMap<u16, usize> = BTreeMap::new();
+    let alpha_list: Vec<(u16, u16)> = used_alphas.into_iter().collect();
+    let mut gs_map: BTreeMap<(u16, u16), usize> = BTreeMap::new();
     for (idx, &ak) in alpha_list.iter().enumerate() {
         gs_map.insert(ak, idx);
     }
@@ -1450,7 +1627,7 @@ pub fn write_pdf_full(
         });
     }
 
-    let mut gs_obj_ids: Vec<(u16, usize)> = Vec::with_capacity(alpha_list.len());
+    let mut gs_obj_ids: Vec<((u16, u16), usize)> = Vec::with_capacity(alpha_list.len());
     for &ak in &alpha_list {
         gs_obj_ids.push((ak, next_id));
         next_id += 1;
@@ -1465,6 +1642,9 @@ pub fn write_pdf_full(
     // Collect per-page interactive URI and internal `#id` link annotations in PDF coordinates.
     let mut page_links: Vec<Vec<([f64; 4], LinkTarget)>> = Vec::with_capacity(page_count);
     for i in 0..page_count {
+        let pg = geom_at(i);
+        let origin_x = pg.origin_x_pt();
+        let origin_y_top = pg.origin_y_top_pt();
         let mut links = Vec::new();
         if let Some(items) = pages.get(i) {
             for item in items {
@@ -1475,10 +1655,10 @@ pub fn write_pdf_full(
                             LinkTarget::Internal(id) => anchors.contains_key(id),
                         };
                         if keep {
-                            let x0 = origin_x + *x;
-                            let y0 = origin_y_top - (*y + *h);
-                            let x1 = origin_x + *x + *w;
-                            let y1 = origin_y_top - *y;
+                            let x0 = origin_x + *x * eff_scale;
+                            let y0 = origin_y_top - (*y + *h) * eff_scale;
+                            let x1 = origin_x + (*x + *w) * eff_scale;
+                            let y1 = origin_y_top - *y * eff_scale;
                             links.push(([x0, y0, x1, y1], target.clone()));
                         }
                     }
@@ -1873,9 +2053,10 @@ pub fn write_pdf_full(
     }
 
     // ExtGState (/ExtGState) for opacity & soft box-shadow alpha
-    for &(ak, oid) in &gs_obj_ids {
-        let a = fmt_num(f64::from(ak) / 1000.0);
-        let gs = format!("<< /Type /ExtGState /ca {a} /CA {a} >>");
+    for &((fa, sa), oid) in &gs_obj_ids {
+        let fa_s = fmt_num(f64::from(fa) / 1000.0);
+        let sa_s = fmt_num(f64::from(sa) / 1000.0);
+        let gs = format!("<< /Type /ExtGState /ca {fa_s} /CA {sa_s} >>");
         write_obj(oid, gs.as_bytes());
     }
 
@@ -1887,15 +2068,24 @@ pub fn write_pdf_full(
     // Pages + content streams
     let mut total_vector_ops = 0usize;
     let mut shading_cursor = 0usize;
-    let media_box = format!(
-        "[0 0 {} {}]",
-        fmt_num(geom.width_pt),
-        fmt_num(geom.height_pt)
-    );
 
     for (i, po) in page_objs.iter().enumerate() {
+        let pg = geom_at(i);
+        let origin_x = pg.origin_x_pt();
+        let origin_y_top = pg.origin_y_top_pt();
+        let media_box = format!("[0 0 {} {}]", fmt_num(pg.width_pt), fmt_num(pg.height_pt));
         let mut stream = String::with_capacity(1024);
         if let Some(items) = pages.get(i) {
+            if has_scale {
+                let _ = writeln!(
+                    stream,
+                    "q {} 0 0 {} {} {} cm",
+                    fmt_num(eff_scale),
+                    fmt_num(eff_scale),
+                    fmt_num(origin_x * (1.0 - eff_scale)),
+                    fmt_num(origin_y_top * (1.0 - eff_scale))
+                );
+            }
             let mut alpha_stack = Vec::new();
             for item in items {
                 render_item(
@@ -1913,6 +2103,9 @@ pub fn write_pdf_full(
                     &mut total_vector_ops,
                 );
             }
+            if has_scale {
+                stream.push_str("Q\n");
+            }
         }
         if let Some(mitems) = margin_items.get(i) {
             let mut alpha_stack = Vec::new();
@@ -1921,7 +2114,7 @@ pub fn write_pdf_full(
                     &mut stream,
                     item,
                     0.0,
-                    geom.height_pt,
+                    pg.height_pt,
                     fonts,
                     &font_map,
                     &font_remaps,
@@ -1976,10 +2169,8 @@ pub fn write_pdf_full(
                         )
                     }
                     LinkTarget::Internal(anchor_id) => {
-                        let (target_page_idx, target_y) = anchors
-                            .get(anchor_id)
-                            .copied()
-                            .unwrap_or((0, geom.height_pt));
+                        let (target_page_idx, target_y) =
+                            anchors.get(anchor_id).copied().unwrap_or((0, pg.height_pt));
                         let target_page_obj = page_objs
                             .get(target_page_idx)
                             .map_or(po.page_id, |p| p.page_id);
