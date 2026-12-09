@@ -99,6 +99,10 @@ pub struct RenderOptions {
     /// Optional embedded file attachments (e.g. Factur-X / ZUGFeRD XML, CSV).
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Emit ISO 19005-3 PDF/A-3b compliant output (XMP Metadata, sRGB ICC OutputIntent,
+    /// `/MarkInfo`, deterministic `/ID`, `/AFRelationship`, and 100% embedded fonts).
+    #[serde(default)]
+    pub pdfa3: bool,
 }
 
 impl Default for RenderOptions {
@@ -116,6 +120,7 @@ impl Default for RenderOptions {
             font_dir: None,
             base_dir: None,
             attachments: Vec::new(),
+            pdfa3: false,
         }
     }
 }
@@ -578,7 +583,7 @@ pub fn render_html_to_pdf_with_cache(
     let styles = style::compute_all_with_fonts(&doc, &sheet, &custom_families);
 
     let mut engine = LayoutEngine::new(&doc, &styles, &fonts, opts.base_dir.as_deref());
-    let slices = engine.layout_root(geom.content_width());
+    let slices = engine.layout_root_sized(geom.content_width(), geom.content_height());
     let mut paged = engine.paginate(&slices, geom.content_height());
     if paged.pages.is_empty() {
         paged.pages.push(Vec::new());
@@ -593,7 +598,7 @@ pub fn render_html_to_pdf_with_cache(
         subject: doc.meta.subject.clone(),
         keywords: doc.meta.keywords.clone(),
     };
-    let written = pdf::write_pdf(
+    let written = pdf::write_pdf_with_options(
         &paged.pages,
         &margin_items,
         &engine.images,
@@ -601,7 +606,8 @@ pub fn render_html_to_pdf_with_cache(
         geom,
         &meta,
         &opts.attachments,
-    );
+        opts.pdfa3,
+    )?;
 
     Ok(PdfArtifact {
         bytes: written.bytes,
@@ -923,12 +929,14 @@ mod tests {
                     mime_type: "application/xml".to_string(),
                     description: Some("Factur-X e-invoice XML payload".to_string()),
                     data: xml.to_vec(),
+                    relationship: None,
                 },
                 Attachment {
                     filename: "lines.csv".to_string(),
                     mime_type: "text/csv".to_string(),
                     description: None,
                     data: csv.to_vec(),
+                    relationship: None,
                 },
             ],
             ..RenderOptions::default()
@@ -990,8 +998,215 @@ mod tests {
         assert!(lossy.contains("Mono") || lossy.contains("BrandCustomFont"));
     }
 
+    #[test]
+    fn emits_pdf_a3b_with_xmp_icc_af_id_and_embedded_fonts() {
+        let reg = FontRegistry::system_default();
+        let key = FontKey {
+            family: Family::Sans,
+            bold: false,
+            italic: false,
+        };
+        if !reg.has_ttf(key) {
+            return;
+        }
+        let xml = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><CrossIndustryInvoice><ID>INV-PDFA3</ID></CrossIndustryInvoice>";
+        let html = r#"<!doctype html><html><head><meta charset="utf-8">
+            <title>PDF/A-3b Factur-X Invoice</title>
+            <meta name="author" content="Acme EU SAS">
+            <meta name="subject" content="EN 16931 Invoice">
+            <meta name="keywords" content="pdfa3, factur-x">
+            <style>@page { size: A4; margin: 16mm; } body { font-family: sans-serif; font-size: 10pt; }</style>
+            </head><body><h1>Facture #INV-PDFA3</h1><p>Montant TTC : 1 200,00 €</p></body></html>"#;
+        let opts = RenderOptions {
+            pdfa3: true,
+            attachments: vec![Attachment {
+                filename: "factur-x.xml".to_string(),
+                mime_type: "application/xml".to_string(),
+                description: Some("Factur-X EN 16931 XML".to_string()),
+                data: xml.to_vec(),
+                relationship: Some("Alternative".to_string()),
+            }],
+            ..RenderOptions::default()
+        };
+        let art1 = must_render(html, &opts);
+        let art2 = must_render(html, &opts);
+        assert_eq!(
+            art1.bytes, art2.bytes,
+            "PDF/A-3b output must be deterministic"
+        );
+
+        let info = match inspect_pdf(&art1.bytes) {
+            Ok(i) => i,
+            Err(e) => panic!("inspect failed: {e}"),
+        };
+        assert!(info.has_xref && info.has_eof);
+        assert!(info.has_xmp_metadata);
+        assert!(info.has_output_intent);
+        assert!(info.has_trailer_id);
+        assert_eq!(info.unembedded_font_count, 0);
+        assert_eq!(info.attachment_count, 1);
+
+        let lossy = String::from_utf8_lossy(&art1.bytes);
+        assert!(lossy.contains("/Type /Metadata /Subtype /XML"));
+        assert!(lossy.contains("<pdfaid:part>3</pdfaid:part>"));
+        assert!(lossy.contains("<pdfaid:conformance>B</pdfaid:conformance>"));
+        assert!(lossy.contains("pdfaExtension:schemas"));
+        assert!(lossy.contains("<fx:DocumentFileName>factur-x.xml</fx:DocumentFileName>"));
+        assert!(lossy.contains("/OutputIntents"));
+        assert!(lossy.contains("/S /GTS_PDFA1"));
+        assert!(lossy.contains("/OutputConditionIdentifier (sRGB)"));
+        assert!(lossy.contains("/MarkInfo << /Marked true >>"));
+        assert!(lossy.contains("/AFRelationship /Alternative"));
+        assert!(lossy.contains("/ID [<"));
+
+        // Verify PDF/A-3b strictly rejects unembedded Type1 fonts when no TTF is loaded.
+        let empty = FontRegistry::empty();
+        let res = pdf::write_pdf_with_options(
+            &[vec![Item::Text {
+                x: 0.0,
+                y: 12.0,
+                font: key,
+                size: 10.0,
+                color: Color::BLACK,
+                text: "No TTF".to_string(),
+            }]],
+            &[],
+            &[],
+            &empty,
+            PageGeometry {
+                width_pt: 595.28,
+                height_pt: 841.89,
+                margin_pt: [28.35; 4],
+            },
+            &PdfMetadata::default(),
+            &[],
+            true,
+        );
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn renders_pass3_css_fixed_rowspan_gradients_shadows_transforms_opacity_clip_and_anchors() {
+        let html = r##"<!doctype html><html><head><meta charset="utf-8"><style>
+            @page { size: A4; margin: 16mm; }
+            body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; }
+            .fixed-hdr { position: fixed; top: 0; left: 0; right: 0; height: 18pt; background: #f1f5f9; }
+            .banner {
+                background: linear-gradient(135deg, #0f172a 0%, #2563eb 50%, #0ea5e9 100%);
+                color: #fff; padding: 12pt; border-radius: 6pt;
+                box-shadow: 0 3pt 8pt rgba(15, 23, 42, 0.16);
+                margin-top: 24pt;
+            }
+            .watermark {
+                position: fixed; top: 300pt; left: 80pt;
+                opacity: 0.18; transform: rotate(-35deg) scale(1.1);
+                font-size: 40pt; color: #dc2626;
+            }
+            .clipped { width: 160pt; height: 24pt; overflow: hidden; border-radius: 6pt; border: 1px solid #334155; }
+            table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10pt; }
+            th, td { border: 1px solid #94a3b8; padding: 4pt 6pt; }
+            .pb { page-break-before: always; padding-top: 24pt; }
+        </style></head><body>
+            <div class="fixed-hdr">RUNNING-FIXED-HDR</div>
+            <div class="watermark">DRAFT</div>
+            <div class="banner"><h1>Executive Summary</h1><p><a href="#sec-2">Jump to Section 2</a></p></div>
+            <div class="clipped"><p style="width:320pt;">Wide clipped inner text</p></div>
+            <table>
+                <thead><tr><th rowspan="2">Group</th><th colspan="2">Values</th></tr><tr><th>H1</th><th>H2</th></tr></thead>
+                <tbody>
+                    <tr><td rowspan="2">Core</td><td>100</td><td>200</td></tr>
+                    <tr><td>150</td><td>250</td></tr>
+                </tbody>
+            </table>
+            <div class="pb" id="sec-2"><h2>Section 2 Target</h2><p>Page 2 content</p></div>
+            <div class="pb"><h2>Section 3</h2><p>Page 3 content</p></div>
+        </body></html>"##;
+
+        let art = must_render(html, &RenderOptions::default());
+        assert_eq!(art.page_count, 3);
+        assert_eq!(art.extracted_text.matches("RUNNING-FIXED-HDR").count(), 3);
+        assert_eq!(art.extracted_text.matches("DRAFT").count(), 3);
+
+        let info = match inspect_pdf(&art.bytes) {
+            Ok(i) => i,
+            Err(e) => panic!("inspect failed: {e}"),
+        };
+        assert!(info.has_xref && info.has_eof);
+        assert!(info.shading_count >= 1, "expected Type 2 axial shading");
+        assert!(
+            info.extgstate_count >= 2,
+            "expected ExtGState for opacity & box-shadow"
+        );
+        assert!(
+            info.internal_link_count >= 1,
+            "expected internal /Dest anchor link"
+        );
+
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("/ShadingType 2"));
+        assert!(lossy.contains("/FunctionType 3"));
+        assert!(lossy.contains("/Sh0 sh"));
+        assert!(lossy.contains("/ca 0.18"));
+        assert!(lossy.contains("cm"));
+        assert!(lossy.contains("W n"));
+        assert!(lossy.contains("/Dest ["));
+    }
+
+    #[test]
+    fn ttf_gpos_or_kern_kerning_applies_to_classic_pairs() {
+        let reg = FontRegistry::system_default();
+        let key = FontKey {
+            family: Family::Sans,
+            bold: false,
+            italic: false,
+        };
+        if let Some(tf) = reg.get(ttf::PdfFontRef::Primary(key)) {
+            if let (Some(a), Some(v)) = (tf.glyph_id('A'), tf.glyph_id('V')) {
+                let k = tf.kern_1000(a, v);
+                assert!(
+                    k < 0.0,
+                    "expected negative kerning for 'AV' in {}, got {k}",
+                    tf.postscript_name
+                );
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn arbitrary_pass3_css_features_never_panic(
+            angle in -720i32..720i32,
+            opacity in -1.0f64..2.0f64,
+            rot in -360i32..360i32,
+            scale in -3.0f64..3.0f64,
+            rowspan in 0usize..6usize,
+            colspan in 0usize..5usize,
+            blur in 0u32..30u32,
+            anchor in "[a-zA-Z0-9_-]{1,16}",
+        ) {
+            let html = format!(
+                "<!doctype html><html><head><style>\
+                 .f {{ position: fixed; top: 0; left: 0; opacity: {opacity}; transform: rotate({rot}deg) scale({scale}); }}\
+                 .g {{ background: linear-gradient({angle}deg, #112233, #445566 50%, #778899); box-shadow: 2pt 3pt {blur}pt rgba(0,0,0,0.2); overflow: hidden; border-radius: 6pt; }}\
+                 table {{ width: 100%; table-layout: fixed; border-collapse: collapse; }}\
+                 </style></head><body>\
+                 <div class=\"f\">Fixed</div>\
+                 <div class=\"g\"><a href=\"#{anchor}\">Link</a></div>\
+                 <table><tr><td rowspan=\"{rowspan}\" colspan=\"{colspan}\">A</td><td>B</td></tr><tr><td>C</td></tr></table>\
+                 <div id=\"{anchor}\">Target</div>\
+                 </body></html>"
+            );
+            let art = must_render(&html, &RenderOptions::default());
+            prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+            prop_assert!(art.page_count >= 1);
+            let info = inspect_pdf(&art.bytes);
+            prop_assert!(info.is_ok());
+            if let Ok(info) = info {
+                prop_assert!(info.has_xref && info.has_eof);
+            }
+        }
 
         #[test]
         fn arbitrary_links_metadata_and_attachments_never_panic(
@@ -1015,6 +1230,7 @@ mod tests {
                     mime_type: mime,
                     description: Some(meta_val),
                     data: payload,
+                    relationship: None,
                 }],
                 ..RenderOptions::default()
             };

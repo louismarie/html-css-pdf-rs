@@ -159,6 +159,70 @@ pub fn split_components(v: &str) -> Vec<String> {
     out
 }
 
+/// Split a value on top-level commas (outside parentheses and quotes).
+pub fn split_commas(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for ch in v.chars() {
+        if let Some(q) = quote {
+            cur.push(ch);
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                cur.push(ch);
+            }
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth <= 0 => {
+                out.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() || !out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Parse a CSS angle (`deg`, `rad`, `grad`, `turn`, or `0`) into degrees.
+pub fn parse_angle_deg(v: &str) -> Option<f64> {
+    let s = v.trim().to_ascii_lowercase();
+    if s == "0" {
+        return Some(0.0);
+    }
+    if let Some(n) = s.strip_suffix("deg") {
+        let val: f64 = n.trim().parse().ok()?;
+        return val.is_finite().then_some(val);
+    }
+    if let Some(n) = s.strip_suffix("rad") {
+        let val: f64 = n.trim().parse().ok()?;
+        return val.is_finite().then_some(val.to_degrees());
+    }
+    if let Some(n) = s.strip_suffix("grad") {
+        let val: f64 = n.trim().parse().ok()?;
+        return val.is_finite().then_some(val * 0.9);
+    }
+    if let Some(n) = s.strip_suffix("turn") {
+        let val: f64 = n.trim().parse().ok()?;
+        return val.is_finite().then_some(val * 360.0);
+    }
+    None
+}
+
 fn hex_digit(c: u8) -> Option<u8> {
     (c as char).to_digit(16).and_then(|d| u8::try_from(d).ok())
 }
@@ -222,14 +286,15 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> Color {
     }
 }
 
-/// Parse a CSS color. `None` = invalid; `Some(None)` = transparent.
-pub fn parse_color(v: &str, current: Color) -> Option<Option<Color>> {
+/// Parse a CSS color preserving its alpha channel in `0.0..=1.0`.
+/// `None` = invalid; `Some(None)` = fully transparent (`alpha == 0`).
+pub fn parse_color_alpha(v: &str, current: Color) -> Option<Option<(Color, f64)>> {
     let v = v.trim().to_ascii_lowercase();
     if v == "transparent" {
         return Some(None);
     }
     if v == "currentcolor" {
-        return Some(Some(current));
+        return Some(Some((current, 1.0)));
     }
     if let Some(hex) = v.strip_prefix('#') {
         let b = hex.as_bytes();
@@ -257,7 +322,7 @@ pub fn parse_color(v: &str, current: Color) -> Option<Option<Color>> {
         if a == 0 {
             return Some(None);
         }
-        return Some(Some(c.with_alpha_on_white(f64::from(a) / 255.0)));
+        return Some(Some((c, f64::from(a) / 255.0)));
     }
     if let Some(open) = v.find('(') {
         let func = v.get(..open).unwrap_or("").trim();
@@ -296,9 +361,14 @@ pub fn parse_color(v: &str, current: Color) -> Option<Option<Color>> {
         if alpha <= 0.0 {
             return Some(None);
         }
-        return Some(Some(c.with_alpha_on_white(alpha)));
+        return Some(Some((c, alpha)));
     }
-    named_color(&v).map(Some)
+    named_color(&v).map(|c| Some((c, 1.0)))
+}
+
+/// Parse a CSS color (alpha pre-composited onto white). `None` = invalid; `Some(None)` = transparent.
+pub fn parse_color(v: &str, current: Color) -> Option<Option<Color>> {
+    parse_color_alpha(v, current).map(|opt| opt.map(|(c, a)| c.with_alpha_on_white(a)))
 }
 
 fn named_color(name: &str) -> Option<Color> {

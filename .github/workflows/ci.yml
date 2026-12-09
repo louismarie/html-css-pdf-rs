@@ -18,6 +18,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Ensure TrueType fonts for PDF/A-3b & subsetting tests
+        run: |
+          if [ ! -d /usr/share/fonts/truetype/liberation ] && [ ! -d /usr/share/fonts/truetype/dejavu ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-liberation
+          fi
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy strict check

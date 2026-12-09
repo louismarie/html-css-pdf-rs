@@ -62,6 +62,10 @@ enum Command {
         /// MIME type for each --attach file (e.g. application/xml, text/csv; inferred if omitted)
         #[arg(long = "attach-mime")]
         attach_mime: Vec<String>,
+
+        /// Emit ISO 19005-3 PDF/A-3b compliant output (XMP Metadata, sRGB ICC OutputIntent, /MarkInfo, /ID, 100% embedded fonts)
+        #[arg(long = "pdfa3")]
+        pdfa3: bool,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -127,6 +131,7 @@ fn load_attachments(paths: &[PathBuf], mimes: &[String]) -> Result<Vec<Attachmen
             mime_type,
             description: None,
             data,
+            relationship: None,
         });
     }
     Ok(out)
@@ -139,6 +144,7 @@ fn build_options(
     font_dir: Option<PathBuf>,
     base_dir: Option<PathBuf>,
     attachments: Vec<Attachment>,
+    pdfa3: bool,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -165,6 +171,7 @@ fn build_options(
     opts.font_dir = font_dir;
     opts.base_dir = base_dir;
     opts.attachments = attachments;
+    opts.pdfa3 = pdfa3;
 
     Ok(opts)
 }
@@ -188,6 +195,7 @@ fn run(cli: Cli) -> Result<(), String> {
             font_dir,
             attach,
             attach_mime,
+            pdfa3,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -213,6 +221,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 font_dir,
                 base_dir,
                 attachments,
+                pdfa3,
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -275,8 +284,18 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("Fonts:      {}", info.font_count);
                 println!("Vector ops: {}", info.vector_op_count);
                 println!("Text ops:   {}", info.text_op_count);
-                println!("Links:      {}", info.link_count);
+                println!(
+                    "Links:      {} ({} internal)",
+                    info.link_count, info.internal_link_count
+                );
                 println!("Attached:   {}", info.attachment_count);
+                println!(
+                    "PDF/A-3b:   xmp={} icc={} id={} unembedded_fonts={}",
+                    info.has_xmp_metadata,
+                    info.has_output_intent,
+                    info.has_trailer_id,
+                    info.unembedded_font_count
+                );
                 for (i, mb) in info.media_boxes.iter().enumerate() {
                     println!(
                         "MediaBox[{}]: [{:.2} {:.2} {:.2} {:.2}] ({:.2} x {:.2} pt)",
@@ -319,7 +338,15 @@ mod tests {
 
     #[test]
     fn parses_cli_render_options() {
-        let opts = build_options(Some("Letter"), true, Some("15mm"), None, None, Vec::new());
+        let opts = build_options(
+            Some("Letter"),
+            true,
+            Some("15mm"),
+            None,
+            None,
+            Vec::new(),
+            true,
+        );
         assert!(opts.is_ok());
         if let Ok(o) = opts {
             assert!((o.width_pt - 612.0).abs() < 0.01);
@@ -327,13 +354,23 @@ mod tests {
             assert!(o.landscape);
             assert!(o.override_page_size);
             assert!(o.override_margins);
+            assert!(o.pdfa3);
             assert!((o.margin_pt[0] - 42.5197).abs() < 0.05);
         }
     }
 
     #[test]
     fn rejects_invalid_page_size() {
-        assert!(build_options(Some("TabloidExtra"), false, None, None, None, Vec::new()).is_err());
-        assert!(build_options(None, false, Some("bad"), None, None, Vec::new()).is_err());
+        assert!(build_options(
+            Some("TabloidExtra"),
+            false,
+            None,
+            None,
+            None,
+            Vec::new(),
+            false
+        )
+        .is_err());
+        assert!(build_options(None, false, Some("bad"), None, None, Vec::new(), false).is_err());
     }
 }

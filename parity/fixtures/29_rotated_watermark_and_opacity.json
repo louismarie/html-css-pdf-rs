@@ -1,0 +1,20 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_extgstates": 1,
+  "expected_pdf_strings": [
+    "/ExtGState",
+    "/ca 0.18",
+    "cm"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Confidential Draft Invoice</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.watermark {\n  position: fixed;\n  top: 290pt;\n  left: 70pt;\n  width: 360pt;\n  text-align: center;\n  font-size: 46pt;\n  font-weight: bold;\n  color: #dc2626;\n  opacity: 0.18;\n  transform: rotate(-35deg);\n  border: 4pt solid #dc2626;\n  padding: 10pt 0;\n  border-radius: 8pt;\n}\n.hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 8pt; margin-bottom: 14pt; }\ntable { width: 100%; border-collapse: collapse; margin-top: 12pt; }\nth, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; }\nth { background: #f1f5f9; text-align: left; }\n.num { text-align: right; }\n.badge-paid {\n  display: inline-block;\n  margin-top: 16pt;\n  padding: 6pt 14pt;\n  border: 2pt solid #16a34a;\n  color: #16a34a;\n  font-weight: bold;\n  opacity: 0.75;\n  transform: rotate(-8deg) scale(1.05);\n}\n</style></head><body>\n<div class=\"watermark\">CONFIDENTIAL</div>\n<div class=\"hdr\">\n  <div><h1 style=\"margin:0;font-size:17pt;\">PROFORMA INVOICE #PF-2026-09</h1><p style=\"margin:2pt 0 0 0;color:#475569;\">Internal Review Copy</p></div>\n  <div style=\"text-align:right;\"><p style=\"margin:0;font-weight:bold;\">Date: 2026-12-09</p><p style=\"margin:2pt 0 0 0;color:#475569;\">Status: Draft</p></div>\n</div>\n<p>This quotation is prepared strictly for internal executive review prior to final client distribution.</p>\n<table>\n  <thead><tr><th>Item</th><th>Description</th><th class=\"num\">Qty</th><th class=\"num\">Amount</th></tr></thead>\n  <tbody>\n    <tr><td>SEC-01</td><td>Zero-Trust Document Pipeline Audit</td><td class=\"num\">1</td><td class=\"num\">4 500,00 €</td></tr>\n    <tr><td>SEC-02</td><td>Automated PDF/A-3 Compliance Setup</td><td class=\"num\">1</td><td class=\"num\">2 800,00 €</td></tr>\n    <tr><td colspan=\"3\" style=\"text-align:right;font-weight:bold;\">Total HT</td><td class=\"num\" style=\"font-weight:bold;\">7 300,00 €</td></tr>\n  </tbody>\n</table>\n<div class=\"badge-paid\">VERIFIED DRAFT</div>\n</body></html>",
+  "expected_text_snippets": [
+    "CONFIDENTIAL",
+    "PROFORMA INVOICE #PF-2026-09",
+    "7 300,00 €",
+    "VERIFIED DRAFT"
+  ]
+}

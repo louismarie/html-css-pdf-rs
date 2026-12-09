@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command as SysCommand;
-use std::time::Instant;
+use std::process::{Command as SysCommand, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
@@ -30,6 +35,15 @@ enum Command {
     },
     /// Run 100-render latency + 20-page stress benchmark comparing Chromium vs html-css-pdf-rs
     Bench,
+    /// Boot `html-css-pdf-rs serve` and run a concurrent 200-request Gotenberg multipart load test
+    BenchServer {
+        /// Total number of concurrent HTTP requests to fire
+        #[arg(long, default_value_t = 200)]
+        requests: usize,
+        /// Number of parallel worker threads
+        #[arg(long, default_value_t = 8)]
+        threads: usize,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +66,8 @@ struct FixtureAttachment {
     mime_type: String,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    relationship: Option<String>,
     content_utf8: String,
 }
 
@@ -68,6 +84,8 @@ struct Fixture {
     repeat_header_snippet: Option<String>,
     #[serde(default)]
     skip_oracle_margin_box_text: bool,
+    #[serde(default)]
+    pdfa3: bool,
     html: String,
     #[serde(default)]
     expected_text_snippets: Vec<String>,
@@ -75,6 +93,12 @@ struct Fixture {
     forbidden_text_snippets: Vec<String>,
     #[serde(default)]
     expected_min_links: Option<usize>,
+    #[serde(default)]
+    expected_min_internal_links: Option<usize>,
+    #[serde(default)]
+    expected_min_shadings: Option<usize>,
+    #[serde(default)]
+    expected_min_extgstates: Option<usize>,
     #[serde(default)]
     expected_attachments: Option<usize>,
     #[serde(default)]
@@ -129,6 +153,22 @@ struct OracleSummary {
     total_chromium_ms: f64,
     speedup_factor: f64,
     avg_chromium_peak_rss_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ServerBenchReport {
+    endpoint: String,
+    total_requests: usize,
+    validated_pdfs: usize,
+    threads: usize,
+    total_elapsed_ms: f64,
+    throughput_pdfs_per_sec: f64,
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    mean_ms: f64,
+    pdf_bytes: usize,
+    peak_server_rss_mb: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -380,13 +420,17 @@ fn eval_fixture(
     fixture: &Fixture,
     chromium_bin: Option<&str>,
 ) -> Result<CaseReport, Box<dyn std::error::Error>> {
-    let mut opts = RenderOptions::default();
+    let mut opts = RenderOptions {
+        pdfa3: fixture.pdfa3,
+        ..RenderOptions::default()
+    };
     for att in &fixture.attachments {
         opts.attachments.push(Attachment {
             filename: att.filename.clone(),
             mime_type: att.mime_type.clone(),
             description: att.description.clone(),
             data: att.content_utf8.as_bytes().to_vec(),
+            relationship: att.relationship.clone(),
         });
     }
 
@@ -478,6 +522,47 @@ fn eval_fixture(
             ));
         }
     }
+    if let Some(min_internal) = fixture.expected_min_internal_links {
+        if info.internal_link_count < min_internal {
+            failures.push(format!(
+                "internal_link_count {} < expected_min_internal_links {}",
+                info.internal_link_count, min_internal
+            ));
+        }
+    }
+    if let Some(min_sh) = fixture.expected_min_shadings {
+        if info.shading_count < min_sh {
+            failures.push(format!(
+                "shading_count {} < expected_min_shadings {}",
+                info.shading_count, min_sh
+            ));
+        }
+    }
+    if let Some(min_gs) = fixture.expected_min_extgstates {
+        if info.extgstate_count < min_gs {
+            failures.push(format!(
+                "extgstate_count {} < expected_min_extgstates {}",
+                info.extgstate_count, min_gs
+            ));
+        }
+    }
+    if fixture.pdfa3 {
+        if !info.has_xmp_metadata {
+            failures.push("PDF/A-3b missing XMP /Metadata with pdfaid:part=3".to_string());
+        }
+        if !info.has_output_intent {
+            failures.push("PDF/A-3b missing sRGB /OutputIntents /GTS_PDFA1".to_string());
+        }
+        if !info.has_trailer_id {
+            failures.push("PDF/A-3b missing deterministic trailer /ID".to_string());
+        }
+        if info.unembedded_font_count > 0 {
+            failures.push(format!(
+                "PDF/A-3b has {} unembedded Type1 font(s)",
+                info.unembedded_font_count
+            ));
+        }
+    }
     if let Some(exp_att) = fixture.expected_attachments {
         if info.attachment_count != exp_att {
             failures.push(format!(
@@ -529,11 +614,37 @@ fn eval_fixture(
         };
 
         // Also check pdftotext of Rust PDF contains every expected snippet (whitespace-normalized).
+        // For rotated diagonal text, Poppler pdftotext splits letters onto separate lines in BOTH
+        // Chromium and Rust, so when Chromium's own pdftotext does not contain the contiguous snippet
+        // we verify every non-whitespace character is extracted instead.
         let norm_rust = normalize_tokens(&rust_pdftotext).join(" ");
+        let norm_chrome = normalize_tokens(&chrome_pdftotext).join(" ");
         for snippet in &fixture.expected_text_snippets {
             let norm_snip = normalize_tokens(snippet).join(" ");
             if !norm_rust.contains(&norm_snip) {
-                failures.push(format!("pdftotext(rust.pdf) missing snippet: '{snippet}'"));
+                if norm_chrome.contains(&norm_snip) {
+                    failures.push(format!("pdftotext(rust.pdf) missing snippet: '{snippet}'"));
+                } else {
+                    let mut rust_chars = std::collections::BTreeMap::<char, usize>::new();
+                    for ch in norm_rust.chars().filter(|c| !c.is_whitespace()) {
+                        *rust_chars.entry(ch).or_insert(0) += 1;
+                    }
+                    let mut missing_char = false;
+                    for ch in norm_snip.chars().filter(|c| !c.is_whitespace()) {
+                        match rust_chars.get_mut(&ch) {
+                            Some(cnt) if *cnt > 0 => *cnt -= 1,
+                            _ => {
+                                missing_char = true;
+                                break;
+                            }
+                        }
+                    }
+                    if missing_char {
+                        failures.push(format!(
+                            "pdftotext(rust.pdf) missing characters for rotated snippet: '{snippet}'"
+                        ));
+                    }
+                }
             }
         }
 
@@ -638,6 +749,32 @@ fn write_parity_markdown(report: &ParityReport) -> Result<(), Box<dyn std::error
             os.speedup_factor,
             os.avg_chromium_peak_rss_mb
         ));
+    }
+
+    if let Ok(sb_raw) = fs::read_to_string("parity/bench-server.json") {
+        if let Ok(sb) = serde_json::from_str::<ServerBenchReport>(&sb_raw) {
+            md.push_str(&format!(
+                "\n### Concurrent Gotenberg HTTP Load Benchmark (`html-css-pdf-rs serve`)\n\n\
+                - **Endpoint:** `POST {}` (multipart/form-data A4 B2B invoice)\n\
+                - **Concurrency:** `{} requests` across `{} threads` (`{}/{}` validated PDF 1.7 streams)\n\
+                - **Throughput:** `{:.1} PDFs/sec` (total `{:.1} ms`)\n\
+                - **Latency:** p50 `{:.2} ms` · mean `{:.2} ms` · p95 `{:.2} ms` · p99 `{:.2} ms`\n\
+                - **Output size / Server peak RSS:** `{} bytes` · `{:.1} MB` peak RSS\n",
+                sb.endpoint,
+                sb.total_requests,
+                sb.threads,
+                sb.validated_pdfs,
+                sb.total_requests,
+                sb.throughput_pdfs_per_sec,
+                sb.total_elapsed_ms,
+                sb.p50_ms,
+                sb.mean_ms,
+                sb.p95_ms,
+                sb.p99_ms,
+                sb.pdf_bytes,
+                sb.peak_server_rss_mb
+            ));
+        }
     }
 
     md.push_str("\n| Case | Status | Pages | MediaBox (pt) | Time (us) | Detail |\n|---|---|---:|---|---:|---|\n");
@@ -884,6 +1021,27 @@ fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
         stress_mean_ms / 20.0
     );
 
+    // Also benchmark 50-page catalog stress fixture if present
+    if let Ok(raw50) = fs::read_to_string("parity/fixtures/35_stress_50page_catalog.json") {
+        if let Ok(stress50) = serde_json::from_str::<Fixture>(&raw50) {
+            let t50 = Instant::now();
+            let mut bytes50 = 0usize;
+            for _ in 0..5 {
+                let art = render_html_to_pdf_with_cache(&stress50.html, &opts, &cache)?;
+                bytes50 = art.bytes.len();
+                std::hint::black_box(&art.bytes);
+            }
+            let mean50_ms = (t50.elapsed().as_secs_f64() * 1000.0) / 5.0;
+            println!("\n=== Benchmark 2b: 50-Page Product Catalog Stress (5x mean) ===");
+            println!(
+                "  Rust mean: {:.3} ms ({} bytes, 50 pages -> {:.3} ms/page)",
+                mean50_ms,
+                bytes50,
+                mean50_ms / 50.0
+            );
+        }
+    }
+
     // 3. Process-level comparison: CLI binary vs real headless Chromium (if installed)
     let work_dir = PathBuf::from("parity/tmp/bench");
     let _ = fs::remove_dir_all(&work_dir);
@@ -970,6 +1128,282 @@ fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn send_http(addr: SocketAddr, req: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    let mut s = TcpStream::connect(addr).map_err(|e| format!("connect failed: {e}"))?;
+    let _ = s.set_nodelay(true);
+    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+    s.write_all(req).map_err(|e| format!("write failed: {e}"))?;
+    s.flush().map_err(|e| format!("flush failed: {e}"))?;
+    let mut resp = Vec::with_capacity(40_960);
+    s.read_to_end(&mut resp)
+        .map_err(|e| format!("read failed: {e}"))?;
+    let split = find_subslice(&resp, b"\r\n\r\n")
+        .ok_or_else(|| "missing HTTP response header boundary".to_string())?;
+    let head = String::from_utf8_lossy(resp.get(..split).unwrap_or(b"")).to_string();
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let body = resp.get(split + 4..).unwrap_or(b"").to_vec();
+    Ok((status, head, body))
+}
+
+fn read_process_peak_rss_mb(pid: u32) -> f64 {
+    if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmHWM:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<f64>() {
+                        return kb / 1024.0;
+                    }
+                }
+            }
+        }
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb_str) = rest.split_whitespace().next() {
+                    if let Ok(kb) = kb_str.parse::<f64>() {
+                        return kb / 1024.0;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(out) = SysCommand::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+    {
+        if out.status.success() {
+            if let Ok(kb) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
+                return kb / 1024.0;
+            }
+        }
+    }
+    0.0
+}
+
+fn run_bench_server(
+    total_requests: usize,
+    threads: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bin = PathBuf::from("./target/release/html-css-pdf-rs");
+    if !bin.exists() {
+        return Err(
+            "release binary ./target/release/html-css-pdf-rs not found; run `cargo build --release -p html_css_pdf-cli` first"
+                .into(),
+        );
+    }
+
+    let invoice: Fixture = serde_json::from_str(&fs::read_to_string(
+        "parity/fixtures/01_a4_invoice_table.json",
+    )?)?;
+
+    // Reserve a free ephemeral port cleanly.
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0")?;
+        l.local_addr()?.port()
+    };
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+
+    let mut child = SysCommand::new(&bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+
+    // Wait for GET /health to return 200 OK.
+    let health_req = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let mut ready = false;
+    for _ in 0..100 {
+        if let Ok((200, _, _)) = send_http(addr, health_req) {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("html-css-pdf-rs serve failed to become healthy within 5s".into());
+    }
+
+    let boundary = "----HtmlCssPdfBenchBoundary2026";
+    let mp_body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\r\n\
+         {}\r\n\
+         --{boundary}--\r\n",
+        invoice.html
+    );
+    let raw_req = Arc::new(
+        format!(
+            "POST /forms/chromium/convert/html HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Content-Type: multipart/form-data; boundary={boundary}\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n\
+             {mp_body}",
+            mp_body.len()
+        )
+        .into_bytes(),
+    );
+
+    // Warmup request.
+    let (w_status, _, w_pdf) = send_http(addr, &raw_req).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    if w_status != 200 || !w_pdf.starts_with(b"%PDF-1.7\n") {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("warmup request failed: status={w_status}").into());
+    }
+    let pdf_bytes = w_pdf.len();
+
+    let next_idx = Arc::new(AtomicUsize::new(0));
+    let ok_count = Arc::new(AtomicUsize::new(0));
+    let latencies_us = Arc::new(Mutex::new(Vec::<u128>::with_capacity(total_requests)));
+    let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let n_threads = threads.max(1);
+    let t_start = Instant::now();
+    let mut handles = Vec::with_capacity(n_threads);
+    for _ in 0..n_threads {
+        let next_idx = Arc::clone(&next_idx);
+        let ok_count = Arc::clone(&ok_count);
+        let latencies_us = Arc::clone(&latencies_us);
+        let errors = Arc::clone(&errors);
+        let raw_req = Arc::clone(&raw_req);
+        handles.push(thread::spawn(move || loop {
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            if idx >= total_requests {
+                break;
+            }
+            let t0 = Instant::now();
+            match send_http(addr, &raw_req) {
+                Ok((status, head, body)) => {
+                    let us = t0.elapsed().as_micros();
+                    let valid = status == 200
+                        && head.contains("application/pdf")
+                        && body.starts_with(b"%PDF-1.7\n")
+                        && inspect_pdf(&body).is_ok_and(|info| {
+                            info.has_xref && info.has_eof && info.page_count == 1
+                        });
+                    if valid {
+                        ok_count.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut g) = latencies_us.lock() {
+                            g.push(us);
+                        }
+                    } else if let Ok(mut g) = errors.lock() {
+                        g.push(format!(
+                            "req {idx}: invalid PDF response (status={status}, bytes={})",
+                            body.len()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut g) = errors.lock() {
+                        g.push(format!("req {idx}: {e}"));
+                    }
+                }
+            }
+        }));
+    }
+
+    for h in handles {
+        let _ = h.join();
+    }
+    let total_elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    let peak_server_rss_mb = read_process_peak_rss_mb(pid);
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let validated = ok_count.load(Ordering::Relaxed);
+    let errs = errors.lock().map(|g| g.clone()).unwrap_or_default();
+    if validated != total_requests || !errs.is_empty() {
+        return Err(format!(
+            "bench-server failed: {validated}/{total_requests} valid PDFs (first error: {})",
+            errs.first().map_or("unknown", String::as_str)
+        )
+        .into());
+    }
+
+    let mut lats = latencies_us.lock().map(|g| g.clone()).unwrap_or_default();
+    lats.sort_unstable();
+    let pct = |p: f64| -> f64 {
+        if lats.is_empty() {
+            return 0.0;
+        }
+        let idx = ((lats.len() - 1) as f64 * p).round() as usize;
+        lats.get(idx).copied().unwrap_or(0) as f64 / 1000.0
+    };
+    let p50_ms = pct(0.50);
+    let p95_ms = pct(0.95);
+    let p99_ms = pct(0.99);
+    let mean_ms = if lats.is_empty() {
+        0.0
+    } else {
+        (lats.iter().sum::<u128>() as f64 / lats.len() as f64) / 1000.0
+    };
+    let throughput_pdfs_per_sec = (total_requests as f64) / (total_elapsed_ms / 1000.0);
+
+    let report = ServerBenchReport {
+        endpoint: "/forms/chromium/convert/html".to_string(),
+        total_requests,
+        validated_pdfs: validated,
+        threads: n_threads,
+        total_elapsed_ms,
+        throughput_pdfs_per_sec,
+        p50_ms,
+        p95_ms,
+        p99_ms,
+        mean_ms,
+        pdf_bytes,
+        peak_server_rss_mb,
+    };
+
+    fs::write(
+        "parity/bench-server.json",
+        serde_json::to_string_pretty(&report)?,
+    )?;
+
+    println!("=== Gotenberg Drop-In Concurrent HTTP Load Benchmark (html-css-pdf-rs serve) ===");
+    println!(
+        "  Endpoint:   POST {} (multipart/form-data A4 B2B invoice, {} bytes)",
+        report.endpoint, report.pdf_bytes
+    );
+    println!(
+        "  Validated:  {}/{} PDFs across {} concurrent threads",
+        report.validated_pdfs, report.total_requests, report.threads
+    );
+    println!(
+        "  Throughput: {:.1} PDFs/sec (total {:.1} ms)",
+        report.throughput_pdfs_per_sec, report.total_elapsed_ms
+    );
+    println!(
+        "  Latency:    p50={:.2} ms | mean={:.2} ms | p95={:.2} ms | p99={:.2} ms",
+        report.p50_ms, report.mean_ms, report.p95_ms, report.p99_ms
+    );
+    println!(
+        "  Server RSS: {:.2} MB peak (VmHWM)",
+        report.peak_server_rss_mb
+    );
+
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
@@ -978,5 +1412,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             live_oracle,
         } => run_verify(strict, live_oracle),
         Command::Bench => run_bench(),
+        Command::BenchServer { requests, threads } => run_bench_server(requests, threads),
     }
 }

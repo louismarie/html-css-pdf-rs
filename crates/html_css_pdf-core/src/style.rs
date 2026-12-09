@@ -10,7 +10,57 @@ use crate::css::{self, Declaration, Specificity, Stylesheet};
 use crate::dom::{Document, NodeId};
 use crate::fonts::{self, Family, FontKey};
 use crate::images::ObjectFit;
-use crate::values::{parse_color, parse_length, split_components, Color, Len, PX};
+use crate::values::{
+    parse_angle_deg, parse_color, parse_color_alpha, parse_length, split_commas, split_components,
+    Color, Len, PX,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GradientStop {
+    pub color: Color,
+    /// Normalized stop position in `0.0..=1.0`.
+    pub pos: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearGradient {
+    /// CSS linear-gradient angle in degrees (`0` = to top, `90` = to right, `180` = to bottom).
+    pub angle_deg: f64,
+    pub stops: Vec<GradientStop>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoxShadow {
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub blur: f64,
+    pub spread: f64,
+    pub color: Color,
+    pub alpha: f64,
+    pub inset: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TransformOp {
+    Translate(Len, Len),
+    Scale(f64, f64),
+    Rotate(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformOrigin {
+    pub x: Len,
+    pub y: Len,
+}
+
+impl Default for TransformOrigin {
+    fn default() -> Self {
+        Self {
+            x: Len::Percent(50.0),
+            y: Len::Percent(50.0),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Position {
@@ -161,6 +211,12 @@ pub struct ComputedStyle {
     pub display: Display,
     pub color: Color,
     pub background: Option<Color>,
+    pub background_gradient: Option<LinearGradient>,
+    pub box_shadows: Vec<BoxShadow>,
+    pub transform: Vec<TransformOp>,
+    pub transform_origin: TransformOrigin,
+    pub opacity: f64,
+    pub table_layout_fixed: bool,
     pub family: Family,
     pub font_size: f64,
     pub bold: bool,
@@ -221,6 +277,12 @@ impl Default for ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             background: None,
+            background_gradient: None,
+            box_shadows: Vec::new(),
+            transform: Vec::new(),
+            transform_origin: TransformOrigin::default(),
+            opacity: 1.0,
+            table_layout_fixed: false,
             family: Family::Serif,
             font_size: 12.0,
             bold: false,
@@ -511,15 +573,25 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         )],
         "background" => {
             if lower == "none" {
-                return vec![("background-color".into(), "transparent".into())];
+                return vec![
+                    ("background-color".into(), "transparent".into()),
+                    ("background-image".into(), "none".into()),
+                ];
             }
             let mut color = "transparent".to_string();
+            let mut image = "none".to_string();
             for comp in split_components(value) {
-                if parse_color(&comp, Color::BLACK).is_some() {
+                let cl = comp.trim().to_ascii_lowercase();
+                if cl.starts_with("linear-gradient(") && cl.ends_with(')') {
+                    image = comp;
+                } else if parse_color(&comp, Color::BLACK).is_some() {
                     color = comp;
                 }
             }
-            vec![("background-color".into(), color)]
+            vec![
+                ("background-color".into(), color),
+                ("background-image".into(), image),
+            ]
         }
         "flex" => {
             let parts = split_components(&lower);
@@ -1026,6 +1098,295 @@ fn parse_grid_span(v: &str) -> usize {
     1
 }
 
+/// Parse `linear-gradient([angle | to <side-or-corner>,] <color-stop>, ...)`.
+fn parse_linear_gradient(v: &str, current: Color) -> Option<LinearGradient> {
+    let trimmed = v.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if !low.starts_with("linear-gradient(") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let inner = trimmed.get(16..trimmed.len().saturating_sub(1))?;
+    let raw_parts = split_commas(inner);
+    if raw_parts.len() < 2 {
+        return None;
+    }
+
+    let mut angle_deg = 180.0;
+    let mut stop_start = 0usize;
+    let first = raw_parts.first()?.trim();
+    let first_low = first.to_ascii_lowercase();
+    if let Some(ang) = parse_angle_deg(&first_low) {
+        angle_deg = ang;
+        stop_start = 1;
+    } else if let Some(dir) = first_low.strip_prefix("to ") {
+        let words: Vec<&str> = dir.split_whitespace().collect();
+        let mut dx = 0.0f64;
+        let mut dy = 0.0f64;
+        let mut ok = !words.is_empty();
+        for w in words {
+            match w {
+                "top" => dy -= 1.0,
+                "bottom" => dy += 1.0,
+                "left" => dx -= 1.0,
+                "right" => dx += 1.0,
+                _ => ok = false,
+            }
+        }
+        if ok && (dx != 0.0 || dy != 0.0) {
+            // CSS angle: 0deg = (0, -1) up, 90deg = (1, 0) right, 180deg = (0, 1) down.
+            angle_deg = dx.atan2(-dy).to_degrees();
+            if angle_deg < 0.0 {
+                angle_deg += 360.0;
+            }
+            stop_start = 1;
+        }
+    }
+
+    let mut parsed: Vec<(Color, Option<f64>)> = Vec::new();
+    for raw_stop in raw_parts.get(stop_start..).unwrap_or(&[]) {
+        let comps = split_components(raw_stop.trim());
+        if comps.is_empty() {
+            continue;
+        }
+        let color = match parse_color(comps.first()?, current) {
+            Some(Some(c)) => c,
+            Some(None) => Color::WHITE,
+            None => return None,
+        };
+        let pos = comps.get(1).and_then(|p| {
+            p.trim()
+                .strip_suffix('%')
+                .and_then(|n| n.trim().parse::<f64>().ok())
+                .filter(|x| x.is_finite())
+                .map(|x| (x / 100.0).clamp(0.0, 1.0))
+        });
+        parsed.push((color, pos));
+    }
+
+    if parsed.len() < 2 {
+        return None;
+    }
+
+    // Normalize unspecified stop positions per CSS Images 3.
+    let last_idx = parsed.len() - 1;
+    if let Some(first_slot) = parsed.first_mut() {
+        if first_slot.1.is_none() {
+            first_slot.1 = Some(0.0);
+        }
+    }
+    if let Some(last_slot) = parsed.get_mut(last_idx) {
+        if last_slot.1.is_none() {
+            last_slot.1 = Some(1.0);
+        }
+    }
+    // Enforce non-decreasing explicit positions.
+    let mut prev_pos = 0.0f64;
+    for (_, pos) in &mut parsed {
+        if let Some(p) = pos {
+            if *p < prev_pos {
+                *p = prev_pos;
+            }
+            prev_pos = *p;
+        }
+    }
+    // Fill interior gaps linearly.
+    let mut i = 0usize;
+    while i < parsed.len() {
+        if parsed.get(i).is_some_and(|(_, p)| p.is_some()) {
+            i += 1;
+            continue;
+        }
+        let start = i.saturating_sub(1);
+        let mut end = i;
+        while end < parsed.len() && parsed.get(end).is_some_and(|(_, p)| p.is_none()) {
+            end += 1;
+        }
+        let p0 = parsed.get(start).and_then(|(_, p)| *p).unwrap_or(0.0);
+        let p1 = parsed.get(end).and_then(|(_, p)| *p).unwrap_or(1.0);
+        let span = (end - start).max(1) as f64;
+        for k in (start + 1)..end {
+            let t = (k - start) as f64 / span;
+            if let Some(slot) = parsed.get_mut(k) {
+                slot.1 = Some(p0 + (p1 - p0) * t);
+            }
+        }
+        i = end;
+    }
+
+    let stops = parsed
+        .into_iter()
+        .map(|(color, pos)| GradientStop {
+            color,
+            pos: pos.unwrap_or(0.0).clamp(0.0, 1.0),
+        })
+        .collect();
+
+    Some(LinearGradient { angle_deg, stops })
+}
+
+fn parse_box_shadows(v: &str, em: f64, rem: f64, current: Color) -> Vec<BoxShadow> {
+    let trimmed = v.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for raw in split_commas(trimmed) {
+        let mut inset = false;
+        let mut lengths: Vec<f64> = Vec::new();
+        let mut color_alpha: Option<(Color, f64)> = None;
+        let mut valid = true;
+        for comp in split_components(raw.trim()) {
+            let low = comp.to_ascii_lowercase();
+            if low == "inset" {
+                inset = true;
+            } else if let Some(Len::Pt(pt)) = parse_length(&low, em, rem) {
+                lengths.push(pt);
+            } else if let Some(ca) = parse_color_alpha(&comp, current) {
+                color_alpha = ca;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if !valid || lengths.len() < 2 {
+            continue;
+        }
+        let Some((color, alpha)) = color_alpha.or(Some((current, 1.0))) else {
+            continue;
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        out.push(BoxShadow {
+            offset_x: lengths.first().copied().unwrap_or(0.0),
+            offset_y: lengths.get(1).copied().unwrap_or(0.0),
+            blur: lengths.get(2).copied().unwrap_or(0.0).max(0.0),
+            spread: lengths.get(3).copied().unwrap_or(0.0),
+            color,
+            alpha: alpha.clamp(0.0, 1.0),
+            inset,
+        });
+    }
+    out
+}
+
+fn parse_transform(v: &str, em: f64, rem: f64) -> Vec<TransformOp> {
+    let trimmed = v.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let mut ops = Vec::new();
+    for comp in split_components(trimmed) {
+        let Some(open) = comp.find('(') else {
+            continue;
+        };
+        let Some(inner) = comp.get(open + 1..).and_then(|s| s.strip_suffix(')')) else {
+            continue;
+        };
+        let func = comp.get(..open).unwrap_or("").trim().to_ascii_lowercase();
+        let args: Vec<&str> = inner.split(',').map(str::trim).collect();
+        match func.as_str() {
+            "rotate" => {
+                if let Some(a) = args.first().and_then(|s| parse_angle_deg(s)) {
+                    ops.push(TransformOp::Rotate(a));
+                }
+            }
+            "scale" => {
+                if let Some(sx) = args
+                    .first()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                {
+                    let sy = args
+                        .get(1)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .filter(|n| n.is_finite())
+                        .unwrap_or(sx);
+                    ops.push(TransformOp::Scale(sx, sy));
+                }
+            }
+            "scalex" => {
+                if let Some(sx) = args
+                    .first()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                {
+                    ops.push(TransformOp::Scale(sx, 1.0));
+                }
+            }
+            "scaley" => {
+                if let Some(sy) = args
+                    .first()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                {
+                    ops.push(TransformOp::Scale(1.0, sy));
+                }
+            }
+            "translate" => {
+                if let Some(tx) = args.first().and_then(|s| parse_length(s, em, rem)) {
+                    let ty = args
+                        .get(1)
+                        .and_then(|s| parse_length(s, em, rem))
+                        .unwrap_or(Len::Pt(0.0));
+                    ops.push(TransformOp::Translate(tx, ty));
+                }
+            }
+            "translatex" => {
+                if let Some(tx) = args.first().and_then(|s| parse_length(s, em, rem)) {
+                    ops.push(TransformOp::Translate(tx, Len::Pt(0.0)));
+                }
+            }
+            "translatey" => {
+                if let Some(ty) = args.first().and_then(|s| parse_length(s, em, rem)) {
+                    ops.push(TransformOp::Translate(Len::Pt(0.0), ty));
+                }
+            }
+            _ => {}
+        }
+    }
+    ops
+}
+
+fn parse_transform_origin(v: &str, em: f64, rem: f64) -> Option<TransformOrigin> {
+    let parts = split_components(v);
+    if parts.is_empty() {
+        return None;
+    }
+    let parse_axis = |tok: &str, is_x: bool| -> Option<Len> {
+        match tok.trim().to_ascii_lowercase().as_str() {
+            "left" if is_x => Some(Len::Percent(0.0)),
+            "right" if is_x => Some(Len::Percent(100.0)),
+            "top" if !is_x => Some(Len::Percent(0.0)),
+            "bottom" if !is_x => Some(Len::Percent(100.0)),
+            "center" => Some(Len::Percent(50.0)),
+            other => parse_length(other, em, rem),
+        }
+    };
+    let first = parts.first()?;
+    if parts.len() == 1 {
+        let low = first.to_ascii_lowercase();
+        return match low.as_str() {
+            "top" => Some(TransformOrigin {
+                x: Len::Percent(50.0),
+                y: Len::Percent(0.0),
+            }),
+            "bottom" => Some(TransformOrigin {
+                x: Len::Percent(50.0),
+                y: Len::Percent(100.0),
+            }),
+            _ => parse_axis(first, true).map(|x| TransformOrigin {
+                x,
+                y: Len::Percent(50.0),
+            }),
+        };
+    }
+    let second = parts.get(1)?;
+    let x = parse_axis(first, true).unwrap_or(Len::Percent(50.0));
+    let y = parse_axis(second, false).unwrap_or(Len::Percent(50.0));
+    Some(TransformOrigin { x, y })
+}
+
 /// Compute a style from specified longhands and the parent style.
 fn compute(
     sp: &BTreeMap<String, String>,
@@ -1456,6 +1817,69 @@ fn compute(
             v.to_ascii_lowercase().as_str(),
             "hidden" | "auto" | "scroll" | "clip"
         );
+    }
+    if let Some(v) = get("background-image") {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.background_gradient = None;
+        } else if low == "inherit" {
+            cs.background_gradient = parent.background_gradient.clone();
+        } else if let Some(grad) = parse_linear_gradient(&v, cs.color) {
+            cs.background_gradient = Some(grad);
+        }
+    }
+    if let Some(v) = get("box-shadow") {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.box_shadows.clear();
+        } else if low == "inherit" {
+            cs.box_shadows = parent.box_shadows.clone();
+        } else {
+            cs.box_shadows = parse_box_shadows(&v, em, rem, cs.color);
+        }
+    }
+    if let Some(v) = get("transform") {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.transform.clear();
+        } else if low == "inherit" {
+            cs.transform = parent.transform.clone();
+        } else {
+            cs.transform = parse_transform(&v, em, rem);
+        }
+    }
+    if let Some(v) = get("transform-origin") {
+        if v.eq_ignore_ascii_case("inherit") {
+            cs.transform_origin = parent.transform_origin;
+        } else if let Some(o) = parse_transform_origin(&v, em, rem) {
+            cs.transform_origin = o;
+        }
+    }
+    if let Some(v) = get("opacity") {
+        let low = v.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.opacity = parent.opacity;
+        } else if low == "initial" {
+            cs.opacity = 1.0;
+        } else if let Some(pct) = low.strip_suffix('%') {
+            if let Ok(p) = pct.trim().parse::<f64>() {
+                if p.is_finite() {
+                    cs.opacity = (p / 100.0).clamp(0.0, 1.0);
+                }
+            }
+        } else if let Ok(op) = low.parse::<f64>() {
+            if op.is_finite() {
+                cs.opacity = op.clamp(0.0, 1.0);
+            }
+        }
+    }
+    if let Some(v) = get("table-layout") {
+        let low = v.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.table_layout_fixed = parent.table_layout_fixed;
+        } else {
+            cs.table_layout_fixed = low == "fixed";
+        }
     }
     cs
 }

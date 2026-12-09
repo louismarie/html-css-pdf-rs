@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "W n"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Overflow Hidden Clipping Test</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\nh1 { font-size: 16pt; margin: 0 0 12pt 0; }\n.cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14pt; }\n.card {\n  border: 1.5pt solid #334155;\n  border-radius: 10pt;\n  overflow: hidden;\n  background: #ffffff;\n}\n.card-hdr {\n  background: #1e3a8a;\n  color: #ffffff;\n  padding: 10pt 12pt;\n  font-weight: bold;\n  font-size: 11pt;\n}\n.card-body {\n  padding: 10pt 12pt;\n}\n.clip-box {\n  width: 200pt;\n  height: 32pt;\n  overflow: hidden;\n  border: 1pt solid #94a3b8;\n  border-radius: 6pt;\n  background: #f1f5f9;\n  padding: 6pt 8pt;\n  margin-top: 8pt;\n}\n.wide-strip {\n  width: 340pt;\n  background: #dbeafe;\n  color: #1e40af;\n  padding: 3pt 6pt;\n  font-weight: bold;\n}\n.pill {\n  display: inline-block;\n  overflow: hidden;\n  border-radius: 12pt;\n  border: 1pt solid #0f766e;\n  background: #ccfbf1;\n  color: #115e59;\n  padding: 4pt 12pt;\n  font-weight: bold;\n  font-size: 9pt;\n  margin-top: 14pt;\n}\n</style></head><body>\n<h1>Overflow Clipping &amp; Rounded Card Headers</h1>\n<div class=\"cards\">\n  <div class=\"card\">\n    <div class=\"card-hdr\">Plan A — Enterprise Tier</div>\n    <div class=\"card-body\">\n      <p style=\"margin:0;\">Header background is crisply clipped to the parent 10pt border-radius via PDF clipping paths.</p>\n      <div class=\"clip-box\">\n        <div class=\"wide-strip\">CLIPPED-WIDE-BANNER-CONTENT</div>\n      </div>\n    </div>\n  </div>\n  <div class=\"card\">\n    <div class=\"card-hdr\" style=\"background:#0f766e;\">Plan B — High Volume</div>\n    <div class=\"card-body\">\n      <p style=\"margin:0;\">Supports unlimited concurrent PDF/A-3b renders with deterministic vector geometry.</p>\n      <div class=\"clip-box\">\n        <div class=\"wide-strip\" style=\"background:#dcfce7;color:#166534;\">CLIPPED-SECONDARY-STRIP</div>\n      </div>\n    </div>\n  </div>\n</div>\n<div class=\"pill\">VERIFIED CLIPPING BOUNDARY</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Overflow Clipping & Rounded Card Headers",
+    "Plan A — Enterprise Tier",
+    "Plan B — High Volume",
+    "VERIFIED CLIPPING BOUNDARY"
+  ]
+}

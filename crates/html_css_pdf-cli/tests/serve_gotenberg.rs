@@ -122,10 +122,34 @@ fn cli_serve_gotenberg_drop_in_and_cli_attach_end_to_end() {
     assert_eq!(status, 200);
     assert_eq!(raw_pdf, expected.bytes);
 
+    // 3b. Live Gotenberg multipart with `pdfa=PDF/A-3b`
+    let mp_pdfa = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\n\
+         Content-Type: text/html\r\n\r\n\
+         {html}\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"pdfa\"\r\n\r\n\
+         PDF/A-3b\r\n\
+         --{boundary}--\r\n"
+    );
+    let req_pdfa = format!(
+        "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        mp_pdfa.len(),
+        mp_pdfa
+    );
+    let (status_pa, _, pdfa_bytes) = http_request(port, req_pdfa.as_bytes());
+    assert_eq!(status_pa, 200);
+    let pdfa_info = inspect_pdf(&pdfa_bytes).expect("inspect pdfa3 server pdf");
+    assert!(pdfa_info.has_xmp_metadata);
+    assert!(pdfa_info.has_output_intent);
+    assert!(pdfa_info.has_trailer_id);
+    assert_eq!(pdfa_info.unembedded_font_count, 0);
+
     let _ = child.kill();
     let _ = child.wait();
 
-    // 4. CLI `--attach` + `--attach-mime` end-to-end verification
+    // 4. CLI `--attach` + `--attach-mime` + `--pdfa3` end-to-end verification
     let tmp = std::env::temp_dir().join(format!("html-css-pdf-cli-test-{port}"));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).expect("mkdir tmp");
@@ -149,18 +173,23 @@ fn cli_serve_gotenberg_drop_in_and_cli_attach_end_to_end() {
             xml_file.to_str().expect("utf8 path"),
             "--attach-mime",
             "application/xml",
+            "--pdfa3",
         ])
         .output()
-        .expect("run cli render --attach");
+        .expect("run cli render --attach --pdfa3");
     assert!(
         out.status.success(),
-        "cli render --attach failed: {}",
+        "cli render --attach --pdfa3 failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let attached_bytes = std::fs::read(&out_pdf).expect("read out pdf");
     let attached_info = inspect_pdf(&attached_bytes).expect("inspect attached pdf");
     assert_eq!(attached_info.attachment_count, 1);
     assert_eq!(attached_info.link_count, 1);
+    assert!(attached_info.has_xmp_metadata);
+    assert!(attached_info.has_output_intent);
+    assert!(attached_info.has_trailer_id);
+    assert_eq!(attached_info.unembedded_font_count, 0);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

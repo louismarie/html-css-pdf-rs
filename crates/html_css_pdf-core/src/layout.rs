@@ -12,15 +12,16 @@
 //! The same machinery with an infinite page height "flattens" monolithic
 //! content (table cells, flex items, inline-blocks).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::dom::{Document, NodeData, NodeId};
 use crate::fonts::{Family, FontKey};
 use crate::images::{self, DecodedImage};
 use crate::style::{
-    Align, BorderStyle, ComputedStyle, Display, GridTrack, Justify, LineHeight, ListStyle,
-    Position, TextAlign, TextTransform, VAlign, WhiteSpace,
+    Align, BorderStyle, BoxShadow, ComputedStyle, Display, GradientStop, GridTrack, Justify,
+    LineHeight, LinearGradient, ListStyle, Position, TextAlign, TextTransform, TransformOp,
+    TransformOrigin, VAlign, WhiteSpace,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -46,6 +47,23 @@ pub enum PathOp {
     LineTo(f64, f64),
     CurveTo(f64, f64, f64, f64, f64, f64),
     Close,
+}
+
+/// Interactive link destination: external URI or internal document anchor (`#id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkTarget {
+    Uri(String),
+    Internal(String),
+}
+
+impl LinkTarget {
+    pub fn from_href(href: &str) -> Self {
+        if let Some(anchor) = href.strip_prefix('#') {
+            LinkTarget::Internal(anchor.to_string())
+        } else {
+            LinkTarget::Uri(href.to_string())
+        }
+    }
 }
 
 /// A positioned paint primitive. Coordinates are in pt relative to the
@@ -75,6 +93,23 @@ pub enum Item {
         r: f64,
         width: f64,
         color: Color,
+    },
+    LinearGradient {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+        angle_deg: f64,
+        stops: Vec<GradientStop>,
+    },
+    BoxShadow {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+        shadow: BoxShadow,
     },
     Line {
         x1: f64,
@@ -116,14 +151,32 @@ pub enum Item {
         color: Color,
         text: String,
     },
-    /// Interactive PDF URI link annotation rectangle (y downwards, pt).
+    /// Interactive PDF URI or internal anchor link annotation rectangle (y downwards, pt).
     Link {
         x: f64,
         y: f64,
         w: f64,
         h: f64,
-        uri: String,
+        target: LinkTarget,
     },
+    /// Non-painting anchor destination marker for internal `#id` links.
+    Anchor { id: String, y: f64 },
+    /// Save PDF graphics state (`q`), optionally apply opacity (`/ExtGState`) and CSS affine `cm`.
+    PushState {
+        opacity: f64,
+        /// CSS 2D affine matrix `[a, b, c, d, e, f]`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+        transform: Option<[f64; 6]>,
+    },
+    /// Save PDF graphics state (`q`) and apply a rectangular or rounded clipping path (`W n`).
+    PushClip {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+    },
+    /// Restore PDF graphics state (`Q`).
+    PopState,
 }
 
 impl Item {
@@ -132,11 +185,27 @@ impl Item {
             Item::Rect { x, y, .. }
             | Item::RoundRect { x, y, .. }
             | Item::RoundStroke { x, y, .. }
+            | Item::LinearGradient { x, y, .. }
+            | Item::BoxShadow { x, y, .. }
+            | Item::PushClip { x, y, .. }
             | Item::Text { x, y, .. }
             | Item::Link { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
+            Item::Anchor { y, .. } => {
+                *y += dy;
+            }
+            Item::PushState {
+                transform: Some(m), ..
+            } => {
+                m[4] += dx - m[0] * dx - m[2] * dy;
+                m[5] += dy - m[1] * dx - m[3] * dy;
+            }
+            Item::PushState {
+                transform: None, ..
+            }
+            | Item::PopState => {}
             Item::Image { x, y, clip, .. } => {
                 *x += dx;
                 *y += dy;
@@ -196,6 +265,7 @@ pub enum Slice {
     },
     BoxStart(usize),
     BoxEnd(usize),
+    Anchor(String),
     Forced,
     KeepStart,
     KeepEnd,
@@ -210,16 +280,91 @@ pub struct AbsOverlay {
     pub bottom: Len,
 }
 
+/// An overlay of `position: fixed` items repeated on every output page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedOverlay {
+    pub items: Vec<Item>,
+    pub height: f64,
+    pub top: Len,
+    pub bottom: Len,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deco {
     pub x: f64,
     pub w: f64,
     pub bg: Option<Color>,
+    pub bg_gradient: Option<LinearGradient>,
+    pub box_shadows: Vec<BoxShadow>,
     pub widths: [f64; 4],
     pub colors: [Color; 4],
     pub styles: [BorderStyle; 4],
     pub radius: f64,
+    pub opacity: f64,
+    pub transform: Vec<TransformOp>,
+    pub transform_origin: TransformOrigin,
+    pub overflow_hidden: bool,
+    pub is_root: bool,
     pub overlays: Vec<AbsOverlay>,
+}
+
+fn mat_mul(m1: [f64; 6], m2: [f64; 6]) -> [f64; 6] {
+    [
+        m1[0] * m2[0] + m1[2] * m2[1],
+        m1[1] * m2[0] + m1[3] * m2[1],
+        m1[0] * m2[2] + m1[2] * m2[3],
+        m1[1] * m2[2] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+        m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+    ]
+}
+
+fn resolve_css_transform(
+    ops: &[TransformOp],
+    origin: TransformOrigin,
+    box_x: f64,
+    box_y: f64,
+    box_w: f64,
+    box_h: f64,
+) -> Option<[f64; 6]> {
+    if ops.is_empty() {
+        return None;
+    }
+    let ox = box_x + origin.x.resolve_or(box_w, box_w * 0.5);
+    let oy = box_y + origin.y.resolve_or(box_h, box_h * 0.5);
+    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
+    for op in ops {
+        let step = match *op {
+            TransformOp::Translate(tx, ty) => [
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                tx.resolve_or(box_w, 0.0),
+                ty.resolve_or(box_h, 0.0),
+            ],
+            TransformOp::Scale(sx, sy) => [sx, 0.0, 0.0, sy, 0.0, 0.0],
+            TransformOp::Rotate(deg) => {
+                let rad = deg.to_radians();
+                let (s, c) = rad.sin_cos();
+                // CSS y-down clockwise rotation: x' = c*x - s*y, y' = s*x + c*y
+                [c, s, -s, c, 0.0, 0.0]
+            }
+        };
+        m = mat_mul(m, step);
+    }
+    m = mat_mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy]);
+    let is_id = (m[0] - 1.0).abs() < 1e-6
+        && m[1].abs() < 1e-6
+        && m[2].abs() < 1e-6
+        && (m[3] - 1.0).abs() < 1e-6
+        && m[4].abs() < 1e-6
+        && m[5].abs() < 1e-6;
+    if is_id {
+        None
+    } else {
+        Some(m)
+    }
 }
 
 /// Blink's `Color::Dark()` used for inset/outset borders.
@@ -421,12 +566,14 @@ struct Pager<'a> {
     decos: &'a [Deco],
     headers: &'a BTreeMap<usize, Vec<Slice>>,
     footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
+    fixed_overlays: &'a [FixedOverlay],
     pages: Vec<Vec<(u64, Item)>>,
     y: f64,
     placed: bool,
     after_forced: bool,
     seq: u64,
     open: BTreeMap<usize, (usize, f64, u64)>,
+    pending_anchors: Vec<String>,
 }
 
 impl<'a> Pager<'a> {
@@ -435,18 +582,34 @@ impl<'a> Pager<'a> {
         decos: &'a [Deco],
         headers: &'a BTreeMap<usize, Vec<Slice>>,
         footers: &'a BTreeMap<usize, (f64, Vec<Slice>)>,
+        fixed_overlays: &'a [FixedOverlay],
     ) -> Self {
         Pager {
             page_h,
             decos,
             headers,
             footers,
+            fixed_overlays,
             pages: vec![Vec::new()],
             y: 0.0,
             placed: false,
             after_forced: false,
             seq: 0,
             open: BTreeMap::new(),
+            pending_anchors: Vec::new(),
+        }
+    }
+
+    fn flush_pending_anchors(&mut self) {
+        if self.pending_anchors.is_empty() {
+            return;
+        }
+        let y = self.y;
+        for id in std::mem::take(&mut self.pending_anchors) {
+            let s = self.next_seq();
+            if let Some(p) = self.pages.last_mut() {
+                p.push((s, Item::Anchor { id, y }));
+            }
         }
     }
 
@@ -524,6 +687,7 @@ impl<'a> Pager<'a> {
                 }
             }
         }
+        self.flush_pending_anchors();
         self.place_items(items);
         self.y += h;
         self.placed = true;
@@ -539,33 +703,13 @@ impl<'a> Pager<'a> {
         };
         let p1 = self.page();
         let y1 = self.y;
-        for p in p0..=p1 {
-            let top = if p == p0 { y0 } else { 0.0 };
-            let bottom = if p == p1 { y1 } else { self.page_h.max(top) };
-            let h = (bottom - top).max(0.0);
-            let mut items = Vec::new();
-            if let Some(bg) = deco.bg {
-                push_background(&mut items, deco.x, top, deco.w, h, deco.radius, bg);
-            }
-            push_borders(
-                &mut items,
-                deco.x,
-                top,
-                deco.w,
-                h,
-                deco.widths,
-                deco.colors,
-                deco.styles,
-                if p0 == p1 { deco.radius } else { 0.0 },
-                [p == p0, true, p == p1, true],
-            );
-            if let Some(page) = self.pages.get_mut(p) {
-                for it in items {
-                    page.push((seq, it));
-                }
-            }
-        }
-        // Paint any `position: absolute` overlays anchored to this containing block on top.
+        let has_opacity = deco.opacity < 1.0 - 1e-4;
+        let has_transform = !deco.transform.is_empty();
+        let needs_state = has_opacity || has_transform;
+        let needs_clip = deco.overflow_hidden && !deco.is_root && deco.w > 0.0;
+
+        // Paint any `position: absolute` overlays anchored to this containing block BEFORE end_seq
+        // so they participate in this box's opacity, transform, and overflow clipping.
         if !deco.overlays.is_empty() {
             let box_h = if p0 == p1 {
                 (y1 - y0).max(0.0)
@@ -586,6 +730,129 @@ impl<'a> Pager<'a> {
                     if let Some(page) = self.pages.get_mut(target_page) {
                         page.push((ov_seq, it));
                     }
+                }
+            }
+        }
+
+        let end_seq = self.next_seq();
+
+        for p in p0..=p1 {
+            let top = if p == p0 { y0 } else { 0.0 };
+            let bottom = if p == p1 { y1 } else { self.page_h.max(top) };
+            let h = (bottom - top).max(0.0);
+            let r = if p0 == p1 { deco.radius } else { 0.0 };
+            let mut start_items = Vec::new();
+            let mut end_items = Vec::new();
+
+            let tf = if has_transform {
+                resolve_css_transform(
+                    &deco.transform,
+                    deco.transform_origin,
+                    deco.x,
+                    top,
+                    deco.w,
+                    h,
+                )
+            } else {
+                None
+            };
+            let push_state = has_opacity || tf.is_some();
+            if push_state {
+                start_items.push(Item::PushState {
+                    opacity: deco.opacity,
+                    transform: tf,
+                });
+            }
+
+            if h > 0.0 && deco.w > 0.0 {
+                for shadow in &deco.box_shadows {
+                    if !shadow.inset {
+                        start_items.push(Item::BoxShadow {
+                            x: deco.x,
+                            y: top,
+                            w: deco.w,
+                            h,
+                            r,
+                            shadow: shadow.clone(),
+                        });
+                    }
+                }
+            }
+
+            if let Some(bg) = deco.bg {
+                push_background(&mut start_items, deco.x, top, deco.w, h, r, bg);
+            }
+            if let Some(ref grad) = deco.bg_gradient {
+                if deco.w > 0.0 && h > 0.0 && grad.stops.len() >= 2 {
+                    start_items.push(Item::LinearGradient {
+                        x: deco.x,
+                        y: top,
+                        w: deco.w,
+                        h,
+                        r,
+                        angle_deg: grad.angle_deg,
+                        stops: grad.stops.clone(),
+                    });
+                }
+            }
+
+            let clip_active = needs_clip && h > 0.0;
+            if clip_active {
+                let bt = if p == p0 { deco.widths[0] } else { 0.0 };
+                let bb = if p == p1 { deco.widths[2] } else { 0.0 };
+                let bl = deco.widths[3];
+                let br = deco.widths[1];
+                let cx = deco.x + bl;
+                let cy = top + bt;
+                let cw = (deco.w - bl - br).max(0.0);
+                let ch = (h - bt - bb).max(0.0);
+                let cr = (r - bt.max(bl)).max(0.0);
+                start_items.push(Item::PushClip {
+                    x: cx,
+                    y: cy,
+                    w: cw,
+                    h: ch,
+                    r: cr,
+                });
+                end_items.push(Item::PopState);
+                push_borders(
+                    &mut end_items,
+                    deco.x,
+                    top,
+                    deco.w,
+                    h,
+                    deco.widths,
+                    deco.colors,
+                    deco.styles,
+                    r,
+                    [p == p0, true, p == p1, true],
+                );
+            } else {
+                push_borders(
+                    &mut start_items,
+                    deco.x,
+                    top,
+                    deco.w,
+                    h,
+                    deco.widths,
+                    deco.colors,
+                    deco.styles,
+                    r,
+                    [p == p0, true, p == p1, true],
+                );
+            }
+
+            if push_state {
+                end_items.push(Item::PopState);
+            }
+            let _ = needs_state;
+
+            if let Some(page) = self.pages.get_mut(p) {
+                for it in start_items {
+                    page.push((seq, it));
+                }
+                for it in end_items {
+                    page.push((end_seq, it));
                 }
             }
         }
@@ -649,6 +916,7 @@ impl<'a> Pager<'a> {
                     self.open.insert(*d, (page, self.y, seq));
                 }
                 Slice::BoxEnd(d) => self.close_box(*d),
+                Slice::Anchor(id) => self.pending_anchors.push(id.clone()),
                 Slice::KeepStart => {
                     let k = keep_h.get(i).copied().unwrap_or(0.0);
                     if self.placed && self.y + k > self.page_h + EPS && k <= self.page_h {
@@ -664,9 +932,32 @@ impl<'a> Pager<'a> {
                 }
             }
         }
+        self.flush_pending_anchors();
         let open: Vec<usize> = self.open.keys().copied().collect();
         for d in open {
             self.close_box(d);
+        }
+        // Paint any `position: fixed` overlays on EVERY output page.
+        if !self.fixed_overlays.is_empty() && self.page_h.is_finite() {
+            let page_count = self.pages.len();
+            for p in 0..page_count {
+                for ov in self.fixed_overlays {
+                    let base_y = match (ov.top.resolve(self.page_h), ov.bottom.resolve(self.page_h))
+                    {
+                        (Some(t), _) => t,
+                        (None, Some(b)) => (self.page_h - b - ov.height).max(0.0),
+                        (None, None) => 0.0,
+                    };
+                    for it in &ov.items {
+                        let mut it = it.clone();
+                        it.translate(0.0, base_y);
+                        let ov_seq = self.next_seq();
+                        if let Some(page) = self.pages.get_mut(p) {
+                            page.push((ov_seq, it));
+                        }
+                    }
+                }
+            }
         }
         let end_y = self.y;
         let pages = self
@@ -936,6 +1227,7 @@ struct Cell {
     node: NodeId,
     col: usize,
     span: usize,
+    rowspan: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1087,6 +1379,73 @@ fn distribute_columns(
     w
 }
 
+/// Column widths for CSS 2.1 §17.5.2.1 `table-layout: fixed`.
+fn distribute_columns_fixed(
+    target: f64,
+    n: usize,
+    col_lens: &[Len],
+    first_row: Option<&Row>,
+    styles: &[ComputedStyle],
+) -> Vec<f64> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut spec: Vec<Option<f64>> = vec![None; n];
+    // 1. Apply `<col>` / `<colgroup>` widths first.
+    for (i, len) in col_lens.iter().take(n).enumerate() {
+        if let Some(w) = len.resolve(target) {
+            if w > 0.0 {
+                if let Some(slot) = spec.get_mut(i) {
+                    *slot = Some(w);
+                }
+            }
+        }
+    }
+    // 2. Apply first row cell widths for any unspecified columns.
+    if let Some(row) = first_row {
+        for cell in &row.cells {
+            let Some(cs) = styles.get(cell.node) else {
+                continue;
+            };
+            let Some(w) = cs.width.resolve(target) else {
+                continue;
+            };
+            if w <= 0.0 {
+                continue;
+            }
+            if cell.span == 1 {
+                if let Some(slot) = spec.get_mut(cell.col) {
+                    if slot.is_none() {
+                        *slot = Some(w);
+                    }
+                }
+            } else {
+                let end = (cell.col + cell.span).min(n);
+                let per = w / (end - cell.col).max(1) as f64;
+                for c in cell.col..end {
+                    if let Some(slot) = spec.get_mut(c) {
+                        if slot.is_none() {
+                            *slot = Some(per);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let spec_sum: f64 = spec.iter().flatten().sum();
+    let auto_cnt = spec.iter().filter(|s| s.is_none()).count();
+    if auto_cnt > 0 {
+        let rem = (target - spec_sum).max(0.0);
+        let each = rem / auto_cnt as f64;
+        spec.into_iter().map(|s| s.unwrap_or(each)).collect()
+    } else if spec_sum > 0.0 && (target - spec_sum).abs() > EPS {
+        let scale = target / spec_sum;
+        spec.into_iter().map(|s| s.unwrap_or(0.0) * scale).collect()
+    } else {
+        spec.into_iter().map(|s| s.unwrap_or(0.0)).collect()
+    }
+}
+
 // ---------------------------------------------------------------- engine
 
 pub struct LayoutEngine<'a> {
@@ -1097,6 +1456,7 @@ pub struct LayoutEngine<'a> {
     pub decos: Vec<Deco>,
     pub headers: BTreeMap<usize, Vec<Slice>>,
     pub footers: BTreeMap<usize, (f64, Vec<Slice>)>,
+    pub fixed_overlays: Vec<FixedOverlay>,
     pub images: Vec<DecodedImage>,
     image_cache: BTreeMap<String, Option<usize>>,
     next_table: usize,
@@ -1105,6 +1465,8 @@ pub struct LayoutEngine<'a> {
     depth: usize,
     /// Stack of containing-block `(deco_id, box_x, box_w)` for `position: absolute`.
     cb_stack: Vec<(usize, f64, f64)>,
+    page_w: f64,
+    page_h: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1128,6 +1490,7 @@ impl<'a> LayoutEngine<'a> {
             decos: Vec::new(),
             headers: BTreeMap::new(),
             footers: BTreeMap::new(),
+            fixed_overlays: Vec::new(),
             images: Vec::new(),
             image_cache: BTreeMap::new(),
             next_table: 0,
@@ -1135,6 +1498,8 @@ impl<'a> LayoutEngine<'a> {
             marker: None,
             depth: 0,
             cb_stack: Vec::new(),
+            page_w: 538.58,
+            page_h: 785.19,
         }
     }
 
@@ -1352,9 +1717,23 @@ impl<'a> LayoutEngine<'a> {
         })
     }
 
-    fn new_deco(&mut self, x: f64, w: f64, s: &ComputedStyle, force: bool) -> Option<usize> {
+    fn new_deco(
+        &mut self,
+        x: f64,
+        w: f64,
+        s: &ComputedStyle,
+        force: bool,
+        is_root: bool,
+    ) -> Option<usize> {
         let has_border = (0..4).any(|i| s.has_border(i));
-        if !force && ((s.background.is_none() && !has_border) || s.visibility_hidden) {
+        let has_effects = s.background_gradient.is_some()
+            || !s.box_shadows.is_empty()
+            || !s.transform.is_empty()
+            || s.opacity < 1.0 - 1e-4
+            || (s.overflow_hidden && !is_root);
+        if !force
+            && ((s.background.is_none() && !has_border && !has_effects) || s.visibility_hidden)
+        {
             return None;
         }
         let visible = !s.visibility_hidden;
@@ -1362,10 +1741,25 @@ impl<'a> LayoutEngine<'a> {
             x,
             w,
             bg: if visible { s.background } else { None },
+            bg_gradient: if visible {
+                s.background_gradient.clone()
+            } else {
+                None
+            },
+            box_shadows: if visible {
+                s.box_shadows.clone()
+            } else {
+                Vec::new()
+            },
             widths: if visible { s.border_width } else { [0.0; 4] },
             colors: s.border_color,
             styles: s.border_style,
             radius: s.border_radius,
+            opacity: s.opacity,
+            transform: s.transform.clone(),
+            transform_origin: s.transform_origin,
+            overflow_hidden: s.overflow_hidden,
+            is_root,
             overlays: Vec::new(),
         });
         Some(self.decos.len() - 1)
@@ -1379,14 +1773,97 @@ impl<'a> LayoutEngine<'a> {
             )
     }
 
-    fn layout_absolute(&mut self, node: NodeId) {
-        let Some(&(cb_deco, cb_x, cb_w)) = self.cb_stack.last() else {
-            return;
-        };
+    fn layout_fixed(&mut self, node: NodeId) {
         let s = self.style(node);
         if s.display == Display::None {
             return;
         }
+        let cb_w = self.page_w;
+        let cb_h = self.page_h;
+        let ml = s.margin_side(3, cb_w);
+        let mr = s.margin_side(1, cb_w);
+        let mt = s.margin_side(0, cb_w);
+        let mb = s.margin_side(2, cb_w);
+        let frame_h = s.padding_side(1, cb_w) + s.padding_side(3, cb_w) + s.bw(1) + s.bw(3);
+        let frame_v = s.padding_side(0, cb_w) + s.padding_side(2, cb_w) + s.bw(0) + s.bw(2);
+        let to_bb = |w: f64| {
+            if s.border_box {
+                w.max(frame_h)
+            } else {
+                w + frame_h
+            }
+        };
+        let to_bb_h = |h: f64| {
+            if s.border_box {
+                h.max(frame_v)
+            } else {
+                h + frame_v
+            }
+        };
+        let left_v = s.left.resolve(cb_w);
+        let right_v = s.right.resolve(cb_w);
+        let mut bw = match s.width.resolve(cb_w) {
+            Some(w) => to_bb(w.max(0.0)),
+            None => match (left_v, right_v) {
+                (Some(l), Some(r)) => (cb_w - l - r - ml - mr).max(0.0),
+                _ => {
+                    let (mn, mx) = self.intrinsic(node);
+                    let avail = (cb_w - ml - mr).max(0.0);
+                    mx.min(avail.max(mn))
+                }
+            },
+        };
+        if let Some(mx) = s.max_width.resolve(cb_w) {
+            bw = bw.min(to_bb(mx.max(0.0)));
+        }
+        if let Some(mn) = s.min_width.resolve(cb_w) {
+            bw = bw.max(to_bb(mn.max(0.0)));
+        }
+        let abs_x = match (left_v, right_v) {
+            (Some(l), _) => l + ml,
+            (None, Some(r)) => cb_w - r - mr - bw,
+            (None, None) => ml,
+        };
+        let top_v = s.top.resolve(cb_h);
+        let bottom_v = s.bottom.resolve(cb_h);
+        let bh = match s.height.resolve(cb_h) {
+            Some(h) => Some(to_bb_h(h.max(0.0))),
+            None => match (top_v, bottom_v) {
+                (Some(t), Some(b)) => Some((cb_h - t - b - mt - mb).max(0.0)),
+                _ => None,
+            },
+        };
+        let mut sub = Flow::default();
+        let saved_marker = self.marker.take();
+        self.layout_block(
+            node,
+            abs_x - ml,
+            bw + ml + mr,
+            &mut sub,
+            Forced { bw: Some(bw), bh },
+        );
+        self.marker = saved_marker;
+        let (items, fixed_h) = self.flatten(sub);
+        self.fixed_overlays.push(FixedOverlay {
+            items,
+            height: fixed_h,
+            top: s.top,
+            bottom: s.bottom,
+        });
+    }
+
+    fn layout_absolute(&mut self, node: NodeId) {
+        let s = self.style(node);
+        if s.display == Display::None {
+            return;
+        }
+        if s.position == Position::Fixed {
+            self.layout_fixed(node);
+            return;
+        }
+        let Some(&(cb_deco, cb_x, cb_w)) = self.cb_stack.last() else {
+            return;
+        };
         let ml = s.margin_side(3, cb_w);
         let mr = s.margin_side(1, cb_w);
         let frame_h = s.padding_side(1, cb_w) + s.padding_side(3, cb_w) + s.bw(1) + s.bw(3);
@@ -1449,6 +1926,13 @@ impl<'a> LayoutEngine<'a> {
 
     /// Lay out the document root into slices for a content box of width `w`.
     pub fn layout_root(&mut self, w: f64) -> Vec<Slice> {
+        self.layout_root_sized(w, self.page_h)
+    }
+
+    /// Lay out the document root into slices for a content box of size `(w, h)`.
+    pub fn layout_root_sized(&mut self, w: f64, h: f64) -> Vec<Slice> {
+        self.page_w = w;
+        self.page_h = h;
         let mut flow = Flow::default();
         let html = self.doc.html;
         self.layout_block(html, 0.0, w, &mut flow, Forced::default());
@@ -1457,13 +1941,26 @@ impl<'a> LayoutEngine<'a> {
     }
 
     pub fn paginate(&self, slices: &[Slice], page_h: f64) -> PagedOutput {
-        Pager::new(page_h, &self.decos, &self.headers, &self.footers).run(slices)
+        Pager::new(
+            page_h,
+            &self.decos,
+            &self.headers,
+            &self.footers,
+            &self.fixed_overlays,
+        )
+        .run(slices)
     }
 
     fn flatten(&self, mut flow: Flow) -> (Vec<Item>, f64) {
         flow.flush();
-        let out =
-            Pager::new(f64::INFINITY, &self.decos, &self.headers, &self.footers).run(&flow.slices);
+        let out = Pager::new(
+            f64::INFINITY,
+            &self.decos,
+            &self.headers,
+            &self.footers,
+            &[],
+        )
+        .run(&flow.slices);
         let items = out.pages.into_iter().flatten().collect();
         (items, out.end_y)
     }
@@ -1642,9 +2139,15 @@ impl<'a> LayoutEngine<'a> {
         let content_x = box_x + bl + pl;
         let content_w = (box_w - frame_h).max(0.0);
 
+        let is_root = node == self.doc.html || node == self.doc.body;
         let is_cb = s.position != Position::Static || node == self.doc.body;
         let keep = s.break_inside_avoid;
-        let deco = self.new_deco(box_x, box_w, &s, is_cb);
+        let deco = self.new_deco(box_x, box_w, &s, is_cb, is_root);
+        if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
+            if !id_attr.is_empty() {
+                flow.slices.push(Slice::Anchor(id_attr.to_string()));
+            }
+        }
         flow.add_margin(mt);
         if keep {
             flow.flush();
@@ -1916,10 +2419,11 @@ impl<'a> LayoutEngine<'a> {
                 if let Some(raw) = self.doc.attr(id, "href") {
                     let trimmed = raw.trim();
                     let low = trimmed.to_ascii_lowercase();
-                    if !trimmed.is_empty()
+                    let valid_anchor = trimmed.starts_with('#') && trimmed.len() > 1;
+                    let valid_uri = !trimmed.is_empty()
                         && !trimmed.starts_with('#')
-                        && !low.starts_with("javascript:")
-                    {
+                        && !low.starts_with("javascript:");
+                    if valid_anchor || valid_uri {
                         return Some(trimmed.to_string());
                     }
                 }
@@ -2061,7 +2565,7 @@ impl<'a> LayoutEngine<'a> {
                     y: mt + bt + pt,
                     w: cw,
                     h: ch,
-                    uri,
+                    target: LinkTarget::from_href(&uri),
                 });
             }
         }
@@ -2374,7 +2878,7 @@ impl<'a> LayoutEngine<'a> {
                                             y: baseline + rs.shift - lm.ascent,
                                             w: tw,
                                             h: (lm.ascent + lm.descent).max(rs.size),
-                                            uri: uri.clone(),
+                                            target: LinkTarget::from_href(uri),
                                         });
                                     }
                                 }
@@ -3146,44 +3650,70 @@ impl<'a> LayoutEngine<'a> {
 
     // ------------------------------------------------------------ tables
 
-    fn table_rows(&self, table: NodeId) -> (Vec<Row>, Vec<NodeId>) {
-        let mut head: Vec<Row> = Vec::new();
-        let mut body: Vec<Row> = Vec::new();
-        let mut foot: Vec<Row> = Vec::new();
+    fn table_rows(&self, table: NodeId) -> (Vec<Row>, Vec<NodeId>, Vec<Len>) {
+        let mut head_trs: Vec<NodeId> = Vec::new();
+        let mut body_sections: Vec<Vec<NodeId>> = Vec::new();
+        let mut loose_body: Vec<NodeId> = Vec::new();
+        let mut foot_trs: Vec<NodeId> = Vec::new();
         let mut captions: Vec<NodeId> = Vec::new();
+        let mut col_lens: Vec<Len> = Vec::new();
         let mut seen_head = false;
         let mut seen_foot = false;
-        let make_row = |tr: NodeId, header: bool, footer: bool| -> Row {
-            let mut cells = Vec::new();
-            let mut col = 0usize;
-            for c in self.doc.element_children(tr) {
-                if self.display(c) == Display::None {
-                    continue;
+
+        let collect_cols = |node: NodeId, out: &mut Vec<Len>| {
+            let name = self.doc.element_name(node).unwrap_or("");
+            if name == "colgroup" {
+                let mut had_col = false;
+                for ch in self.doc.element_children(node) {
+                    if self.doc.element_name(ch) == Some("col") {
+                        had_col = true;
+                        let span = self
+                            .doc
+                            .attr(ch, "span")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 100);
+                        let w = self.style(ch).width;
+                        for _ in 0..span {
+                            out.push(w);
+                        }
+                    }
                 }
+                if !had_col {
+                    let span = self
+                        .doc
+                        .attr(node, "span")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 100);
+                    let w = self.style(node).width;
+                    for _ in 0..span {
+                        out.push(w);
+                    }
+                }
+            } else {
                 let span = self
                     .doc
-                    .attr(c, "colspan")
+                    .attr(node, "span")
                     .and_then(|v| v.trim().parse::<usize>().ok())
                     .unwrap_or(1)
-                    .clamp(1, 1000);
-                cells.push(Cell { node: c, col, span });
-                col += span;
-            }
-            Row {
-                node: tr,
-                cells,
-                header,
-                footer,
+                    .clamp(1, 100);
+                let w = self.style(node).width;
+                for _ in 0..span {
+                    out.push(w);
+                }
             }
         };
+
         for c in self.doc.element_children(table) {
             match self.display(c) {
                 Display::TableCaption => captions.push(c),
+                Display::TableColumn => collect_cols(c, &mut col_lens),
                 Display::TableHeaderGroup if !seen_head => {
                     seen_head = true;
                     for tr in self.doc.element_children(c) {
                         if self.display(tr) != Display::None {
-                            head.push(make_row(tr, true, false));
+                            head_trs.push(tr);
                         }
                     }
                 }
@@ -3191,37 +3721,106 @@ impl<'a> LayoutEngine<'a> {
                     seen_foot = true;
                     for tr in self.doc.element_children(c) {
                         if self.display(tr) != Display::None {
-                            foot.push(make_row(tr, false, true));
+                            foot_trs.push(tr);
                         }
                     }
                 }
-                Display::TableRow => body.push(make_row(c, false, false)),
-                Display::None | Display::TableColumn => {}
+                Display::TableRow => loose_body.push(c),
+                Display::None => {}
                 _ => {
+                    if !loose_body.is_empty() {
+                        body_sections.push(std::mem::take(&mut loose_body));
+                    }
+                    let mut sec = Vec::new();
                     for tr in self.doc.element_children(c) {
                         if self.display(tr) != Display::None {
-                            body.push(make_row(tr, false, false));
+                            sec.push(tr);
                         }
+                    }
+                    if !sec.is_empty() {
+                        body_sections.push(sec);
                     }
                 }
             }
         }
-        let mut rows = head;
-        rows.extend(body);
-        rows.extend(foot);
-        (rows, captions)
+        if !loose_body.is_empty() {
+            body_sections.push(loose_body);
+        }
+
+        let build_section = |trs: &[NodeId], header: bool, footer: bool| -> Vec<Row> {
+            let sec_len = trs.len();
+            let mut occupied: BTreeSet<(usize, usize)> = BTreeSet::new();
+            let mut out = Vec::with_capacity(sec_len);
+            for (local_ri, &tr) in trs.iter().enumerate() {
+                let mut cells = Vec::new();
+                let mut col = 0usize;
+                for c in self.doc.element_children(tr) {
+                    if self.display(c) == Display::None {
+                        continue;
+                    }
+                    while occupied.contains(&(local_ri, col)) {
+                        col += 1;
+                    }
+                    let span = self
+                        .doc
+                        .attr(c, "colspan")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 1000);
+                    let max_rs = (sec_len - local_ri).max(1);
+                    let rowspan = match self
+                        .doc
+                        .attr(c, "rowspan")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                    {
+                        Some(0) => max_rs,
+                        Some(r) => r.clamp(1, max_rs),
+                        None => 1,
+                    };
+                    for r_off in 0..rowspan {
+                        for c_off in 0..span {
+                            occupied.insert((local_ri + r_off, col + c_off));
+                        }
+                    }
+                    cells.push(Cell {
+                        node: c,
+                        col,
+                        span,
+                        rowspan,
+                    });
+                    col += span;
+                }
+                out.push(Row {
+                    node: tr,
+                    cells,
+                    header,
+                    footer,
+                });
+            }
+            out
+        };
+
+        let mut rows = build_section(&head_trs, true, false);
+        for sec in &body_sections {
+            rows.extend(build_section(sec, false, false));
+        }
+        rows.extend(build_section(&foot_trs, false, true));
+        (rows, captions, col_lens)
     }
 
     /// Per-cell resolved (collapsed or separate) border edges: [t, r, b, l].
     fn cell_edges(&self, rows: &[Row], ts: &ComputedStyle, collapse: bool) -> Vec<Vec<[Edge; 4]>> {
         let mut out: Vec<Vec<[Edge; 4]>> = Vec::with_capacity(rows.len());
-        let owner = |r: usize, col: usize| -> Option<NodeId> {
-            rows.get(r)?
-                .cells
-                .iter()
-                .find(|c| col >= c.col && col < c.col + c.span)
-                .map(|c| c.node)
-        };
+        let mut owner_grid: BTreeMap<(usize, usize), NodeId> = BTreeMap::new();
+        for (ri, row) in rows.iter().enumerate() {
+            for cell in &row.cells {
+                for r_off in 0..cell.rowspan {
+                    for c_off in 0..cell.span {
+                        owner_grid.insert((ri + r_off, cell.col + c_off), cell.node);
+                    }
+                }
+            }
+        }
         let ncols = rows
             .iter()
             .map(|r| r.cells.iter().map(|c| c.col + c.span).max().unwrap_or(0))
@@ -3247,19 +3846,23 @@ impl<'a> LayoutEngine<'a> {
                 e[0] = Edge::win(e[0], Edge::of(&rs, 0));
                 if ri == 0 {
                     e[0] = Edge::win(e[0], Edge::of(ts, 0));
-                } else if let Some(n) = owner(ri - 1, cell.col) {
+                } else if let Some(&n) = owner_grid.get(&(ri - 1, cell.col)) {
                     e[0] = Edge::win(e[0], Edge::of(&self.style(n), 2));
                     if let Some(prow) = rows.get(ri - 1) {
                         e[0] = Edge::win(e[0], Edge::of(&self.style(prow.node), 2));
                     }
                 }
                 // bottom
-                e[2] = Edge::win(e[2], Edge::of(&rs, 2));
-                if ri + 1 == rows.len() {
+                let end_ri = (ri + cell.rowspan).min(rows.len());
+                let last_ri = end_ri.saturating_sub(1);
+                if let Some(lrow) = rows.get(last_ri) {
+                    e[2] = Edge::win(e[2], Edge::of(&self.style(lrow.node), 2));
+                }
+                if end_ri >= rows.len() {
                     e[2] = Edge::win(e[2], Edge::of(ts, 2));
-                } else if let Some(n) = owner(ri + 1, cell.col) {
+                } else if let Some(&n) = owner_grid.get(&(end_ri, cell.col)) {
                     e[2] = Edge::win(e[2], Edge::of(&self.style(n), 0));
-                    if let Some(nrow) = rows.get(ri + 1) {
+                    if let Some(nrow) = rows.get(end_ri) {
                         e[2] = Edge::win(e[2], Edge::of(&self.style(nrow.node), 0));
                     }
                 }
@@ -3267,14 +3870,14 @@ impl<'a> LayoutEngine<'a> {
                 if cell.col == 0 {
                     e[3] = Edge::win(e[3], Edge::of(ts, 3));
                     e[3] = Edge::win(e[3], Edge::of(&rs, 3));
-                } else if let Some(n) = owner(ri, cell.col - 1) {
+                } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
                     e[3] = Edge::win(e[3], Edge::of(&self.style(n), 1));
                 }
                 // right
                 if cell.col + cell.span >= ncols {
                     e[1] = Edge::win(e[1], Edge::of(ts, 1));
                     e[1] = Edge::win(e[1], Edge::of(&rs, 1));
-                } else if let Some(n) = owner(ri, cell.col + cell.span) {
+                } else if let Some(&n) = owner_grid.get(&(ri, cell.col + cell.span)) {
                     e[1] = Edge::win(e[1], Edge::of(&self.style(n), 3));
                 }
                 re.push(e);
@@ -3448,7 +4051,7 @@ impl<'a> LayoutEngine<'a> {
 
     fn table_intrinsic(&mut self, node: NodeId) -> (f64, f64) {
         let ts = self.style(node);
-        let (rows, _) = self.table_rows(node);
+        let (rows, _, _) = self.table_rows(node);
         let collapse = ts.border_collapse;
         let (hs, _) = if collapse {
             (0.0, 0.0)
@@ -3482,7 +4085,12 @@ impl<'a> LayoutEngine<'a> {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
         }
-        let (rows, captions) = self.table_rows(node);
+        if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
+            if !id_attr.is_empty() {
+                flow.slices.push(Slice::Anchor(id_attr.to_string()));
+            }
+        }
+        let (rows, captions, col_lens) = self.table_rows(node);
         for c in captions {
             self.layout_block(c, x, avail_w, flow, Forced::default());
         }
@@ -3507,10 +4115,24 @@ impl<'a> LayoutEngine<'a> {
         let mut ml = ts.margin_side(3, avail_w);
         let mr = ts.margin_side(1, avail_w);
         let avail = (avail_w - ml - mr).max(0.0);
+        let use_fixed_layout =
+            ts.table_layout_fixed && (forced.bw.is_some() || !ts.width.is_auto());
         let table_w = match forced.bw {
-            Some(w) => w.max(min_table),
+            Some(w) => {
+                if use_fixed_layout {
+                    w
+                } else {
+                    w.max(min_table)
+                }
+            }
             None => match ts.width.resolve(avail_w) {
-                Some(w) => w.max(min_table),
+                Some(w) => {
+                    if use_fixed_layout {
+                        w
+                    } else {
+                        w.max(min_table)
+                    }
+                }
                 None => {
                     let pct_total: f64 = pct.iter().flatten().sum();
                     let mut want = max_table;
@@ -3535,7 +4157,11 @@ impl<'a> LayoutEngine<'a> {
         } else {
             (table_w - extra).max(0.0)
         };
-        let widths = distribute_columns(cols_w, &mins, &maxs, &fixed, &pct);
+        let widths = if use_fixed_layout {
+            distribute_columns_fixed(cols_w, n, &col_lens, rows.first(), self.styles)
+        } else {
+            distribute_columns(cols_w, &mins, &maxs, &fixed, &pct)
+        };
         let tx = x + ml;
         let mut col_x = Vec::with_capacity(n + 1);
         let mut cx = tx + frame[3] + hs;
@@ -3556,7 +4182,7 @@ impl<'a> LayoutEngine<'a> {
         } else {
             ts.clone()
         };
-        let deco = self.new_deco(tx, table_w, &deco_style, false);
+        let deco = self.new_deco(tx, table_w, &deco_style, false, false);
         flow.add_margin(ts.margin_side(0, avail_w));
         flow.flush();
         if let Some(d) = deco {
@@ -3576,59 +4202,166 @@ impl<'a> LayoutEngine<'a> {
         let mut footer_h = 0.0f64;
         let total_rows = rows.len();
         let first_body = header_count;
-        for (ri, row) in rows.iter().enumerate() {
-            let (h, items) = self.layout_row(row, ri, &edges, &col_x, &widths, hs, collapse);
-            let keep_group_start = ri == 0 && header_count > 0;
-            if keep_group_start {
-                flow.flush();
-                flow.slices.push(Slice::KeepStart);
-            }
-            if vs > 0.0 {
-                flow.slices.push(Slice::Gap {
-                    h: vs,
-                    truncate: false,
-                });
-            }
-            let is_body = !row.header && !row.footer;
-            if row.header {
+        let has_rowspan = rows.iter().any(|r| r.cells.iter().any(|c| c.rowspan > 1));
+
+        if !has_rowspan {
+            for (ri, row) in rows.iter().enumerate() {
+                let (h, items) = self.layout_row(row, ri, &edges, &col_x, &widths, hs, collapse);
+                let keep_group_start = ri == 0 && header_count > 0;
+                if keep_group_start {
+                    flow.flush();
+                    flow.slices.push(Slice::KeepStart);
+                }
                 if vs > 0.0 {
-                    header_slices.push(Slice::Gap {
+                    flow.slices.push(Slice::Gap {
                         h: vs,
                         truncate: false,
                     });
                 }
-                header_slices.push(Slice::Content {
-                    h,
-                    items: items.clone(),
-                    table: None,
-                });
-            }
-            if row.footer {
-                if vs > 0.0 {
-                    footer_slices.push(Slice::Gap {
-                        h: vs,
-                        truncate: false,
+                let is_body = !row.header && !row.footer;
+                if row.header {
+                    if vs > 0.0 {
+                        header_slices.push(Slice::Gap {
+                            h: vs,
+                            truncate: false,
+                        });
+                    }
+                    header_slices.push(Slice::Content {
+                        h,
+                        items: items.clone(),
+                        table: None,
                     });
-                    footer_h += vs;
                 }
-                footer_slices.push(Slice::Content {
+                if row.footer {
+                    if vs > 0.0 {
+                        footer_slices.push(Slice::Gap {
+                            h: vs,
+                            truncate: false,
+                        });
+                        footer_h += vs;
+                    }
+                    footer_slices.push(Slice::Content {
+                        h,
+                        items: items.clone(),
+                        table: None,
+                    });
+                    footer_h += h;
+                }
+                flow.content(
                     h,
-                    items: items.clone(),
-                    table: None,
-                });
-                footer_h += h;
+                    items,
+                    if is_body && (header_count > 0 || footer_count > 0) {
+                        Some(tid)
+                    } else {
+                        None
+                    },
+                );
+                if header_count > 0 && ri == first_body.min(total_rows.saturating_sub(1)) {
+                    flow.slices.push(Slice::KeepEnd);
+                }
             }
-            flow.content(
-                h,
-                items,
-                if is_body && (header_count > 0 || footer_count > 0) {
-                    Some(tid)
+        } else {
+            let mut ri = 0usize;
+            while ri < total_rows {
+                let is_header = rows.get(ri).is_some_and(|r| r.header);
+                let is_footer = rows.get(ri).is_some_and(|r| r.footer);
+                let mut cluster_end = ri + 1;
+                let mut scan = ri;
+                while scan < cluster_end && scan < total_rows {
+                    if let Some(row) = rows.get(scan) {
+                        for cell in &row.cells {
+                            let reach = (scan + cell.rowspan).min(total_rows);
+                            // Never merge across header/body/footer section boundaries.
+                            let mut clamped = reach;
+                            for k in (scan + 1)..reach {
+                                if rows
+                                    .get(k)
+                                    .is_none_or(|r| r.header != is_header || r.footer != is_footer)
+                                {
+                                    clamped = k;
+                                    break;
+                                }
+                            }
+                            if clamped > cluster_end {
+                                cluster_end = clamped;
+                            }
+                        }
+                    }
+                    scan += 1;
+                }
+                let (h, items) = if cluster_end == ri + 1 {
+                    match rows.get(ri) {
+                        Some(row) => {
+                            self.layout_row(row, ri, &edges, &col_x, &widths, hs, collapse)
+                        }
+                        None => (0.0, Vec::new()),
+                    }
                 } else {
-                    None
-                },
-            );
-            if header_count > 0 && ri == first_body.min(total_rows.saturating_sub(1)) {
-                flow.slices.push(Slice::KeepEnd);
+                    self.layout_row_cluster(
+                        &rows,
+                        ri,
+                        cluster_end,
+                        &edges,
+                        &col_x,
+                        &widths,
+                        hs,
+                        vs,
+                        collapse,
+                    )
+                };
+                if ri == 0 && header_count > 0 {
+                    flow.flush();
+                    flow.slices.push(Slice::KeepStart);
+                }
+                if vs > 0.0 {
+                    flow.slices.push(Slice::Gap {
+                        h: vs,
+                        truncate: false,
+                    });
+                }
+                let is_body = !is_header && !is_footer;
+                if is_header {
+                    if vs > 0.0 {
+                        header_slices.push(Slice::Gap {
+                            h: vs,
+                            truncate: false,
+                        });
+                    }
+                    header_slices.push(Slice::Content {
+                        h,
+                        items: items.clone(),
+                        table: None,
+                    });
+                }
+                if is_footer {
+                    if vs > 0.0 {
+                        footer_slices.push(Slice::Gap {
+                            h: vs,
+                            truncate: false,
+                        });
+                        footer_h += vs;
+                    }
+                    footer_slices.push(Slice::Content {
+                        h,
+                        items: items.clone(),
+                        table: None,
+                    });
+                    footer_h += h;
+                }
+                flow.content(
+                    h,
+                    items,
+                    if is_body && (header_count > 0 || footer_count > 0) {
+                        Some(tid)
+                    } else {
+                        None
+                    },
+                );
+                let target_end = first_body.min(total_rows.saturating_sub(1));
+                if header_count > 0 && ri <= target_end && cluster_end > target_end {
+                    flow.slices.push(Slice::KeepEnd);
+                }
+                ri = cluster_end;
             }
         }
         if !header_slices.is_empty() {
@@ -3831,6 +4564,287 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         (row_h, out)
+    }
+
+    /// Lay out a contiguous cluster of rows `[r_start..r_end)` linked by `rowspan > 1` cells.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_row_cluster(
+        &mut self,
+        rows: &[Row],
+        r_start: usize,
+        r_end: usize,
+        edges: &[Vec<[Edge; 4]>],
+        col_x: &[f64],
+        widths: &[f64],
+        hs: f64,
+        vs: f64,
+        collapse: bool,
+    ) -> (f64, Vec<Item>) {
+        let count = r_end.saturating_sub(r_start);
+        if count == 0 {
+            return (0.0, Vec::new());
+        }
+        struct LaidSpanCell {
+            r0: usize,
+            rowspan: usize,
+            x: f64,
+            w: f64,
+            h: f64,
+            items: Vec<Item>,
+            valign: VAlign,
+            style: ComputedStyle,
+            e: [Edge; 4],
+            inset: [f64; 4],
+        }
+        let mut laid: Vec<LaidSpanCell> = Vec::new();
+        let mut row_heights = vec![0.0f64; count];
+        let mut row_styles: Vec<ComputedStyle> = Vec::with_capacity(count);
+
+        for local_ri in 0..count {
+            let ri = r_start + local_ri;
+            let Some(row) = rows.get(ri) else {
+                row_styles.push(ComputedStyle::default());
+                continue;
+            };
+            let rs = self.style(row.node);
+            if let Len::Pt(rh) = rs.height {
+                if let Some(slot) = row_heights.get_mut(local_ri) {
+                    *slot = slot.max(rh);
+                }
+            }
+            row_styles.push(rs);
+
+            for (ci, cell) in row.cells.iter().enumerate() {
+                let cs = self.style(cell.node);
+                let e = edges
+                    .get(ri)
+                    .and_then(|r| r.get(ci))
+                    .copied()
+                    .unwrap_or([Edge::NONE; 4]);
+                let inset: [f64; 4] = if collapse {
+                    [
+                        e[0].width / 2.0,
+                        e[1].width / 2.0,
+                        e[2].width / 2.0,
+                        e[3].width / 2.0,
+                    ]
+                } else {
+                    [e[0].width, e[1].width, e[2].width, e[3].width]
+                };
+                let cx = col_x.get(cell.col).copied().unwrap_or(0.0);
+                let end = (cell.col + cell.span).min(widths.len());
+                let cw: f64 = widths.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
+                    + hs * (cell.span.saturating_sub(1)) as f64;
+                let pad = [
+                    layout_unit(cs.padding_side(0, cw)),
+                    layout_unit(cs.padding_side(1, cw)),
+                    layout_unit(cs.padding_side(2, cw)),
+                    layout_unit(cs.padding_side(3, cw)),
+                ];
+                let content_x = cx + inset[3] + pad[3];
+                let content_w = (cw - inset[1] - inset[3] - pad[1] - pad[3]).max(0.0);
+                let mut sub = Flow::default();
+                let saved = self.marker.take();
+                self.layout_children(cell.node, content_x, content_w, &mut sub);
+                self.marker = saved;
+                let (mut items, ch) = self.flatten(sub);
+                let mut h = ch + pad[0] + pad[2] + inset[0] + inset[2];
+                if let Len::Pt(sh) = cs.height {
+                    let sh = if cs.border_box {
+                        sh
+                    } else {
+                        sh + pad[0] + pad[2] + inset[0] + inset[2]
+                    };
+                    h = h.max(sh);
+                }
+                for it in &mut items {
+                    it.translate(0.0, inset[0] + pad[0]);
+                }
+                let eff_rs = cell.rowspan.min(count.saturating_sub(local_ri)).max(1);
+                if eff_rs == 1 {
+                    if let Some(slot) = row_heights.get_mut(local_ri) {
+                        *slot = slot.max(h);
+                    }
+                }
+                laid.push(LaidSpanCell {
+                    r0: local_ri,
+                    rowspan: eff_rs,
+                    x: cx,
+                    w: cw,
+                    h,
+                    items,
+                    valign: cs.vertical_align,
+                    style: cs,
+                    e,
+                    inset,
+                });
+            }
+        }
+
+        // Distribute height required by `rowspan > 1` cells across their spanned rows.
+        let mut span_indices: Vec<usize> = laid
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.rowspan > 1)
+            .map(|(idx, _)| idx)
+            .collect();
+        span_indices.sort_by_key(|&idx| laid.get(idx).map_or(1, |l| l.rowspan));
+        for idx in span_indices {
+            let Some(l) = laid.get(idx) else { continue };
+            let end_r = (l.r0 + l.rowspan).min(count);
+            let cur_span: f64 = row_heights
+                .get(l.r0..end_r)
+                .unwrap_or(&[])
+                .iter()
+                .sum::<f64>()
+                + vs * (end_r.saturating_sub(l.r0).saturating_sub(1)) as f64;
+            if l.h > cur_span {
+                let extra = l.h - cur_span;
+                let n_rows = (end_r - l.r0).max(1) as f64;
+                let per = extra / n_rows;
+                for r in l.r0..end_r {
+                    if let Some(slot) = row_heights.get_mut(r) {
+                        *slot += per;
+                    }
+                }
+            }
+        }
+
+        let mut row_y = Vec::with_capacity(count);
+        let mut acc_y = 0.0f64;
+        for (k, &rh) in row_heights.iter().enumerate() {
+            if k > 0 {
+                acc_y += vs;
+            }
+            row_y.push(acc_y);
+            acc_y += rh;
+        }
+        let cluster_h = acc_y;
+
+        let table_x0 = col_x.first().copied().unwrap_or(0.0);
+        let table_x1 = col_x
+            .last()
+            .copied()
+            .map(|v| (v - hs).max(table_x0))
+            .unwrap_or(table_x0);
+        let table_inner_w = (table_x1 - table_x0).max(0.0);
+
+        let mut out = Vec::new();
+        // 1. Row backgrounds
+        for (k, rs) in row_styles.iter().enumerate() {
+            if let Some(bg) = rs.background {
+                let ry = row_y.get(k).copied().unwrap_or(0.0);
+                let rh = row_heights.get(k).copied().unwrap_or(0.0);
+                if table_inner_w > 0.0 && rh > 0.0 {
+                    out.push(Item::Rect {
+                        x: table_x0,
+                        y: ry,
+                        w: table_inner_w,
+                        h: rh,
+                        color: bg,
+                    });
+                }
+            }
+        }
+
+        let span_height = |r0: usize, rs: usize| -> f64 {
+            let end_r = (r0 + rs).min(count);
+            row_heights
+                .get(r0..end_r)
+                .unwrap_or(&[])
+                .iter()
+                .sum::<f64>()
+                + vs * (end_r.saturating_sub(r0).saturating_sub(1)) as f64
+        };
+
+        // 2. Cell backgrounds
+        for l in &laid {
+            if l.style.visibility_hidden {
+                continue;
+            }
+            if let Some(bg) = l.style.background {
+                let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
+                let ch = span_height(l.r0, l.rowspan);
+                push_background(&mut out, l.x, cy, l.w, ch, 0.0, bg);
+            }
+        }
+
+        // 3. Cell borders and contents
+        for l in laid {
+            let cy = row_y.get(l.r0).copied().unwrap_or(0.0);
+            let ch = span_height(l.r0, l.rowspan);
+            let dy = match l.valign {
+                VAlign::Middle => (ch - l.h) / 2.0,
+                VAlign::Bottom => ch - l.h,
+                _ => 0.0,
+            };
+            if collapse {
+                let mut b = Vec::new();
+                for side in 0..4 {
+                    let e = l.e[side];
+                    if e.width <= 0.0 || matches!(e.style, BorderStyle::None | BorderStyle::Hidden)
+                    {
+                        continue;
+                    }
+                    let half = e.width / 2.0;
+                    let (rx, ry, rw, rh) = match side {
+                        0 => (
+                            l.x - l.inset[3],
+                            cy - half,
+                            l.w + l.inset[3] + l.inset[1],
+                            e.width,
+                        ),
+                        1 => (
+                            l.x + l.w - half,
+                            cy - l.inset[0],
+                            e.width,
+                            ch + l.inset[0] + l.inset[2],
+                        ),
+                        2 => (
+                            l.x - l.inset[3],
+                            cy + ch - half,
+                            l.w + l.inset[3] + l.inset[1],
+                            e.width,
+                        ),
+                        _ => (
+                            l.x - half,
+                            cy - l.inset[0],
+                            e.width,
+                            ch + l.inset[0] + l.inset[2],
+                        ),
+                    };
+                    let mut ws = [0.0; 4];
+                    ws[side] = e.width;
+                    let mut st = [BorderStyle::None; 4];
+                    st[side] = e.style;
+                    let mut cl = [e.color; 4];
+                    cl[side] = e.color;
+                    let mut mask = [false; 4];
+                    mask[side] = true;
+                    push_borders(&mut b, rx, ry, rw, rh, ws, cl, st, 0.0, mask);
+                }
+                out.extend(b);
+            } else {
+                push_borders(
+                    &mut out,
+                    l.x,
+                    cy,
+                    l.w,
+                    ch,
+                    [l.e[0].width, l.e[1].width, l.e[2].width, l.e[3].width],
+                    [l.e[0].color, l.e[1].color, l.e[2].color, l.e[3].color],
+                    [l.e[0].style, l.e[1].style, l.e[2].style, l.e[3].style],
+                    l.style.border_radius,
+                    [true; 4],
+                );
+            }
+            for mut it in l.items {
+                it.translate(0.0, cy + dy);
+                out.push(it);
+            }
+        }
+
+        (cluster_h, out)
     }
 
     // ------------------------------------------------------------ intrinsic
@@ -4199,7 +5213,7 @@ mod tests {
             });
         }
         let footers = BTreeMap::new();
-        let out = Pager::new(100.0, &decos, &headers, &footers).run(&slices);
+        let out = Pager::new(100.0, &decos, &headers, &footers, &[]).run(&slices);
         assert!(out.pages.len() >= 3);
         // The second page starts with the repeated header (no truncated gap).
         assert!(out.pages.iter().all(|p| !p.is_empty()));

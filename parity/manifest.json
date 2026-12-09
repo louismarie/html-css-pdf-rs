@@ -127,6 +127,56 @@
       "id": "25_at_font_face",
       "description": "Custom @font-face local TrueType font loading (regular + bold) with subsetted glyph embedding",
       "fixture": "fixtures/25_at_font_face.json"
+    },
+    {
+      "id": "26_facturx_pdfa3_invoice",
+      "description": "Full European B2B e-invoice with PDF/A-3b, embedded Factur-X XML (/AFRelationship /Alternative), PNG logo, SVG QR, VAT, €",
+      "fixture": "fixtures/26_facturx_pdfa3_invoice.json"
+    },
+    {
+      "id": "27_position_fixed_running_header_footer",
+      "description": "4-page contract with position: fixed running header & footer repeating on every page",
+      "fixture": "fixtures/27_position_fixed_running_header_footer.json"
+    },
+    {
+      "id": "28_table_rowspan_colspan_statement",
+      "description": "Financial statement combining rowspan and colspan with table-layout: fixed, zebra striping, and right-aligned numbers",
+      "fixture": "fixtures/28_table_rowspan_colspan_statement.json"
+    },
+    {
+      "id": "29_rotated_watermark_and_opacity",
+      "description": "Invoice with transform: rotate(-35deg) and opacity: 0.18 diagonal CONFIDENTIAL watermark",
+      "fixture": "fixtures/29_rotated_watermark_and_opacity.json"
+    },
+    {
+      "id": "30_gradients_and_box_shadows",
+      "description": "Executive summary report with linear-gradient Type 2 axial shading banner, box-shadow KPI cards, border-radius, and CSS Grid",
+      "fixture": "fixtures/30_gradients_and_box_shadows.json"
+    },
+    {
+      "id": "31_overflow_hidden_clipping",
+      "description": "Clipped cards and badges using overflow: hidden + border-radius via PDF clipping paths (W n)",
+      "fixture": "fixtures/31_overflow_hidden_clipping.json"
+    },
+    {
+      "id": "32_svg_complex_charts_and_paths",
+      "description": "Embedded multi-series SVG bar + cubic/quadratic Bezier line chart with dashed grid and legend",
+      "fixture": "fixtures/32_svg_complex_charts_and_paths.json"
+    },
+    {
+      "id": "33_toc_internal_anchor_links",
+      "description": "Multi-page specification with internal <a href='#sec-2'> clickable PDF /Dest links and external /URI links",
+      "fixture": "fixtures/33_toc_internal_anchor_links.json"
+    },
+    {
+      "id": "34_complex_nested_flexbox_invoice",
+      "description": "Shipping label & packing slip with nested Flexbox rows/columns, inline SVG barcode, and dense key-value grid",
+      "fixture": "fixtures/34_complex_nested_flexbox_invoice.json"
+    },
+    {
+      "id": "35_stress_50page_catalog",
+      "description": "50-page multi-table industrial product catalog stress benchmark",
+      "fixture": "fixtures/35_stress_50page_catalog.json"
     }
   ]
 }

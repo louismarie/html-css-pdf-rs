@@ -1,0 +1,21 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expect_vector_ops": true,
+  "expected_min_links": 4,
+  "expected_min_internal_links": 3,
+  "expected_pdf_strings": [
+    "/Subtype /Link",
+    "/Dest [",
+    "/S /URI /URI (https://docs.example.com/spec)"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Technical Specification with Table of Contents</title><style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.toc { border: 1px solid #cbd5e1; border-radius: 6pt; padding: 12pt 16pt; background: #f8fafc; margin-top: 12pt; }\n.toc ul { margin: 6pt 0 0 0; padding-left: 18pt; }\n.toc li { margin: 5pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\n.chapter { page-break-before: always; }\nh1 { font-size: 18pt; margin: 0 0 8pt 0; }\nh2 { font-size: 14pt; color: #1e3a8a; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 4pt; margin: 0 0 10pt 0; }\n</style></head><body>\n<h1 id=\"top\">System Architecture &amp; PDF Navigation Guide</h1>\n<p>Reference specification available at <a href=\"https://docs.example.com/spec\">https://docs.example.com/spec</a>.</p>\n<div class=\"toc\">\n  <h2 style=\"margin-top:0;\">Table of Contents</h2>\n  <ul>\n    <li><a href=\"#sec-2\">Section 2 — Layout &amp; Pagination Engine</a></li>\n    <li><a href=\"#sec-3\">Section 3 — PDF/A-3b &amp; E-Invoicing Archive</a></li>\n  </ul>\n</div>\n<div class=\"chapter\" id=\"sec-2\">\n  <h2>Section 2 — Layout &amp; Pagination Engine</h2>\n  <p>This chapter resides on page 2 and is targeted directly by an internal PDF /Dest link annotation from the Table of Contents.</p>\n  <p>Jump back to <a href=\"#top\">Top of Document</a> or continue to Section 3.</p>\n</div>\n<div class=\"chapter\" id=\"sec-3\">\n  <h2>Section 3 — PDF/A-3b &amp; E-Invoicing Archive</h2>\n  <p>This chapter resides on page 3, completing multi-page internal navigation verification.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "System Architecture & PDF Navigation Guide",
+    "Table of Contents",
+    "Section 2 — Layout & Pagination Engine",
+    "Section 3 — PDF/A-3b & E-Invoicing Archive"
+  ]
+}

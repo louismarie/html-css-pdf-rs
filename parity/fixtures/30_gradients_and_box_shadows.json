@@ -1,0 +1,22 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_shadings": 2,
+  "expected_min_extgstates": 1,
+  "expected_pdf_strings": [
+    "/ShadingType 2",
+    "/Sh0 sh",
+    "/ExtGState"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Executive Summary Q4 2026</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.banner {\n  background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #0284c7 100%);\n  color: #ffffff;\n  padding: 18pt 20pt;\n  border-radius: 8pt;\n  margin-bottom: 16pt;\n}\n.banner h1 { margin: 0; font-size: 18pt; }\n.banner p { margin: 4pt 0 0 0; font-size: 9.5pt; color: #e0f2fe; }\n.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt; margin-bottom: 16pt; }\n.kpi {\n  background: #ffffff;\n  border: 1px solid #e2e8f0;\n  border-radius: 6pt;\n  padding: 12pt;\n  box-shadow: 0 3pt 8pt rgba(15, 23, 42, 0.14);\n}\n.kpi-label { font-size: 8.5pt; color: #64748b; text-transform: uppercase; margin: 0 0 4pt 0; }\n.kpi-val { font-size: 18pt; font-weight: bold; color: #0f172a; margin: 0; }\n.kpi-delta { font-size: 8.5pt; color: #16a34a; margin: 4pt 0 0 0; font-weight: bold; }\n.accent-bar {\n  height: 10pt;\n  border-radius: 5pt;\n  background: linear-gradient(to right, #2563eb, #10b981, #f59e0b);\n  margin: 14pt 0;\n}\n.summary-card {\n  background: #f8fafc;\n  border: 1px solid #cbd5e1;\n  border-radius: 6pt;\n  padding: 12pt 14pt;\n  box-shadow: 0 2pt 6pt rgba(30, 41, 59, 0.10);\n}\n</style></head><body>\n<div class=\"banner\">\n  <h1>Q4 2026 Executive Performance Summary</h1>\n  <p>Global B2B Document Automation — Revenue, Latency &amp; Reliability Highlights</p>\n</div>\n<div class=\"grid\">\n  <div class=\"kpi\">\n    <p class=\"kpi-label\">Annual Recurring Revenue</p>\n    <p class=\"kpi-val\">14,8 M€</p>\n    <p class=\"kpi-delta\">+34.2% YoY</p>\n  </div>\n  <div class=\"kpi\">\n    <p class=\"kpi-label\">P99 PDF Render Latency</p>\n    <p class=\"kpi-val\">3.4 ms</p>\n    <p class=\"kpi-delta\">-98.9% vs Browser</p>\n  </div>\n  <div class=\"kpi\">\n    <p class=\"kpi-label\">SLA Availability</p>\n    <p class=\"kpi-val\">99.99%</p>\n    <p class=\"kpi-delta\">Zero Incidents</p>\n  </div>\n</div>\n<div class=\"accent-bar\"></div>\n<div class=\"summary-card\">\n  <h2 style=\"margin:0 0 6pt 0;font-size:12pt;\">Operational Commentary</h2>\n  <p style=\"margin:0;line-height:1.45;\">Migrating the invoice generation pipeline to pure-Rust native PDF 1.7 rendering eliminated headless browser cold-start spikes, cut container memory footprint by 18x, and enabled deterministic Factur-X PDF/A-3b archiving at scale.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Q4 2026 Executive Performance Summary",
+    "14,8 M€",
+    "3.4 ms",
+    "99.99%",
+    "Operational Commentary"
+  ]
+}

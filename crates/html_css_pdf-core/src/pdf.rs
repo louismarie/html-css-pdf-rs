@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::fonts::{self, Family, FontKey};
 use crate::images::{DecodedImage, ImageEncoding};
-use crate::layout::{Item, PathOp};
+use crate::layout::{Item, LinkTarget, PathOp};
+use crate::style::{BoxShadow, GradientStop};
 use crate::ttf::{self, FontRegistry, PdfFontRef, ShapedPayload};
 use crate::values::Color;
 use crate::RenderError;
@@ -82,6 +83,9 @@ pub struct Attachment {
     #[serde(default)]
     pub description: Option<String>,
     pub data: Vec<u8>,
+    /// Optional PDF/A-3 `/AFRelationship` (e.g. `Alternative`, `Data`, `Source`, `Supplement`).
+    #[serde(default)]
+    pub relationship: Option<String>,
 }
 
 /// Structural metadata extracted by [`inspect_pdf`].
@@ -99,7 +103,21 @@ pub struct PdfInfo {
     #[serde(default)]
     pub link_count: usize,
     #[serde(default)]
+    pub internal_link_count: usize,
+    #[serde(default)]
     pub attachment_count: usize,
+    #[serde(default)]
+    pub has_xmp_metadata: bool,
+    #[serde(default)]
+    pub has_output_intent: bool,
+    #[serde(default)]
+    pub has_trailer_id: bool,
+    #[serde(default)]
+    pub unembedded_font_count: usize,
+    #[serde(default)]
+    pub shading_count: usize,
+    #[serde(default)]
+    pub extgstate_count: usize,
 }
 
 fn fmt_num(v: f64) -> String {
@@ -295,6 +313,452 @@ fn push_circle_path(stream: &mut String, cx: f64, cy: f64, r: f64) {
     stream.push_str("h\n");
 }
 
+fn alpha_key(a: f64) -> u16 {
+    (a.clamp(0.0, 1.0) * 1000.0).round() as u16
+}
+
+/// Soft concentric shadow layers `(expand_pt, alpha_factor)` approximating Gaussian blur.
+const SHADOW_BLUR_LAYERS: [(f64, f64); 5] = [
+    (0.60, 0.12),
+    (0.35, 0.18),
+    (0.15, 0.24),
+    (0.00, 0.28),
+    (-0.15, 0.32),
+];
+
+fn shadow_layers(shadow: &BoxShadow, parent_alpha: f64) -> Vec<(f64, f64)> {
+    if shadow.blur <= 0.5 {
+        return vec![(0.0, (shadow.alpha * parent_alpha).clamp(0.0, 1.0))];
+    }
+    SHADOW_BLUR_LAYERS
+        .iter()
+        .map(|&(exp_f, a_f)| {
+            (
+                shadow.blur * exp_f,
+                (shadow.alpha * a_f * parent_alpha).clamp(0.0, 1.0),
+            )
+        })
+        .collect()
+}
+
+/// Format a PDF Type 2 Axial `/Shading` dictionary for a CSS linear gradient.
+fn build_linear_gradient_shading_dict(
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    angle_deg: f64,
+    stops: &[GradientStop],
+) -> String {
+    let rad = angle_deg.to_radians();
+    let dx = rad.sin();
+    let dy = rad.cos();
+    let len = (w * dx.abs() + h * dy.abs()).max(1e-3);
+    let half = len * 0.5;
+    let cx = x0 + w * 0.5;
+    let cy = y0 + h * 0.5;
+    let px0 = cx - dx * half;
+    let py0 = cy - dy * half;
+    let px1 = cx + dx * half;
+    let py1 = cy + dy * half;
+
+    let mut segs: Vec<(f64, f64, Color, Color)> = Vec::new();
+    if let Some(first) = stops.first() {
+        if first.pos > 1e-4 {
+            segs.push((0.0, first.pos, first.color, first.color));
+        }
+        for pair in stops.windows(2) {
+            if let [a, b] = pair {
+                if b.pos > a.pos + 1e-4 {
+                    segs.push((a.pos, b.pos, a.color, b.color));
+                }
+            }
+        }
+        if let Some(last) = stops.last() {
+            if last.pos < 1.0 - 1e-4 {
+                segs.push((last.pos, 1.0, last.color, last.color));
+            }
+        }
+    }
+    if segs.is_empty() {
+        let c0 = stops.first().map_or(Color::WHITE, |s| s.color);
+        let c1 = stops.last().map_or(c0, |s| s.color);
+        segs.push((0.0, 1.0, c0, c1));
+    }
+
+    let fn_dict = if segs.len() == 1 {
+        let (_, _, c0, c1) =
+            segs.first()
+                .copied()
+                .unwrap_or((0.0, 1.0, Color::WHITE, Color::WHITE));
+        format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N 1 >>",
+            fmt_color(c0),
+            fmt_color(c1)
+        )
+    } else {
+        let mut funcs = String::new();
+        let mut bounds = String::new();
+        let mut encode = String::new();
+        for (i, &(_, b_end, c0, c1)) in segs.iter().enumerate() {
+            if i > 0 {
+                funcs.push(' ');
+                encode.push(' ');
+            }
+            let _ = write!(
+                funcs,
+                "<< /FunctionType 2 /Domain [0 1] /C0 [{}] /C1 [{}] /N 1 >>",
+                fmt_color(c0),
+                fmt_color(c1)
+            );
+            encode.push_str("0 1");
+            if i + 1 < segs.len() {
+                if !bounds.is_empty() {
+                    bounds.push(' ');
+                }
+                let _ = write!(bounds, "{}", fmt_num(b_end));
+            }
+        }
+        format!(
+            "<< /FunctionType 3 /Domain [0 1] /Functions [ {funcs} ] /Bounds [ {bounds} ] /Encode [ {encode} ] >>"
+        )
+    };
+
+    format!(
+        "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ {} {} {} {} ] /Function {fn_dict} /Extend [ true true ] >>",
+        fmt_num(px0),
+        fmt_num(py0),
+        fmt_num(px1),
+        fmt_num(py1)
+    )
+}
+
+/// Deterministic pure-Rust SHA-256 returning the first 16 bytes formatted as 32 uppercase hex chars
+/// (for PDF trailer `/ID [<hex> <hex>]`).
+fn deterministic_pdf_id_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut off = 0usize;
+    while let Some(block) = padded.get(off..off + 64) {
+        off += 64;
+        let mut w = [0u32; 64];
+        for (i, slot) in w.iter_mut().enumerate().take(16) {
+            let base = i * 4;
+            let b0 = block.get(base).copied().unwrap_or(0);
+            let b1 = block.get(base + 1).copied().unwrap_or(0);
+            let b2 = block.get(base + 2).copied().unwrap_or(0);
+            let b3 = block.get(base + 3).copied().unwrap_or(0);
+            *slot = u32::from_be_bytes([b0, b1, b2, b3]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut hex = String::with_capacity(32);
+    for word in &h[..4] {
+        let _ = write!(hex, "{word:08X}");
+    }
+    hex
+}
+
+/// Build a compact, spec-valid sRGB IEC61966-2.1 ICC v2.1 profile (976 bytes)
+/// for PDF/A-3b `/OutputIntents`.
+fn build_srgb_icc_profile() -> Vec<u8> {
+    let s15f16 = |v: f64| -> [u8; 4] { ((v * 65536.0).round() as i32).to_be_bytes() };
+    let xyz_tag = |x: f64, y: f64, z: f64| -> Vec<u8> {
+        let mut b = Vec::with_capacity(20);
+        b.extend_from_slice(b"XYZ ");
+        b.extend_from_slice(&[0u8; 4]);
+        b.extend_from_slice(&s15f16(x));
+        b.extend_from_slice(&s15f16(y));
+        b.extend_from_slice(&s15f16(z));
+        b
+    };
+    let desc_tag = |text: &str| -> Vec<u8> {
+        let bytes = text.as_bytes();
+        let len = (bytes.len() + 1) as u32;
+        let mut b = Vec::with_capacity(12 + bytes.len() + 76);
+        b.extend_from_slice(b"desc");
+        b.extend_from_slice(&[0u8; 4]);
+        b.extend_from_slice(&len.to_be_bytes());
+        b.extend_from_slice(bytes);
+        b.push(0);
+        b.extend_from_slice(&[0u8; 75]);
+        while b.len() % 4 != 0 {
+            b.push(0);
+        }
+        b
+    };
+    let text_tag = |text: &str| -> Vec<u8> {
+        let mut b = Vec::with_capacity(12 + text.len());
+        b.extend_from_slice(b"text");
+        b.extend_from_slice(&[0u8; 4]);
+        b.extend_from_slice(text.as_bytes());
+        b.push(0);
+        while b.len() % 4 != 0 {
+            b.push(0);
+        }
+        b
+    };
+    let mut trc = Vec::with_capacity(12 + 512);
+    trc.extend_from_slice(b"curv");
+    trc.extend_from_slice(&[0u8; 4]);
+    trc.extend_from_slice(&256u32.to_be_bytes());
+    for i in 0..256u32 {
+        let u = f64::from(i) / 255.0;
+        let lin = if u <= 0.04045 {
+            u / 12.92
+        } else {
+            ((u + 0.055) / 1.055).powf(2.4)
+        };
+        let v = (lin * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        trc.extend_from_slice(&v.to_be_bytes());
+    }
+
+    let tags_data: [([u8; 4], Vec<u8>); 6] = [
+        (*b"desc", desc_tag("sRGB IEC61966-2.1")),
+        (*b"cprt", text_tag("Public Domain")),
+        (*b"wtpt", xyz_tag(0.95045, 1.00000, 1.08905)),
+        (*b"rXYZ", xyz_tag(0.43607, 0.22249, 0.01392)),
+        (*b"gXYZ", xyz_tag(0.38515, 0.71687, 0.09708)),
+        (*b"bXYZ", xyz_tag(0.14307, 0.06061, 0.71410)),
+    ];
+    let tag_count = (tags_data.len() + 3) as u32;
+    let base_offset = 128u32 + 4 + 12 * tag_count;
+    let mut records: Vec<([u8; 4], u32, u32)> = Vec::with_capacity(tag_count as usize);
+    let mut payload: Vec<u8> = Vec::with_capacity(800);
+    for (sig, data) in tags_data {
+        let off = base_offset + payload.len() as u32;
+        records.push((sig, off, data.len() as u32));
+        payload.extend_from_slice(&data);
+    }
+    let trc_off = base_offset + payload.len() as u32;
+    let trc_len = trc.len() as u32;
+    payload.extend_from_slice(&trc);
+    for sig in [*b"rTRC", *b"gTRC", *b"bTRC"] {
+        records.push((sig, trc_off, trc_len));
+    }
+
+    let total_size = base_offset + payload.len() as u32;
+    let mut header = [0u8; 128];
+    header[0..4].copy_from_slice(&total_size.to_be_bytes());
+    header[8..12].copy_from_slice(&0x0210_0000u32.to_be_bytes()); // ICC v2.1.0
+    header[12..16].copy_from_slice(b"mntr");
+    header[16..20].copy_from_slice(b"RGB ");
+    header[20..24].copy_from_slice(b"XYZ ");
+    // Deterministic creation date: 2026-01-01 00:00:00
+    header[24..26].copy_from_slice(&2026u16.to_be_bytes());
+    header[26..28].copy_from_slice(&1u16.to_be_bytes());
+    header[28..30].copy_from_slice(&1u16.to_be_bytes());
+    header[36..40].copy_from_slice(b"acsp");
+    // D50 PCS illuminant
+    header[68..72].copy_from_slice(&0x0000_F6D6i32.to_be_bytes());
+    header[72..76].copy_from_slice(&0x0001_0000i32.to_be_bytes());
+    header[76..80].copy_from_slice(&0x0000_D32Di32.to_be_bytes());
+
+    let mut out = Vec::with_capacity(total_size as usize);
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&tag_count.to_be_bytes());
+    for (sig, off, len) in records {
+        out.extend_from_slice(&sig);
+        out.extend_from_slice(&off.to_be_bytes());
+        out.extend_from_slice(&len.to_be_bytes());
+    }
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c < ' ' && !matches!(c, '\t' | '\n' | '\r') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Build an ISO 19005-3 (PDF/A-3b) compliant XMP metadata packet including Dublin Core,
+/// `pdfaid:part=3`, `pdfaid:conformance=B`, and the Factur-X / ZUGFeRD PDF/A extension schema.
+fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment]) -> String {
+    let title = xml_escape(meta.title.as_deref().unwrap_or("Document"));
+    let author = xml_escape(meta.author.as_deref().unwrap_or("html-css-pdf-rs"));
+    let subject = xml_escape(meta.subject.as_deref().unwrap_or(""));
+    let keywords = xml_escape(meta.keywords.as_deref().unwrap_or(""));
+    let xml_att = attachments
+        .iter()
+        .find(|a| a.mime_type.to_ascii_lowercase().contains("xml"));
+
+    let mut xmp = String::with_capacity(2048);
+    xmp.push_str("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+    xmp.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+    xmp.push_str("  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+    xmp.push_str(
+        "    <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n",
+    );
+    xmp.push_str("      <pdfaid:part>3</pdfaid:part>\n");
+    xmp.push_str("      <pdfaid:conformance>B</pdfaid:conformance>\n");
+    xmp.push_str("    </rdf:Description>\n");
+
+    xmp.push_str(
+        "    <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n",
+    );
+    let _ = writeln!(
+        xmp,
+        "      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{title}</rdf:li></rdf:Alt></dc:title>"
+    );
+    let _ = writeln!(
+        xmp,
+        "      <dc:creator><rdf:Seq><rdf:li>{author}</rdf:li></rdf:Seq></dc:creator>"
+    );
+    if !subject.is_empty() {
+        let _ = writeln!(
+            xmp,
+            "      <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{subject}</rdf:li></rdf:Alt></dc:description>"
+        );
+    }
+    xmp.push_str("    </rdf:Description>\n");
+
+    xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n");
+    xmp.push_str("      <pdf:Producer>html-css-pdf-rs 0.1.0</pdf:Producer>\n");
+    if !keywords.is_empty() {
+        let _ = writeln!(xmp, "      <pdf:Keywords>{keywords}</pdf:Keywords>");
+    }
+    xmp.push_str("      <xmp:CreatorTool>html-css-pdf-rs</xmp:CreatorTool>\n");
+    xmp.push_str("    </rdf:Description>\n");
+
+    // PDF/A-3 Extension Schema for Factur-X / ZUGFeRD associated XML attachments.
+    xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n");
+    xmp.push_str("      <pdfaExtension:schemas>\n");
+    xmp.push_str("        <rdf:Bag>\n");
+    xmp.push_str("          <rdf:li rdf:parseType=\"Resource\">\n");
+    xmp.push_str(
+        "            <pdfaSchema:schema>Factur-X PDFA Extension Schema</pdfaSchema:schema>\n",
+    );
+    xmp.push_str("            <pdfaSchema:namespaceURI>urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#</pdfaSchema:namespaceURI>\n");
+    xmp.push_str("            <pdfaSchema:prefix>fx</pdfaSchema:prefix>\n");
+    xmp.push_str("            <pdfaSchema:property>\n");
+    xmp.push_str("              <rdf:Seq>\n");
+    for (name, vtype, desc) in [
+        (
+            "DocumentFileName",
+            "Text",
+            "The name of the embedded XML document",
+        ),
+        ("DocumentType", "Text", "The type of the hybrid document"),
+        ("Version", "Text", "The version of the Factur-X standard"),
+        (
+            "ConformanceLevel",
+            "Text",
+            "The conformance level of the embedded XML",
+        ),
+    ] {
+        xmp.push_str("                <rdf:li rdf:parseType=\"Resource\">\n");
+        let _ = writeln!(
+            xmp,
+            "                  <pdfaProperty:name>{name}</pdfaProperty:name>"
+        );
+        let _ = writeln!(
+            xmp,
+            "                  <pdfaProperty:valueType>{vtype}</pdfaProperty:valueType>"
+        );
+        xmp.push_str("                  <pdfaProperty:category>external</pdfaProperty:category>\n");
+        let _ = writeln!(
+            xmp,
+            "                  <pdfaProperty:description>{desc}</pdfaProperty:description>"
+        );
+        xmp.push_str("                </rdf:li>\n");
+    }
+    xmp.push_str("              </rdf:Seq>\n");
+    xmp.push_str("            </pdfaSchema:property>\n");
+    xmp.push_str("          </rdf:li>\n");
+    xmp.push_str("        </rdf:Bag>\n");
+    xmp.push_str("      </pdfaExtension:schemas>\n");
+    xmp.push_str("    </rdf:Description>\n");
+
+    if let Some(att) = xml_att {
+        let fname = xml_escape(&att.filename);
+        xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n");
+        xmp.push_str("      <fx:DocumentType>INVOICE</fx:DocumentType>\n");
+        let _ = writeln!(
+            xmp,
+            "      <fx:DocumentFileName>{fname}</fx:DocumentFileName>"
+        );
+        xmp.push_str("      <fx:Version>1.0</fx:Version>\n");
+        xmp.push_str("      <fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>\n");
+        xmp.push_str("    </rdf:Description>\n");
+    }
+
+    xmp.push_str("  </rdf:RDF>\n");
+    xmp.push_str("</x:xmpmeta>\n");
+    xmp.push_str("<?xpacket end=\"w\"?>\n");
+    xmp
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_item(
     stream: &mut String,
@@ -305,10 +769,14 @@ fn render_item(
     font_map: &BTreeMap<PdfFontRef, usize>,
     font_remaps: &BTreeMap<PdfFontRef, BTreeMap<u16, u16>>,
     image_map: &BTreeMap<usize, usize>,
+    gs_map: &BTreeMap<u16, usize>,
+    shading_cursor: &mut usize,
+    alpha_stack: &mut Vec<f64>,
     vector_ops: &mut usize,
 ) {
     let tx = |x: f64| origin_x + x;
     let ty = |y: f64| origin_y_top - y;
+    let cur_alpha = alpha_stack.last().copied().unwrap_or(1.0);
 
     match item {
         Item::Rect { x, y, w, h, color } => {
@@ -532,6 +1000,8 @@ fn render_item(
             if text.is_empty() || *size <= 0.0 {
                 return;
             }
+            // Match Blink/Skia integer CSS-pixel baseline snapping (`0.23999999 * 3.125` scale).
+            let snapped_y = (*y / crate::values::PX).round() * crate::values::PX - 0.002;
             let runs = fonts.shape_runs(*font, text, *size);
             let mut cur_x = *x;
             for run in runs {
@@ -550,7 +1020,7 @@ fn render_item(
                             fid,
                             fmt_num(*size),
                             fmt_num(tx(cur_x)),
-                            fmt_num(ty(*y)),
+                            fmt_num(ty(snapped_y)),
                             op
                         );
                     }
@@ -563,7 +1033,7 @@ fn render_item(
                             fid,
                             fmt_num(*size),
                             fmt_num(tx(cur_x)),
-                            fmt_num(ty(*y)),
+                            fmt_num(ty(snapped_y)),
                             escaped
                         );
                     }
@@ -571,8 +1041,112 @@ fn render_item(
                 cur_x += run.advance_pt;
             }
         }
-        Item::Link { .. } => {
-            // Non-painting interactive annotation; emitted in page `/Annots`.
+        Item::LinearGradient {
+            x,
+            y,
+            w,
+            h,
+            r,
+            stops,
+            ..
+        } => {
+            if *w <= 0.0 || *h <= 0.0 || stops.len() < 2 {
+                return;
+            }
+            let sh_idx = *shading_cursor;
+            *shading_cursor += 1;
+            stream.push_str("q\n");
+            push_round_rect_path(stream, tx(*x), ty(*y + *h), *w, *h, *r);
+            let _ = writeln!(stream, "W n /Sh{sh_idx} sh Q");
+            *vector_ops += 1;
+        }
+        Item::BoxShadow {
+            x,
+            y,
+            w,
+            h,
+            r,
+            shadow,
+        } => {
+            if *w <= 0.0 || *h <= 0.0 || shadow.inset {
+                return;
+            }
+            let base_x = *x + shadow.offset_x - shadow.spread;
+            let base_y = *y + shadow.offset_y - shadow.spread;
+            let base_w = (*w + 2.0 * shadow.spread).max(0.0);
+            let base_h = (*h + 2.0 * shadow.spread).max(0.0);
+            let base_r = if *r > 0.0 {
+                (*r + shadow.spread).max(0.0)
+            } else {
+                0.0
+            };
+            for (exp, layer_alpha) in shadow_layers(shadow, cur_alpha) {
+                let lw = (base_w + 2.0 * exp).max(0.0);
+                let lh = (base_h + 2.0 * exp).max(0.0);
+                if lw <= 0.0 || lh <= 0.0 || layer_alpha <= 0.001 {
+                    continue;
+                }
+                let lx = base_x - exp;
+                let ly = base_y - exp;
+                let lr = if base_r > 0.0 || exp > 0.0 {
+                    (base_r + exp.max(0.0)).max(0.0)
+                } else {
+                    0.0
+                };
+                let ak = alpha_key(layer_alpha);
+                if let Some(&gs_idx) = gs_map.get(&ak) {
+                    let _ = writeln!(stream, "q /GS{gs_idx} gs {} rg", fmt_color(shadow.color));
+                    push_round_rect_path(stream, tx(lx), ty(ly + lh), lw, lh, lr);
+                    stream.push_str("f Q\n");
+                    *vector_ops += 1;
+                }
+            }
+        }
+        Item::PushState { opacity, transform } => {
+            let eff_alpha = (cur_alpha * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            alpha_stack.push(eff_alpha);
+            stream.push('q');
+            if eff_alpha < 1.0 - 1e-4 {
+                let ak = alpha_key(eff_alpha);
+                if let Some(&gs_idx) = gs_map.get(&ak) {
+                    let _ = write!(stream, " /GS{gs_idx} gs");
+                }
+            }
+            if let Some([a, b, c, d, e, f]) = transform {
+                // Convert CSS affine (y-down) to PDF `cm` (y-up) preserving pivot in page coords.
+                let pa = *a;
+                let pb = -*b;
+                let pc = -*c;
+                let pd = *d;
+                let pe = origin_x - a * origin_x + c * origin_y_top + e;
+                let pf = origin_y_top + b * origin_x - d * origin_y_top - f;
+                let _ = write!(
+                    stream,
+                    " {} {} {} {} {} {} cm",
+                    fmt_num(pa),
+                    fmt_num(pb),
+                    fmt_num(pc),
+                    fmt_num(pd),
+                    fmt_num(pe),
+                    fmt_num(pf)
+                );
+            }
+            stream.push('\n');
+        }
+        Item::PushClip { x, y, w, h, r } => {
+            alpha_stack.push(cur_alpha);
+            stream.push_str("q\n");
+            if *w > 0.0 && *h > 0.0 {
+                push_round_rect_path(stream, tx(*x), ty(*y + *h), *w, *h, *r);
+                stream.push_str("W n\n");
+            }
+        }
+        Item::PopState => {
+            alpha_stack.pop();
+            stream.push_str("Q\n");
+        }
+        Item::Link { .. } | Item::Anchor { .. } => {
+            // Non-painting interactive annotation or internal destination marker.
         }
     }
 }
@@ -590,31 +1164,128 @@ pub fn write_pdf(
     meta: &PdfMetadata,
     attachments: &[Attachment],
 ) -> WrittenPdf {
-    // 1. Collect all used font refs, per-font used GID->char maps, and used images deterministically.
+    write_pdf_with_options(
+        pages,
+        margin_items,
+        images,
+        fonts,
+        geom,
+        meta,
+        attachments,
+        false,
+    )
+    .unwrap_or(WrittenPdf {
+        bytes: Vec::new(),
+        vector_op_count: 0,
+    })
+}
+
+/// Serialize laid-out pages into deterministic PDF 1.7 (or ISO 19005-3 PDF/A-3b
+/// when `pdfa3 == true`) bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdf_with_options(
+    pages: &[Vec<Item>],
+    margin_items: &[Vec<Item>],
+    images: &[DecodedImage],
+    fonts: &FontRegistry,
+    geom: PageGeometry,
+    meta: &PdfMetadata,
+    attachments: &[Attachment],
+    pdfa3: bool,
+) -> Result<WrittenPdf, RenderError> {
+    let origin_x = geom.origin_x_pt();
+    let origin_y_top = geom.origin_y_top_pt();
+    let page_count = pages.len().max(1);
+
+    // 1. Collect all used font refs, per-font used GID->char maps, used images,
+    //    `/ExtGState` alpha keys, `/Shading` definitions, and internal `#id` anchors.
     let mut used_fonts: BTreeSet<PdfFontRef> = BTreeSet::new();
     let mut used_gids: BTreeMap<PdfFontRef, BTreeMap<u16, char>> = BTreeMap::new();
     let mut used_images: BTreeSet<usize> = BTreeSet::new();
+    let mut used_alphas: BTreeSet<u16> = BTreeSet::new();
+    let mut shading_dicts: Vec<String> = Vec::new();
+    let mut anchors: BTreeMap<String, (usize, f64)> = BTreeMap::new();
 
-    for page in pages.iter().chain(margin_items.iter()) {
-        for item in page {
-            match item {
-                Item::Text {
-                    font, size, text, ..
-                } if !text.is_empty() && *size > 0.0 => {
-                    for run in fonts.shape_runs(*font, text, *size) {
-                        used_fonts.insert(run.font_ref);
-                        if let ShapedPayload::Glyphs(gids) = run.payload {
-                            let entry = used_gids.entry(run.font_ref).or_default();
-                            for (gid, ch) in gids {
-                                entry.entry(gid).or_insert(ch);
+    for i in 0..page_count {
+        let slices: [(&[Item], f64, f64); 2] = [
+            (
+                pages.get(i).map_or(&[][..], Vec::as_slice),
+                origin_x,
+                origin_y_top,
+            ),
+            (
+                margin_items.get(i).map_or(&[][..], Vec::as_slice),
+                0.0,
+                geom.height_pt,
+            ),
+        ];
+        for (items, ox, oy) in slices {
+            let mut alpha_stack: Vec<f64> = Vec::new();
+            for item in items {
+                let cur_alpha = alpha_stack.last().copied().unwrap_or(1.0);
+                match item {
+                    Item::Text {
+                        font, size, text, ..
+                    } if !text.is_empty() && *size > 0.0 => {
+                        for run in fonts.shape_runs(*font, text, *size) {
+                            used_fonts.insert(run.font_ref);
+                            if let ShapedPayload::Glyphs(gids) = run.payload {
+                                let entry = used_gids.entry(run.font_ref).or_default();
+                                for (gid, ch) in gids {
+                                    entry.entry(gid).or_insert(ch);
+                                }
                             }
                         }
                     }
+                    Item::Image { image_id, .. } if *image_id < images.len() => {
+                        used_images.insert(*image_id);
+                    }
+                    Item::LinearGradient {
+                        x,
+                        y,
+                        w,
+                        h,
+                        angle_deg,
+                        stops,
+                        ..
+                    } if *w > 0.0 && *h > 0.0 && stops.len() >= 2 => {
+                        shading_dicts.push(build_linear_gradient_shading_dict(
+                            ox + *x,
+                            oy - (*y + *h),
+                            *w,
+                            *h,
+                            *angle_deg,
+                            stops,
+                        ));
+                    }
+                    Item::BoxShadow { w, h, shadow, .. }
+                        if *w > 0.0 && *h > 0.0 && !shadow.inset =>
+                    {
+                        for (_, layer_alpha) in shadow_layers(shadow, cur_alpha) {
+                            if layer_alpha > 0.001 {
+                                used_alphas.insert(alpha_key(layer_alpha));
+                            }
+                        }
+                    }
+                    Item::PushState { opacity, .. } => {
+                        let eff = (cur_alpha * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                        alpha_stack.push(eff);
+                        if eff < 1.0 - 1e-4 {
+                            used_alphas.insert(alpha_key(eff));
+                        }
+                    }
+                    Item::PushClip { .. } => {
+                        alpha_stack.push(cur_alpha);
+                    }
+                    Item::PopState => {
+                        alpha_stack.pop();
+                    }
+                    Item::Anchor { id, y } => {
+                        let pdf_y = (oy - *y).clamp(0.0, geom.height_pt);
+                        anchors.entry(id.clone()).or_insert((i, pdf_y));
+                    }
+                    _ => {}
                 }
-                Item::Image { image_id, .. } if *image_id < images.len() => {
-                    used_images.insert(*image_id);
-                }
-                _ => {}
             }
         }
     }
@@ -632,21 +1303,34 @@ pub fn write_pdf(
         font_map.insert(*fr, idx);
     }
 
+    if pdfa3 {
+        for &fr in &font_list {
+            if fonts.get(fr).is_none() {
+                return Err(RenderError::InvalidInput(
+                    "PDF/A-3b requires 100% embedded TrueType fonts; install system TTF fonts or pass --font-dir"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
     let image_list: Vec<usize> = used_images.into_iter().collect();
     let mut image_map: BTreeMap<usize, usize> = BTreeMap::new();
     for (idx, &img_id) in image_list.iter().enumerate() {
         image_map.insert(img_id, idx);
     }
 
-    let page_count = pages.len().max(1);
+    let alpha_list: Vec<u16> = used_alphas.into_iter().collect();
+    let mut gs_map: BTreeMap<u16, usize> = BTreeMap::new();
+    for (idx, &ak) in alpha_list.iter().enumerate() {
+        gs_map.insert(ak, idx);
+    }
 
     // 2. Allocate deterministic object IDs.
     //    1: Catalog
     //    2: Pages
     //    3: Info
-    //    4..: Fonts (1 obj for Type1, 5 objs for Type0/CIDFontType2/Descriptor/FontFile2/ToUnicode)
-    //    ...: Images (1 obj for RGB/JPEG, 2 objs if PNG has SMask alpha)
-    //    ...: Pages (2 objs per page: Page dict + Content stream)
+    //    4..: Fonts, Images, ExtGStates, Shadings, Pages (+ Annots), Attachments, PDF/A-3b Metadata & ICC
     let mut next_id = 4usize;
 
     struct FontObjIds {
@@ -705,21 +1389,37 @@ pub fn write_pdf(
         });
     }
 
-    // Collect per-page interactive URI link annotations in PDF coordinates.
-    let origin_x = geom.origin_x_pt();
-    let origin_y_top = geom.origin_y_top_pt();
-    let mut page_links: Vec<Vec<([f64; 4], String)>> = Vec::with_capacity(page_count);
+    let mut gs_obj_ids: Vec<(u16, usize)> = Vec::with_capacity(alpha_list.len());
+    for &ak in &alpha_list {
+        gs_obj_ids.push((ak, next_id));
+        next_id += 1;
+    }
+
+    let mut shading_obj_ids: Vec<usize> = Vec::with_capacity(shading_dicts.len());
+    for _ in &shading_dicts {
+        shading_obj_ids.push(next_id);
+        next_id += 1;
+    }
+
+    // Collect per-page interactive URI and internal `#id` link annotations in PDF coordinates.
+    let mut page_links: Vec<Vec<([f64; 4], LinkTarget)>> = Vec::with_capacity(page_count);
     for i in 0..page_count {
         let mut links = Vec::new();
         if let Some(items) = pages.get(i) {
             for item in items {
-                if let Item::Link { x, y, w, h, uri } = item {
-                    if *w > 0.0 && *h > 0.0 && !uri.is_empty() {
-                        let x0 = origin_x + *x;
-                        let y0 = origin_y_top - (*y + *h);
-                        let x1 = origin_x + *x + *w;
-                        let y1 = origin_y_top - *y;
-                        links.push(([x0, y0, x1, y1], uri.clone()));
+                if let Item::Link { x, y, w, h, target } = item {
+                    if *w > 0.0 && *h > 0.0 {
+                        let keep = match target {
+                            LinkTarget::Uri(u) => !u.is_empty(),
+                            LinkTarget::Internal(id) => anchors.contains_key(id),
+                        };
+                        if keep {
+                            let x0 = origin_x + *x;
+                            let y0 = origin_y_top - (*y + *h);
+                            let x1 = origin_x + *x + *w;
+                            let y1 = origin_y_top - *y;
+                            links.push(([x0, y0, x1, y1], target.clone()));
+                        }
                     }
                 }
             }
@@ -765,7 +1465,7 @@ pub fn write_pdf(
         let tid = next_id + 1;
         next_id += 2;
         let mut list = Vec::with_capacity(sorted_attachments.len());
-        for att in sorted_attachments {
+        for att in &sorted_attachments {
             let fs_id = next_id;
             let st_id = next_id + 1;
             next_id += 2;
@@ -776,6 +1476,15 @@ pub fn write_pdf(
             });
         }
         (Some(nid), Some(tid), list)
+    };
+
+    let (metadata_id, icc_profile_id) = if pdfa3 {
+        let mid = next_id;
+        let icc = next_id + 1;
+        next_id += 2;
+        (Some(mid), Some(icc))
+    } else {
+        (None, None)
     };
 
     // 3. Build shared Resource dictionaries.
@@ -795,11 +1504,33 @@ pub fn write_pdf(
         let _ = write!(xobject_resources, "/Im{idx} {} 0 R", io.xobj_id);
     }
 
-    let resources_dict = if xobject_resources.is_empty() {
-        format!("<< /Font << {font_resources} >> >>")
-    } else {
-        format!("<< /Font << {font_resources} >> /XObject << {xobject_resources} >> >>")
-    };
+    let mut gs_resources = String::new();
+    for (idx, &(_, oid)) in gs_obj_ids.iter().enumerate() {
+        if idx > 0 {
+            gs_resources.push(' ');
+        }
+        let _ = write!(gs_resources, "/GS{idx} {oid} 0 R");
+    }
+
+    let mut shading_resources = String::new();
+    for (idx, &oid) in shading_obj_ids.iter().enumerate() {
+        if idx > 0 {
+            shading_resources.push(' ');
+        }
+        let _ = write!(shading_resources, "/Sh{idx} {oid} 0 R");
+    }
+
+    let mut resources_dict = format!("<< /Font << {font_resources} >>");
+    if !xobject_resources.is_empty() {
+        let _ = write!(resources_dict, " /XObject << {xobject_resources} >>");
+    }
+    if !gs_resources.is_empty() {
+        let _ = write!(resources_dict, " /ExtGState << {gs_resources} >>");
+    }
+    if !shading_resources.is_empty() {
+        let _ = write!(resources_dict, " /Shading << {shading_resources} >>");
+    }
+    resources_dict.push_str(" >>");
 
     let mut kids = String::new();
     for (i, po) in page_objs.iter().enumerate() {
@@ -823,7 +1554,8 @@ pub fn write_pdf(
     };
 
     // 1: Catalog
-    let catalog_dict = if let Some(nid) = names_id {
+    let mut catalog_dict = "<< /Type /Catalog /Pages 2 0 R".to_string();
+    if let Some(nid) = names_id {
         let mut af = String::new();
         for (i, ao) in att_objs.iter().enumerate() {
             if i > 0 {
@@ -831,10 +1563,15 @@ pub fn write_pdf(
             }
             let _ = write!(af, "{} 0 R", ao.filespec_id);
         }
-        format!("<< /Type /Catalog /Pages 2 0 R /Names {nid} 0 R /AF [ {af} ] >>")
-    } else {
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string()
-    };
+        let _ = write!(catalog_dict, " /Names {nid} 0 R /AF [ {af} ]");
+    }
+    if let (Some(mid), Some(icc_id)) = (metadata_id, icc_profile_id) {
+        let _ = write!(
+            catalog_dict,
+            " /Metadata {mid} 0 R /MarkInfo << /Marked true >> /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >> ]"
+        );
+    }
+    catalog_dict.push_str(" >>");
     write_obj(1, catalog_dict.as_bytes());
 
     // 2: Pages
@@ -1014,8 +1751,21 @@ pub fn write_pdf(
         }
     }
 
+    // ExtGState (/ExtGState) for opacity & soft box-shadow alpha
+    for &(ak, oid) in &gs_obj_ids {
+        let a = fmt_num(f64::from(ak) / 1000.0);
+        let gs = format!("<< /Type /ExtGState /ca {a} /CA {a} >>");
+        write_obj(oid, gs.as_bytes());
+    }
+
+    // Shadings (/Shading) for CSS linear-gradient Type 2 axial shadings
+    for (oid, sdict) in shading_obj_ids.iter().zip(shading_dicts.iter()) {
+        write_obj(*oid, sdict.as_bytes());
+    }
+
     // Pages + content streams
     let mut total_vector_ops = 0usize;
+    let mut shading_cursor = 0usize;
     let media_box = format!(
         "[0 0 {} {}]",
         fmt_num(geom.width_pt),
@@ -1025,6 +1775,7 @@ pub fn write_pdf(
     for (i, po) in page_objs.iter().enumerate() {
         let mut stream = String::with_capacity(1024);
         if let Some(items) = pages.get(i) {
+            let mut alpha_stack = Vec::new();
             for item in items {
                 render_item(
                     &mut stream,
@@ -1035,11 +1786,15 @@ pub fn write_pdf(
                     &font_map,
                     &font_remaps,
                     &image_map,
+                    &gs_map,
+                    &mut shading_cursor,
+                    &mut alpha_stack,
                     &mut total_vector_ops,
                 );
             }
         }
         if let Some(mitems) = margin_items.get(i) {
+            let mut alpha_stack = Vec::new();
             for item in mitems {
                 render_item(
                     &mut stream,
@@ -1050,6 +1805,9 @@ pub fn write_pdf(
                     &font_map,
                     &font_remaps,
                     &image_map,
+                    &gs_map,
+                    &mut shading_cursor,
+                    &mut alpha_stack,
                     &mut total_vector_ops,
                 );
             }
@@ -1084,15 +1842,36 @@ pub fn write_pdf(
         write_obj(po.content_id, &content_obj);
 
         if let Some(links) = page_links.get(i) {
-            for (aid, (rect, uri)) in po.annot_ids.iter().zip(links.iter()) {
-                let uri_esc = pdf_escape_winansi(uri.as_bytes());
-                let annot = format!(
-                    "<< /Type /Annot /Subtype /Link /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /A << /Type /Action /S /URI /URI ({uri_esc}) >> >>",
-                    fmt_num(rect[0]),
-                    fmt_num(rect[1]),
-                    fmt_num(rect[2]),
-                    fmt_num(rect[3])
-                );
+            for (aid, (rect, target)) in po.annot_ids.iter().zip(links.iter()) {
+                let annot = match target {
+                    LinkTarget::Uri(uri) => {
+                        let uri_esc = pdf_escape_winansi(uri.as_bytes());
+                        format!(
+                            "<< /Type /Annot /Subtype /Link /F 4 /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /A << /Type /Action /S /URI /URI ({uri_esc}) >> >>",
+                            fmt_num(rect[0]),
+                            fmt_num(rect[1]),
+                            fmt_num(rect[2]),
+                            fmt_num(rect[3])
+                        )
+                    }
+                    LinkTarget::Internal(anchor_id) => {
+                        let (target_page_idx, target_y) = anchors
+                            .get(anchor_id)
+                            .copied()
+                            .unwrap_or((0, geom.height_pt));
+                        let target_page_obj = page_objs
+                            .get(target_page_idx)
+                            .map_or(po.page_id, |p| p.page_id);
+                        format!(
+                            "<< /Type /Annot /Subtype /Link /F 4 /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /Dest [ {target_page_obj} 0 R /XYZ 0 {} null ] >>",
+                            fmt_num(rect[0]),
+                            fmt_num(rect[1]),
+                            fmt_num(rect[2]),
+                            fmt_num(rect[3]),
+                            fmt_num(target_y)
+                        )
+                    }
+                };
                 write_obj(*aid, annot.as_bytes());
             }
         }
@@ -1125,19 +1904,39 @@ pub fn write_pdf(
                 Some(d) => format!(" /Desc {}", format_pdf_text_string(d)),
                 None => String::new(),
             };
+            let rel = ao
+                .att
+                .relationship
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if pdfa3 && ao.att.mime_type.to_ascii_lowercase().contains("xml") {
+                        "Alternative"
+                    } else {
+                        "Data"
+                    }
+                });
+            let rel_name = encode_pdf_name(rel);
             let fs_dict = format!(
-                "<< /Type /Filespec /F ({fname_ascii}) /UF {fname_uf}{desc_part} /AFRelationship /Data /EF << /F {} 0 R /UF {} 0 R >> >>",
+                "<< /Type /Filespec /F ({fname_ascii}) /UF {fname_uf}{desc_part} /AFRelationship /{rel_name} /EF << /F {} 0 R /UF {} 0 R >> >>",
                 ao.stream_id, ao.stream_id
             );
             write_obj(ao.filespec_id, fs_dict.as_bytes());
 
             let mime_name = encode_pdf_name(&ao.att.mime_type);
             let compressed = ttf::zlib_compress(&ao.att.data).unwrap_or_default();
-            let mut ef_obj = Vec::with_capacity(compressed.len() + 160);
+            let params_dict = if pdfa3 {
+                format!(
+                    "<< /Size {} /ModDate (D:20260101000000Z) >>",
+                    ao.att.data.len()
+                )
+            } else {
+                format!("<< /Size {} >>", ao.att.data.len())
+            };
+            let mut ef_obj = Vec::with_capacity(compressed.len() + 180);
             ef_obj.extend_from_slice(
                 format!(
-                    "<< /Type /EmbeddedFile /Subtype /{mime_name} /Filter /FlateDecode /Params << /Size {} >> /Length {} >>\nstream\n",
-                    ao.att.data.len(),
+                    "<< /Type /EmbeddedFile /Subtype /{mime_name} /Filter /FlateDecode /Params {params_dict} /Length {} >>\nstream\n",
                     compressed.len()
                 )
                 .as_bytes(),
@@ -1148,24 +1947,61 @@ pub fn write_pdf(
         }
     }
 
+    // PDF/A-3b XMP Metadata (uncompressed XML per ISO 19005-3) + sRGB ICC v2.1 OutputIntent profile
+    if let (Some(mid), Some(icc_id)) = (metadata_id, icc_profile_id) {
+        let xmp = build_xmp_metadata(meta, &sorted_attachments);
+        let xmp_bytes = xmp.as_bytes();
+        let mut xmp_obj = Vec::with_capacity(xmp_bytes.len() + 96);
+        xmp_obj.extend_from_slice(
+            format!(
+                "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n",
+                xmp_bytes.len()
+            )
+            .as_bytes(),
+        );
+        xmp_obj.extend_from_slice(xmp_bytes);
+        xmp_obj.extend_from_slice(b"endstream");
+        write_obj(mid, &xmp_obj);
+
+        let icc_raw = build_srgb_icc_profile();
+        let icc_compressed = ttf::zlib_compress(&icc_raw).unwrap_or(icc_raw);
+        let mut icc_obj = Vec::with_capacity(icc_compressed.len() + 128);
+        icc_obj.extend_from_slice(
+            format!(
+                "<< /N 3 /Filter /FlateDecode /Length {} >>\nstream\n",
+                icc_compressed.len()
+            )
+            .as_bytes(),
+        );
+        icc_obj.extend_from_slice(&icc_compressed);
+        icc_obj.extend_from_slice(b"\nendstream");
+        write_obj(icc_id, &icc_obj);
+    }
+
     // Cross-reference table
     let xref_pos = pdf.len();
     let size = offsets.len() + 1;
+    let id_part = if pdfa3 {
+        let id_hex = deterministic_pdf_id_hex(&pdf);
+        format!(" /ID [<{id_hex}> <{id_hex}>]")
+    } else {
+        String::new()
+    };
     pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
     for off in &offsets {
         pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
     pdf.extend_from_slice(
         format!(
-            "trailer\n<< /Size {size} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+            "trailer\n<< /Size {size} /Root 1 0 R /Info 3 0 R{id_part} >>\nstartxref\n{xref_pos}\n%%EOF\n"
         )
         .as_bytes(),
     );
 
-    WrittenPdf {
+    Ok(WrittenPdf {
         bytes: pdf,
         vector_op_count: total_vector_ops,
-    }
+    })
 }
 
 /// Inspect a PDF byte slice and return structural metadata (header version,
@@ -1288,6 +2124,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
                     || trimmed.ends_with(" l S Q")
                     || trimmed.ends_with(" l S")
                     || trimmed.ends_with(" Do Q")
+                    || trimmed.ends_with(" sh Q")
+                    || trimmed.ends_with(" f Q")
                 {
                     vector_op_count += 1;
                 }
@@ -1302,8 +2140,15 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
 
     let link_count =
         lossy.matches("/Subtype /Link").count() + lossy.matches("/Subtype/Link").count();
+    let internal_link_count = lossy.matches("/Dest [").count() + lossy.matches("/Dest[").count();
     let attachment_count =
         lossy.matches("/Type /EmbeddedFile").count() + lossy.matches("/Type/EmbeddedFile").count();
+    let has_xmp_metadata = lossy.contains("/Type /Metadata") && lossy.contains("pdfaid:part>3<");
+    let has_output_intent = lossy.contains("/OutputIntents") && lossy.contains("/GTS_PDFA1");
+    let has_trailer_id = lossy.contains("/ID [<") || lossy.contains("/ID [ <");
+    let unembedded_font_count = lossy.matches("/Subtype /Type1").count();
+    let shading_count = lossy.matches("/ShadingType 2").count();
+    let extgstate_count = lossy.matches("/Type /ExtGState").count();
 
     Ok(PdfInfo {
         version,
@@ -1316,7 +2161,14 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         vector_op_count,
         text_op_count,
         link_count,
+        internal_link_count,
         attachment_count,
+        has_xmp_metadata,
+        has_output_intent,
+        has_trailer_id,
+        unembedded_font_count,
+        shading_count,
+        extgstate_count,
     })
 }
 

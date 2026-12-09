@@ -7,7 +7,7 @@
 //! gracefully to standard PDF Type1 WinAnsi fonts in minimal containers with no
 //! installed TTF files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use subsetter::GlyphRemapper;
-use ttf_parser::{Face, GlyphId};
+use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+use ttf_parser::opentype_layout::{ClassDefinition, Coverage};
+use ttf_parser::{Face, GlyphId, Tag};
 
 use crate::fonts::{self, Family, FontKey, LineMetrics};
 use crate::metrics_data::VMetrics;
@@ -29,6 +31,115 @@ use crate::metrics_data::VMetrics;
 pub enum PdfFontRef {
     Primary(FontKey),
     Fallback { bold: bool },
+}
+
+/// Compact class-based OpenType GPOS PairPos Format 2 subtable.
+#[derive(Debug)]
+struct GposClassKern {
+    /// Sorted inclusive `(start_gid, end_gid)` coverage ranges for the first glyph.
+    coverage_ranges: Vec<(u16, u16)>,
+    /// Sorted `(start_gid, end_gid, class)` ranges for glyph 1.
+    class1_ranges: Vec<(u16, u16, u16)>,
+    /// Sorted `(start_gid, end_gid, class)` ranges for glyph 2.
+    class2_ranges: Vec<(u16, u16, u16)>,
+    /// Sorted `((class1, class2), kern_1000)` non-zero adjustments.
+    matrix: Vec<((u16, u16), f64)>,
+}
+
+impl GposClassKern {
+    fn is_covered(&self, gid: u16) -> bool {
+        let idx = self
+            .coverage_ranges
+            .partition_point(|&(start, _)| start <= gid);
+        if idx == 0 {
+            return false;
+        }
+        self.coverage_ranges
+            .get(idx - 1)
+            .is_some_and(|&(start, end)| gid >= start && gid <= end)
+    }
+
+    fn lookup_class(ranges: &[(u16, u16, u16)], gid: u16) -> u16 {
+        let idx = ranges.partition_point(|&(start, _, _)| start <= gid);
+        if idx == 0 {
+            return 0;
+        }
+        ranges
+            .get(idx - 1)
+            .filter(|&&(start, end, _)| gid >= start && gid <= end)
+            .map_or(0, |&(_, _, cls)| cls)
+    }
+
+    fn kern_1000(&self, left: u16, right: u16) -> Option<f64> {
+        if !self.is_covered(left) {
+            return None;
+        }
+        let c1 = Self::lookup_class(&self.class1_ranges, left);
+        let c2 = Self::lookup_class(&self.class2_ranges, right);
+        self.matrix
+            .binary_search_by_key(&(c1, c2), |&(k, _)| k)
+            .ok()
+            .and_then(|idx| self.matrix.get(idx).map(|&(_, v)| v))
+    }
+}
+
+fn extract_coverage_ranges(cov: Coverage<'_>) -> Vec<(u16, u16)> {
+    let mut raw: Vec<(u16, u16)> = Vec::new();
+    match cov {
+        Coverage::Format1 { glyphs } => {
+            for g in glyphs {
+                if let Some(last) = raw.last_mut() {
+                    if g.0 <= last.1.saturating_add(1) {
+                        last.1 = last.1.max(g.0);
+                        continue;
+                    }
+                }
+                raw.push((g.0, g.0));
+            }
+        }
+        Coverage::Format2 { records } => {
+            for r in records {
+                raw.push((r.start.0, r.end.0));
+            }
+        }
+    }
+    raw.sort_unstable();
+    raw
+}
+
+fn extract_class_ranges(cd: ClassDefinition<'_>) -> (Vec<(u16, u16, u16)>, u16) {
+    let mut out: Vec<(u16, u16, u16)> = Vec::new();
+    let mut max_cls = 0u16;
+    match cd {
+        ClassDefinition::Format1 { start, classes } => {
+            for (i, cls) in classes.into_iter().enumerate() {
+                if cls == 0 {
+                    continue;
+                }
+                let gid = start.0.saturating_add(i as u16);
+                max_cls = max_cls.max(cls);
+                if let Some(last) = out.last_mut() {
+                    if last.2 == cls && gid == last.1.saturating_add(1) {
+                        last.1 = gid;
+                        continue;
+                    }
+                }
+                out.push((gid, gid, cls));
+            }
+        }
+        ClassDefinition::Format2 { records } => {
+            for r in records {
+                if r.value == 0 {
+                    continue;
+                }
+                max_cls = max_cls.max(r.value);
+                out.push((r.start.0, r.end.0, r.value));
+            }
+        }
+        ClassDefinition::Empty => {}
+    }
+    out.sort_unstable_by_key(|&(s, _, _)| s);
+    (out, max_cls)
 }
 
 /// A parsed, immutable TrueType face ready for measurement and PDF embedding.
@@ -54,6 +165,8 @@ pub struct TtfFont {
     widths_pdf: Vec<u16>,
     /// Sorted `((left_gid, right_gid), kern_1000)` horizontal pair kerning in 1/1000 em.
     kerning: Vec<((u16, u16), f64)>,
+    /// OpenType GPOS class-based PairPos Format 2 kerning subtables.
+    gpos_class_kern: Vec<GposClassKern>,
 }
 
 impl TtfFont {
@@ -142,17 +255,105 @@ impl TtfFont {
             widths_pdf.push(adv.round().clamp(0.0, f64::from(u16::MAX)) as u16);
         }
 
-        // Collect horizontal pair kerning from TrueType `kern` Format 0 subtables.
+        // Collect horizontal pair kerning: prefer OpenType GPOS `kern` feature
+        // (PairPos Format 1 + Format 2), falling back to legacy TrueType `kern` Format 0
+        // when no GPOS `kern` subtable is present (matching HarfBuzz/Chromium).
         let mut kern_map: BTreeMap<(u16, u16), i16> = BTreeMap::new();
-        if let Some(kern_table) = face.tables().kern {
-            for sub in kern_table.subtables {
-                if sub.horizontal && !sub.variable && !sub.has_cross_stream {
-                    if let ttf_parser::kern::Format::Format0(f0) = sub.format {
-                        for pair in f0.pairs {
-                            if pair.value != 0 {
-                                kern_map
-                                    .entry((pair.left().0, pair.right().0))
-                                    .or_insert(pair.value);
+        let mut gpos_class_kern: Vec<GposClassKern> = Vec::new();
+        let mut has_gpos_kern = false;
+
+        if let Some(gpos) = face.tables().gpos {
+            let kern_tag = Tag::from_bytes(b"kern");
+            let mut lookup_ids: BTreeSet<u16> = BTreeSet::new();
+            for feat in gpos.features {
+                if feat.tag == kern_tag {
+                    for li in feat.lookup_indices {
+                        lookup_ids.insert(li);
+                    }
+                }
+            }
+            let mapped_gids: Vec<u16> = cmap
+                .iter()
+                .map(|&(_, g)| g)
+                .collect::<BTreeSet<u16>>()
+                .into_iter()
+                .collect();
+
+            for li in lookup_ids {
+                let Some(lookup) = gpos.lookups.get(li) else {
+                    continue;
+                };
+                for sub in lookup.subtables.into_iter::<PositioningSubtable>() {
+                    let PositioningSubtable::Pair(pair) = sub else {
+                        continue;
+                    };
+                    has_gpos_kern = true;
+                    match pair {
+                        PairAdjustment::Format1 { coverage, sets } => {
+                            for &first_gid in &mapped_gids {
+                                let Some(cov_idx) = coverage.get(GlyphId(first_gid)) else {
+                                    continue;
+                                };
+                                let Some(pset) = sets.get(cov_idx) else {
+                                    continue;
+                                };
+                                for &second_gid in &mapped_gids {
+                                    if let Some((v1, _)) = pset.get(GlyphId(second_gid)) {
+                                        if v1.x_advance != 0 {
+                                            kern_map
+                                                .entry((first_gid, second_gid))
+                                                .or_insert(v1.x_advance);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        PairAdjustment::Format2 {
+                            coverage,
+                            classes: (c1_def, c2_def),
+                            matrix,
+                        } => {
+                            let coverage_ranges = extract_coverage_ranges(coverage);
+                            let (class1_ranges, max_c1) = extract_class_ranges(c1_def);
+                            let (class2_ranges, max_c2) = extract_class_ranges(c2_def);
+                            let mut mat_entries: Vec<((u16, u16), f64)> = Vec::new();
+                            let lim1 = max_c1.min(512);
+                            let lim2 = max_c2.min(512);
+                            for c1 in 0..=lim1 {
+                                for c2 in 0..=lim2 {
+                                    if let Some((v1, _)) = matrix.get((c1, c2)) {
+                                        if v1.x_advance != 0 {
+                                            mat_entries
+                                                .push(((c1, c2), f64::from(v1.x_advance) * scale));
+                                        }
+                                    }
+                                }
+                            }
+                            if !mat_entries.is_empty() {
+                                gpos_class_kern.push(GposClassKern {
+                                    coverage_ranges,
+                                    class1_ranges,
+                                    class2_ranges,
+                                    matrix: mat_entries,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !has_gpos_kern {
+            if let Some(kern_table) = face.tables().kern {
+                for sub in kern_table.subtables {
+                    if sub.horizontal && !sub.variable && !sub.has_cross_stream {
+                        if let ttf_parser::kern::Format::Format0(f0) = sub.format {
+                            for pair in f0.pairs {
+                                if pair.value != 0 {
+                                    kern_map
+                                        .entry((pair.left().0, pair.right().0))
+                                        .or_insert(pair.value);
+                                }
                             }
                         }
                     }
@@ -180,6 +381,7 @@ impl TtfFont {
             widths_exact,
             widths_pdf,
             kerning,
+            gpos_class_kern,
         })
     }
 
@@ -223,11 +425,20 @@ impl TtfFont {
 
     /// Horizontal pair kerning adjustment in 1/1000 em (negative = tighter).
     pub fn kern_1000(&self, left: u16, right: u16) -> f64 {
-        self.kerning
+        if let Ok(idx) = self
+            .kerning
             .binary_search_by_key(&(left, right), |&(k, _)| k)
-            .ok()
-            .and_then(|idx| self.kerning.get(idx).map(|&(_, v)| v))
-            .unwrap_or(0.0)
+        {
+            if let Some(&(_, v)) = self.kerning.get(idx) {
+                return v;
+            }
+        }
+        for sub in &self.gpos_class_kern {
+            if let Some(v) = sub.kern_1000(left, right) {
+                return v;
+            }
+        }
+        0.0
     }
 
     /// Blink-compatible rounded line metrics at `size_pt`.
