@@ -78,10 +78,19 @@ pub struct PageRule {
     pub margin_boxes: Vec<(String, Vec<Declaration>)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FontFaceRule {
+    pub family: String,
+    pub src: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub pages: Vec<PageRule>,
+    pub font_faces: Vec<FontFaceRule>,
 }
 
 fn strip_comments(css: &str) -> String {
@@ -511,6 +520,69 @@ fn media_applies(query: &str) -> bool {
     })
 }
 
+fn extract_first_url(val: &str) -> Option<String> {
+    let mut rest = val;
+    while let Some(pos) = rest.to_ascii_lowercase().find("url(") {
+        let after = rest.get(pos + 4..).unwrap_or("");
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        let raw = after
+            .get(..close)
+            .unwrap_or("")
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        if !raw.is_empty() {
+            return Some(raw.to_string());
+        }
+        rest = after.get(close + 1..).unwrap_or("");
+    }
+    None
+}
+
+fn parse_font_face_block(body: &str, sheet: &mut Stylesheet) {
+    let decls = parse_declarations(body);
+    let mut family = String::new();
+    let mut src = String::new();
+    let mut bold = false;
+    let mut italic = false;
+    for d in &decls {
+        match d.name.as_str() {
+            "font-family" => {
+                family = d
+                    .value
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .trim()
+                    .to_string();
+            }
+            "src" => {
+                if let Some(u) = extract_first_url(&d.value) {
+                    src = u;
+                }
+            }
+            "font-weight" => {
+                let l = d.value.trim().to_ascii_lowercase();
+                bold = l == "bold" || l == "bolder" || l.parse::<f64>().is_ok_and(|w| w >= 600.0);
+            }
+            "font-style" => {
+                let l = d.value.trim().to_ascii_lowercase();
+                italic = l == "italic" || l == "oblique";
+            }
+            _ => {}
+        }
+    }
+    if !family.is_empty() && !src.is_empty() {
+        sheet.font_faces.push(FontFaceRule {
+            family,
+            src,
+            bold,
+            italic,
+        });
+    }
+}
+
 fn parse_page_block(selector: &str, body: &str, sheet: &mut Stylesheet) {
     let mut rule = PageRule {
         selector: selector.trim().to_string(),
@@ -586,6 +658,7 @@ fn parse_into(css: &str, sheet: &mut Stylesheet, depth: usize) {
                 }
                 "supports" | "layer" | "document" => parse_into(body, sheet, depth + 1),
                 "page" => parse_page_block(args, body, sheet),
+                "font-face" => parse_font_face_block(body, sheet),
                 _ => {}
             }
             rest = rest.get(close + 1..).unwrap_or("");

@@ -1,12 +1,17 @@
 #![forbid(unsafe_code)]
 
+mod server;
+
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use html_css_pdf_core::{inspect_pdf, render_html_to_pdf, PageSize, RenderOptions};
+use html_css_pdf_core::{
+    inspect_pdf, render_html_to_pdf, Attachment, FontCache, PageSize, RenderOptions,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -49,6 +54,29 @@ enum Command {
         /// Directory containing TrueType (.ttf) fonts to embed (searched before system font dirs)
         #[arg(long = "font-dir")]
         font_dir: Option<PathBuf>,
+
+        /// Embed a file attachment into the PDF (/Names /EmbeddedFiles + /AF, repeatable)
+        #[arg(long = "attach")]
+        attach: Vec<PathBuf>,
+
+        /// MIME type for each --attach file (e.g. application/xml, text/csv; inferred if omitted)
+        #[arg(long = "attach-mime")]
+        attach_mime: Vec<String>,
+    },
+
+    /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
+    Serve {
+        /// Bind host address
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Bind TCP port
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+
+        /// Optional TrueType (.ttf) font directory searched before system font dirs
+        #[arg(long = "font-dir")]
+        font_dir: Option<PathBuf>,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -62,12 +90,55 @@ enum Command {
     },
 }
 
+fn infer_mime_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("xml") => "application/xml",
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        Some("txt") => "text/plain",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+fn load_attachments(paths: &[PathBuf], mimes: &[String]) -> Result<Vec<Attachment>, String> {
+    let mut out = Vec::with_capacity(paths.len());
+    for (idx, path) in paths.iter().enumerate() {
+        let data = fs::read(path)
+            .map_err(|e| format!("failed to read attachment {}: {e}", path.display()))?;
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("invalid attachment filename: {}", path.display()))?
+            .to_string();
+        let mime_type = mimes
+            .get(idx)
+            .filter(|m| !m.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| infer_mime_type(path).to_string());
+        out.push(Attachment {
+            filename,
+            mime_type,
+            description: None,
+            data,
+        });
+    }
+    Ok(out)
+}
+
 fn build_options(
     page_size: Option<&str>,
     landscape: bool,
     margin: Option<&str>,
     font_dir: Option<PathBuf>,
     base_dir: Option<PathBuf>,
+    attachments: Vec<Attachment>,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -93,6 +164,7 @@ fn build_options(
 
     opts.font_dir = font_dir;
     opts.base_dir = base_dir;
+    opts.attachments = attachments;
 
     Ok(opts)
 }
@@ -114,6 +186,8 @@ fn run(cli: Cli) -> Result<(), String> {
             landscape,
             margin,
             font_dir,
+            attach,
+            attach_mime,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -131,12 +205,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 (h, dir)
             };
 
+            let attachments = load_attachments(&attach, &attach_mime)?;
             let opts = build_options(
                 page_size.as_deref(),
                 landscape,
                 margin.as_deref(),
                 font_dir,
                 base_dir,
+                attachments,
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -161,6 +237,27 @@ fn run(cli: Cli) -> Result<(), String> {
             );
             Ok(())
         }
+        Some(Command::Serve {
+            host,
+            port,
+            font_dir,
+        }) => {
+            let cache = match font_dir {
+                Some(dir) => Arc::new(FontCache::with_font_dir(&dir)),
+                None => Arc::new(FontCache::new()),
+            };
+            cache.preload_common();
+            let bind_addr = format!("{host}:{port}");
+            let handle = server::start_server(&bind_addr, cache)
+                .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
+            println!(
+                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html)",
+                env!("CARGO_PKG_VERSION"),
+                handle.local_addr()
+            );
+            handle.wait();
+            Ok(())
+        }
         Some(Command::Inspect { file, json }) => {
             let bytes =
                 fs::read(&file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
@@ -178,6 +275,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("Fonts:      {}", info.font_count);
                 println!("Vector ops: {}", info.vector_op_count);
                 println!("Text ops:   {}", info.text_op_count);
+                println!("Links:      {}", info.link_count);
+                println!("Attached:   {}", info.attachment_count);
                 for (i, mb) in info.media_boxes.iter().enumerate() {
                     println!(
                         "MediaBox[{}]: [{:.2} {:.2} {:.2} {:.2}] ({:.2} x {:.2} pt)",
@@ -195,7 +294,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         None => {
             println!(
-                "html-css-pdf-rs {} — use `render <in.html> -o <out.pdf>` or `inspect <file.pdf>` (pass `--help` for options).",
+                "html-css-pdf-rs {} — use `render <in.html> -o <out.pdf>`, `serve --port 3000`, or `inspect <file.pdf>` (pass `--help` for options).",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())
@@ -220,7 +319,7 @@ mod tests {
 
     #[test]
     fn parses_cli_render_options() {
-        let opts = build_options(Some("Letter"), true, Some("15mm"), None, None);
+        let opts = build_options(Some("Letter"), true, Some("15mm"), None, None, Vec::new());
         assert!(opts.is_ok());
         if let Ok(o) = opts {
             assert!((o.width_pt - 612.0).abs() < 0.01);
@@ -234,7 +333,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_page_size() {
-        assert!(build_options(Some("TabloidExtra"), false, None, None, None).is_err());
-        assert!(build_options(None, false, Some("bad"), None, None).is_err());
+        assert!(build_options(Some("TabloidExtra"), false, None, None, None, Vec::new()).is_err());
+        assert!(build_options(None, false, Some("bad"), None, None, Vec::new()).is_err());
     }
 }

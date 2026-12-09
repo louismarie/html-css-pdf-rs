@@ -1,0 +1,26 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_links": 3,
+  "expected_pdf_strings": [
+    "/Title (Annual Subscription Statement 2026)",
+    "/Author (CloudDocs Billing Engine)",
+    "/Subject (B2B SaaS Statement with Interactive Links)",
+    "/Keywords (statement, billing, hyperlinks, pdf)",
+    "/Type /Annot /Subtype /Link",
+    "/S /URI /URI (https://billing.example.com/statements/2026-Q4)",
+    "/S /URI /URI (https://docs.example.com/sla-terms)",
+    "/S /URI /URI (mailto:finance@example.com)"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n<title>Annual Subscription Statement 2026</title>\n<meta name=\"author\" content=\"CloudDocs Billing Engine\">\n<meta name=\"subject\" content=\"B2B SaaS Statement with Interactive Links\">\n<meta name=\"keywords\" content=\"statement, billing, hyperlinks, pdf\">\n<style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #1e293b; margin: 0; line-height: 1.45; }\nh1 { font-size: 18pt; color: #0f172a; margin: 0 0 6pt 0; }\n.subtitle { color: #475569; margin: 0 0 14pt 0; font-size: 10pt; }\n.box { border: 1px solid #cbd5e1; border-radius: 6pt; padding: 12pt; background: #f8fafc; margin-bottom: 14pt; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin-top: 10pt; }\nth, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; }\nth { background: #eff6ff; text-align: left; font-weight: bold; }\n.num { text-align: right; }\n</style></head><body>\n<h1>Annual Subscription Statement — 2026</h1>\n<p class=\"subtitle\">Account #ACC-9042 · Billing Period: Jan 1, 2026 – Dec 31, 2026</p>\n<div class=\"box\">\n  <p style=\"margin: 0 0 6pt 0;\"><strong>Online Payment &amp; Documentation</strong></p>\n  <p style=\"margin: 0 0 4pt 0;\">View live invoice history: <a href=\"https://billing.example.com/statements/2026-Q4\">https://billing.example.com/statements/2026-Q4</a></p>\n  <p style=\"margin: 0 0 4pt 0;\">Service Level Agreement: <a href=\"https://docs.example.com/sla-terms\">Enterprise SLA Terms</a></p>\n  <p style=\"margin: 0;\">Billing support desk: <a href=\"mailto:finance@example.com\">finance@example.com</a></p>\n</div>\n<table>\n  <thead><tr><th>Quarter</th><th>Plan Tier</th><th class=\"num\">Seats</th><th class=\"num\">Amount (EUR)</th></tr></thead>\n  <tbody>\n    <tr><td>2026-Q1</td><td>Enterprise PDF Engine</td><td class=\"num\">25</td><td class=\"num\">2 400,00 €</td></tr>\n    <tr><td>2026-Q2</td><td>Enterprise PDF Engine</td><td class=\"num\">30</td><td class=\"num\">2 880,00 €</td></tr>\n    <tr><td>2026-Q3</td><td>Enterprise PDF Engine</td><td class=\"num\">35</td><td class=\"num\">3 360,00 €</td></tr>\n    <tr><td>2026-Q4</td><td>Enterprise PDF Engine</td><td class=\"num\">40</td><td class=\"num\">3 840,00 €</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "Annual Subscription Statement — 2026",
+    "https://billing.example.com/statements/2026-Q4",
+    "Enterprise SLA Terms",
+    "finance@example.com",
+    "3 840,00 €"
+  ]
+}

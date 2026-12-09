@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n<title>Custom @font-face Typography Sheet</title>\n<style>\n@page { size: A4; margin: 18mm; }\n@font-face {\n  font-family: 'LedgerMono';\n  src: url(\"file:///usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf\");\n  font-weight: normal;\n  font-style: normal;\n}\n@font-face {\n  font-family: 'LedgerMono';\n  src: url(\"file:///usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf\");\n  font-weight: bold;\n  font-style: normal;\n}\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #1e293b; margin: 0; line-height: 1.45; }\nh1 { font-size: 17pt; margin: 0 0 10pt 0; color: #0f172a; }\n.code-panel { font-family: 'LedgerMono', monospace; font-size: 9.5pt; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5pt; padding: 10pt 12pt; margin: 10pt 0; }\n.code-title { font-family: 'LedgerMono', monospace; font-weight: bold; font-size: 10pt; margin: 0 0 6pt 0; color: #0f172a; }\ntable { width: 100%; border-collapse: collapse; margin-top: 12pt; }\nth, td { border: 1px solid #cbd5e1; padding: 5pt 8pt; }\nth { background: #f1f5f9; text-align: left; }\n.mono { font-family: 'LedgerMono', monospace; font-size: 9.5pt; }\n</style></head><body>\n<h1>@font-face Local TrueType Embedding</h1>\n<p>This document loads local TrueType faces via CSS <code>@font-face</code> rules and embeds only the subsetted glyphs actually referenced.</p>\n<div class=\"code-panel\">\n  <p class=\"code-title\">AUDIT-LOG // BATCH-2026-12-09</p>\n  <p style=\"margin: 0;\">HASH: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08</p>\n  <p style=\"margin: 4pt 0 0 0;\">STATUS: VERIFIED · SUBSETTER: PURE-RUST · UNICODE: € £ ¥ — ✓</p>\n</div>\n<table>\n  <thead><tr><th>Record ID</th><th>Checksum Prefix</th><th>Currency Total</th></tr></thead>\n  <tbody>\n    <tr><td class=\"mono\">REC-0001</td><td class=\"mono\">0x9F86D081</td><td class=\"mono\">1 250,00 €</td></tr>\n    <tr><td class=\"mono\">REC-0002</td><td class=\"mono\">0x4C7D659A</td><td class=\"mono\">3 490,50 €</td></tr>\n    <tr><td class=\"mono\">REC-0003</td><td class=\"mono\">0x2FEAA0C5</td><td class=\"mono\">8 920,00 €</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "@font-face Local TrueType Embedding",
+    "AUDIT-LOG // BATCH-2026-12-09",
+    "REC-0001",
+    "0x2FEAA0C5",
+    "8 920,00 €"
+  ]
+}

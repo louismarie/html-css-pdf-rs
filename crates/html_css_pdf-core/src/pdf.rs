@@ -44,6 +44,17 @@ impl PageGeometry {
     pub fn content_height(self) -> f64 {
         (self.height_pt - self.margin_pt[0] - self.margin_pt[2]).max(1.0)
     }
+
+    /// Left page content origin snapped to whole CSS pixels (0.75 pt), matching Chromium.
+    pub fn origin_x_pt(self) -> f64 {
+        (self.margin_pt[3] / crate::values::PX).round() * crate::values::PX
+    }
+
+    /// Top page content origin (in PDF bottom-up y) snapped to whole CSS pixels (0.75 pt).
+    pub fn origin_y_top_pt(self) -> f64 {
+        let top = (self.margin_pt[0] / crate::values::PX).round() * crate::values::PX;
+        self.height_pt - top
+    }
 }
 
 /// Output of PDF serialization.
@@ -51,6 +62,26 @@ impl PageGeometry {
 pub struct WrittenPdf {
     pub bytes: Vec<u8>,
     pub vector_op_count: usize,
+}
+
+/// PDF `/Info` document metadata extracted from `<title>` and `<meta>` tags.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfMetadata {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+}
+
+/// An embedded file attachment (PDF 1.7 `/EmbeddedFiles` + PDF/A-3 `/AF`),
+/// suitable for e-invoicing payloads such as Factur-X / ZUGFeRD XML or CSV.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub filename: String,
+    pub mime_type: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub data: Vec<u8>,
 }
 
 /// Structural metadata extracted by [`inspect_pdf`].
@@ -65,6 +96,10 @@ pub struct PdfInfo {
     pub font_count: usize,
     pub vector_op_count: usize,
     pub text_op_count: usize,
+    #[serde(default)]
+    pub link_count: usize,
+    #[serde(default)]
+    pub attachment_count: usize,
 }
 
 fn fmt_num(v: f64) -> String {
@@ -105,6 +140,45 @@ pub fn pdf_escape_winansi(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// Format a UTF-8 string as a PDF text string: ASCII literal `(...)` when all
+/// characters are printable ASCII, or UTF-16BE with BOM `<FEFF...>` for full
+/// Unicode fidelity in `/Info`, `/Filespec /UF`, and `/Desc`.
+fn format_pdf_text_string(s: &str) -> String {
+    if s.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        format!("({})", pdf_escape_winansi(s.as_bytes()))
+    } else {
+        let mut out = String::with_capacity(s.len() * 4 + 8);
+        out.push_str("<FEFF");
+        for unit in s.encode_utf16() {
+            let _ = write!(out, "{unit:04X}");
+        }
+        out.push('>');
+        out
+    }
+}
+
+/// Encode a PDF Name token (escaping `/` and non-regular chars as `#XX` per PDF 1.7 §7.3.5).
+fn encode_pdf_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for b in raw.bytes() {
+        let regular = (0x21..=0x7E).contains(&b)
+            && !matches!(
+                b,
+                b'#' | b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%'
+            );
+        if regular {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "#{b:02X}");
+        }
+    }
+    if out.is_empty() {
+        "application#2Foctet-stream".to_string()
+    } else {
+        out
+    }
 }
 
 /// Append a rounded-rectangle path in PDF coordinates `(x, y)` = bottom-left.
@@ -229,6 +303,7 @@ fn render_item(
     origin_y_top: f64,
     fonts: &FontRegistry,
     font_map: &BTreeMap<PdfFontRef, usize>,
+    font_remaps: &BTreeMap<PdfFontRef, BTreeMap<u16, u16>>,
     image_map: &BTreeMap<usize, usize>,
     vector_ops: &mut usize,
 ) {
@@ -463,16 +538,20 @@ fn render_item(
                 let fid = font_map.get(&run.font_ref).copied().unwrap_or(0);
                 match run.payload {
                     ShapedPayload::Glyphs(gids) => {
-                        let hex = ttf::encode_gids_hex(&gids);
+                        let remap = font_remaps.get(&run.font_ref);
+                        let op = match fonts.get(run.font_ref) {
+                            Some(tf) => ttf::encode_gids_pdf_op(&gids, tf, remap),
+                            None => format!("{} Tj", ttf::encode_gids_hex(&gids)),
+                        };
                         let _ = writeln!(
                             stream,
-                            "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm {} Tj ET",
+                            "BT {} rg /F{} {} Tf 1 0 0 1 {} {} Tm {} ET",
                             fmt_color(*color),
                             fid,
                             fmt_num(*size),
                             fmt_num(tx(cur_x)),
                             fmt_num(ty(*y)),
-                            hex
+                            op
                         );
                     }
                     ShapedPayload::WinAnsi(encoded) => {
@@ -492,18 +571,24 @@ fn render_item(
                 cur_x += run.advance_pt;
             }
         }
+        Item::Link { .. } => {
+            // Non-painting interactive annotation; emitted in page `/Annots`.
+        }
     }
 }
 
-/// Serialize laid-out pages, optional per-page margin-box items, fonts, and
-/// raster images into deterministic PDF 1.7 bytes.
+/// Serialize laid-out pages, optional per-page margin-box items, fonts,
+/// raster images, link annotations, metadata, and file attachments into
+/// deterministic PDF 1.7 bytes.
+#[allow(clippy::too_many_arguments)]
 pub fn write_pdf(
     pages: &[Vec<Item>],
     margin_items: &[Vec<Item>],
     images: &[DecodedImage],
     fonts: &FontRegistry,
     geom: PageGeometry,
-    title: Option<&str>,
+    meta: &PdfMetadata,
+    attachments: &[Attachment],
 ) -> WrittenPdf {
     // 1. Collect all used font refs, per-font used GID->char maps, and used images deterministically.
     let mut used_fonts: BTreeSet<PdfFontRef> = BTreeSet::new();
@@ -620,7 +705,78 @@ pub fn write_pdf(
         });
     }
 
-    let first_page_id = next_id;
+    // Collect per-page interactive URI link annotations in PDF coordinates.
+    let origin_x = geom.origin_x_pt();
+    let origin_y_top = geom.origin_y_top_pt();
+    let mut page_links: Vec<Vec<([f64; 4], String)>> = Vec::with_capacity(page_count);
+    for i in 0..page_count {
+        let mut links = Vec::new();
+        if let Some(items) = pages.get(i) {
+            for item in items {
+                if let Item::Link { x, y, w, h, uri } = item {
+                    if *w > 0.0 && *h > 0.0 && !uri.is_empty() {
+                        let x0 = origin_x + *x;
+                        let y0 = origin_y_top - (*y + *h);
+                        let x1 = origin_x + *x + *w;
+                        let y1 = origin_y_top - *y;
+                        links.push(([x0, y0, x1, y1], uri.clone()));
+                    }
+                }
+            }
+        }
+        page_links.push(links);
+    }
+
+    struct PageObjIds {
+        page_id: usize,
+        content_id: usize,
+        annot_ids: Vec<usize>,
+    }
+    let mut page_objs: Vec<PageObjIds> = Vec::with_capacity(page_count);
+    for links in &page_links {
+        let page_id = next_id;
+        let content_id = next_id + 1;
+        next_id += 2;
+        let mut annot_ids = Vec::with_capacity(links.len());
+        for _ in links {
+            annot_ids.push(next_id);
+            next_id += 1;
+        }
+        page_objs.push(PageObjIds {
+            page_id,
+            content_id,
+            annot_ids,
+        });
+    }
+
+    // Sort attachments deterministically by filename for the PDF `/EmbeddedFiles` name tree.
+    let mut sorted_attachments: Vec<&Attachment> = attachments.iter().collect();
+    sorted_attachments.sort_by(|a, b| a.filename.cmp(&b.filename));
+
+    struct AttachmentObjIds<'a> {
+        att: &'a Attachment,
+        filespec_id: usize,
+        stream_id: usize,
+    }
+    let (names_id, ef_tree_id, att_objs) = if sorted_attachments.is_empty() {
+        (None, None, Vec::new())
+    } else {
+        let nid = next_id;
+        let tid = next_id + 1;
+        next_id += 2;
+        let mut list = Vec::with_capacity(sorted_attachments.len());
+        for att in sorted_attachments {
+            let fs_id = next_id;
+            let st_id = next_id + 1;
+            next_id += 2;
+            list.push(AttachmentObjIds {
+                att,
+                filespec_id: fs_id,
+                stream_id: st_id,
+            });
+        }
+        (Some(nid), Some(tid), list)
+    };
 
     // 3. Build shared Resource dictionaries.
     let mut font_resources = String::new();
@@ -646,15 +802,15 @@ pub fn write_pdf(
     };
 
     let mut kids = String::new();
-    for i in 0..page_count {
+    for (i, po) in page_objs.iter().enumerate() {
         if i > 0 {
             kids.push(' ');
         }
-        let _ = write!(kids, "{} 0 R", first_page_id + 2 * i);
+        let _ = write!(kids, "{} 0 R", po.page_id);
     }
 
     let mut pdf: Vec<u8> = Vec::with_capacity(8192 + page_count * 1024);
-    let mut offsets: Vec<usize> = Vec::with_capacity(first_page_id + 2 * page_count);
+    let mut offsets: Vec<usize> = Vec::with_capacity(next_id);
 
     // PDF 1.7 header with standard 4-byte binary comment.
     pdf.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
@@ -667,45 +823,64 @@ pub fn write_pdf(
     };
 
     // 1: Catalog
-    write_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    let catalog_dict = if let Some(nid) = names_id {
+        let mut af = String::new();
+        for (i, ao) in att_objs.iter().enumerate() {
+            if i > 0 {
+                af.push(' ');
+            }
+            let _ = write!(af, "{} 0 R", ao.filespec_id);
+        }
+        format!("<< /Type /Catalog /Pages 2 0 R /Names {nid} 0 R /AF [ {af} ] >>")
+    } else {
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string()
+    };
+    write_obj(1, catalog_dict.as_bytes());
 
     // 2: Pages
     let pages_dict = format!("<< /Type /Pages /Kids [ {kids} ] /Count {page_count} >>");
     write_obj(2, pages_dict.as_bytes());
 
     // 3: Info (deterministic, no timestamps)
-    let info_dict = match title.filter(|t| !t.is_empty()) {
-        Some(t) => {
-            let enc = pdf_escape_winansi(&fonts::encode(t));
-            format!(
-                "<< /Producer (html-css-pdf-rs 0.1.0) /Creator (html-css-pdf-rs) /Title ({enc}) >>"
-            )
-        }
-        None => "<< /Producer (html-css-pdf-rs 0.1.0) /Creator (html-css-pdf-rs) >>".to_string(),
-    };
+    let mut info_dict =
+        "<< /Producer (html-css-pdf-rs 0.1.0) /Creator (html-css-pdf-rs)".to_string();
+    if let Some(t) = meta.title.as_deref().filter(|s| !s.is_empty()) {
+        let _ = write!(info_dict, " /Title {}", format_pdf_text_string(t));
+    }
+    if let Some(a) = meta.author.as_deref().filter(|s| !s.is_empty()) {
+        let _ = write!(info_dict, " /Author {}", format_pdf_text_string(a));
+    }
+    if let Some(s) = meta.subject.as_deref().filter(|s| !s.is_empty()) {
+        let _ = write!(info_dict, " /Subject {}", format_pdf_text_string(s));
+    }
+    if let Some(k) = meta.keywords.as_deref().filter(|s| !s.is_empty()) {
+        let _ = write!(info_dict, " /Keywords {}", format_pdf_text_string(k));
+    }
+    info_dict.push_str(" >>");
     write_obj(3, info_dict.as_bytes());
 
-    // 4+: Fonts
+    // 4+: Fonts (subsetting each embedded TTF to only the glyphs used in this document)
+    let mut font_remaps: BTreeMap<PdfFontRef, BTreeMap<u16, u16>> = BTreeMap::new();
     for fo in &font_objs {
         if let (Some((cid_id, desc_id, file_id, tounicode_id)), Some(ttf_font)) =
             (fo.ttf_ids, fonts.get(fo.font_ref))
         {
             let empty_map = BTreeMap::new();
             let gmap = used_gids.get(&fo.font_ref).unwrap_or(&empty_map);
-            let w_arr = ttf::build_cid_widths_array(ttf_font, gmap);
-            let cmap_str = ttf::build_tounicode_cmap(gmap);
+            let sub = ttf::subset_font(ttf_font, gmap);
+            font_remaps.insert(fo.font_ref, sub.old_to_new);
 
             // Type0 top-level font
             let type0 = format!(
                 "<< /Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H /DescendantFonts [ {cid_id} 0 R ] /ToUnicode {tounicode_id} 0 R >>",
-                ttf_font.postscript_name
+                sub.base_font_name
             );
             write_obj(fo.top_id, type0.as_bytes());
 
             // CIDFontType2 descendant
             let cid = format!(
-                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {desc_id} 0 R /CIDToGIDMap /Identity /DW 1000 /W [ {w_arr} ] >>",
-                ttf_font.postscript_name
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {desc_id} 0 R /CIDToGIDMap /Identity /DW 1000 /W [ {} ] >>",
+                sub.base_font_name, sub.widths_array
             );
             write_obj(cid_id, cid.as_bytes());
 
@@ -713,7 +888,7 @@ pub fn write_pdf(
             let [x0, y0, x1, y1] = ttf_font.bbox_1000;
             let desc = format!(
                 "<< /Type /FontDescriptor /FontName /{} /Flags {} /FontBBox [ {x0} {y0} {x1} {y1} ] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {file_id} 0 R >>",
-                ttf_font.postscript_name,
+                sub.base_font_name,
                 ttf_font.flags,
                 fmt_num(ttf_font.italic_angle),
                 ttf_font.ascent_1000,
@@ -723,22 +898,22 @@ pub fn write_pdf(
             );
             write_obj(desc_id, desc.as_bytes());
 
-            // FontFile2 stream (pre-compressed zlib)
-            let mut file_obj = Vec::with_capacity(ttf_font.compressed_bytes.len() + 96);
+            // FontFile2 stream (subsetted + zlib compressed)
+            let mut file_obj = Vec::with_capacity(sub.compressed_bytes.len() + 96);
             file_obj.extend_from_slice(
                 format!(
                     "<< /Length {} /Length1 {} /Filter /FlateDecode >>\nstream\n",
-                    ttf_font.compressed_bytes.len(),
-                    ttf_font.raw_len
+                    sub.compressed_bytes.len(),
+                    sub.raw_len
                 )
                 .as_bytes(),
             );
-            file_obj.extend_from_slice(&ttf_font.compressed_bytes);
+            file_obj.extend_from_slice(&sub.compressed_bytes);
             file_obj.extend_from_slice(b"\nendstream");
             write_obj(file_id, &file_obj);
 
             // ToUnicode CMap stream
-            let cmap_bytes = cmap_str.as_bytes();
+            let cmap_bytes = sub.tounicode_cmap.as_bytes();
             let mut cmap_obj = Vec::with_capacity(cmap_bytes.len() + 64);
             cmap_obj.extend_from_slice(
                 format!("<< /Length {} >>\nstream\n", cmap_bytes.len()).as_bytes(),
@@ -847,20 +1022,18 @@ pub fn write_pdf(
         fmt_num(geom.height_pt)
     );
 
-    for i in 0..page_count {
-        let page_id = first_page_id + 2 * i;
-        let content_id = page_id + 1;
-
+    for (i, po) in page_objs.iter().enumerate() {
         let mut stream = String::with_capacity(1024);
         if let Some(items) = pages.get(i) {
             for item in items {
                 render_item(
                     &mut stream,
                     item,
-                    geom.margin_pt[3],
-                    geom.height_pt - geom.margin_pt[0],
+                    origin_x,
+                    origin_y_top,
                     fonts,
                     &font_map,
+                    &font_remaps,
                     &image_map,
                     &mut total_vector_ops,
                 );
@@ -875,16 +1048,31 @@ pub fn write_pdf(
                     geom.height_pt,
                     fonts,
                     &font_map,
+                    &font_remaps,
                     &image_map,
                     &mut total_vector_ops,
                 );
             }
         }
 
+        let annots_entry = if po.annot_ids.is_empty() {
+            String::new()
+        } else {
+            let mut refs = String::new();
+            for (idx, aid) in po.annot_ids.iter().enumerate() {
+                if idx > 0 {
+                    refs.push(' ');
+                }
+                let _ = write!(refs, "{aid} 0 R");
+            }
+            format!(" /Annots [ {refs} ]")
+        };
+
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources_dict} /Contents {content_id} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources_dict}{annots_entry} /Contents {} 0 R >>",
+            po.content_id
         );
-        write_obj(page_id, page_dict.as_bytes());
+        write_obj(po.page_id, page_dict.as_bytes());
 
         let content_bytes = stream.as_bytes();
         let mut content_obj = Vec::with_capacity(content_bytes.len() + 64);
@@ -893,7 +1081,71 @@ pub fn write_pdf(
         );
         content_obj.extend_from_slice(content_bytes);
         content_obj.extend_from_slice(b"endstream");
-        write_obj(content_id, &content_obj);
+        write_obj(po.content_id, &content_obj);
+
+        if let Some(links) = page_links.get(i) {
+            for (aid, (rect, uri)) in po.annot_ids.iter().zip(links.iter()) {
+                let uri_esc = pdf_escape_winansi(uri.as_bytes());
+                let annot = format!(
+                    "<< /Type /Annot /Subtype /Link /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /A << /Type /Action /S /URI /URI ({uri_esc}) >> >>",
+                    fmt_num(rect[0]),
+                    fmt_num(rect[1]),
+                    fmt_num(rect[2]),
+                    fmt_num(rect[3])
+                );
+                write_obj(*aid, annot.as_bytes());
+            }
+        }
+    }
+
+    // Embedded file attachments (`/Names` -> `/EmbeddedFiles` + `/AF`)
+    if let (Some(nid), Some(tid)) = (names_id, ef_tree_id) {
+        let names_dict = format!("<< /EmbeddedFiles {tid} 0 R >>");
+        write_obj(nid, names_dict.as_bytes());
+
+        let mut tree_entries = String::new();
+        for (idx, ao) in att_objs.iter().enumerate() {
+            if idx > 0 {
+                tree_entries.push(' ');
+            }
+            let _ = write!(
+                tree_entries,
+                "{} {} 0 R",
+                format_pdf_text_string(&ao.att.filename),
+                ao.filespec_id
+            );
+        }
+        let tree_dict = format!("<< /Names [ {tree_entries} ] >>");
+        write_obj(tid, tree_dict.as_bytes());
+
+        for ao in &att_objs {
+            let fname_ascii = pdf_escape_winansi(&fonts::encode(&ao.att.filename));
+            let fname_uf = format_pdf_text_string(&ao.att.filename);
+            let desc_part = match ao.att.description.as_deref().filter(|s| !s.is_empty()) {
+                Some(d) => format!(" /Desc {}", format_pdf_text_string(d)),
+                None => String::new(),
+            };
+            let fs_dict = format!(
+                "<< /Type /Filespec /F ({fname_ascii}) /UF {fname_uf}{desc_part} /AFRelationship /Data /EF << /F {} 0 R /UF {} 0 R >> >>",
+                ao.stream_id, ao.stream_id
+            );
+            write_obj(ao.filespec_id, fs_dict.as_bytes());
+
+            let mime_name = encode_pdf_name(&ao.att.mime_type);
+            let compressed = ttf::zlib_compress(&ao.att.data).unwrap_or_default();
+            let mut ef_obj = Vec::with_capacity(compressed.len() + 160);
+            ef_obj.extend_from_slice(
+                format!(
+                    "<< /Type /EmbeddedFile /Subtype /{mime_name} /Filter /FlateDecode /Params << /Size {} >> /Length {} >>\nstream\n",
+                    ao.att.data.len(),
+                    compressed.len()
+                )
+                .as_bytes(),
+            );
+            ef_obj.extend_from_slice(&compressed);
+            ef_obj.extend_from_slice(b"\nendstream");
+            write_obj(ao.stream_id, &ef_obj);
+        }
     }
 
     // Cross-reference table
@@ -1048,6 +1300,11 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         sscan = body_start.get(en + 9..).unwrap_or("");
     }
 
+    let link_count =
+        lossy.matches("/Subtype /Link").count() + lossy.matches("/Subtype/Link").count();
+    let attachment_count =
+        lossy.matches("/Type /EmbeddedFile").count() + lossy.matches("/Type/EmbeddedFile").count();
+
     Ok(PdfInfo {
         version,
         byte_len: bytes.len(),
@@ -1058,6 +1315,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         font_count,
         vector_op_count,
         text_op_count,
+        link_count,
+        attachment_count,
     })
 }
 
@@ -1106,7 +1365,11 @@ mod tests {
             },
         ]];
         let reg = FontRegistry::system_default();
-        let written = write_pdf(&pages, &[], &[], &reg, geom, Some("Test PDF"));
+        let meta = PdfMetadata {
+            title: Some("Test PDF".to_string()),
+            ..PdfMetadata::default()
+        };
+        let written = write_pdf(&pages, &[], &[], &reg, geom, &meta, &[]);
         assert!(written.bytes.starts_with(b"%PDF-1.7\n"));
         assert_eq!(written.vector_op_count, 1);
         let info = inspect_pdf(&written.bytes).ok();

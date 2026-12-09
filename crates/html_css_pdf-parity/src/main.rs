@@ -6,7 +6,10 @@ use std::process::Command as SysCommand;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use html_css_pdf_core::{inspect_pdf, render_html_to_pdf, RenderOptions};
+use html_css_pdf_core::{
+    inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache, Attachment, FontCache,
+    RenderOptions,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Parser)]
@@ -44,6 +47,15 @@ struct ManifestCase {
 }
 
 #[derive(Debug, Deserialize)]
+struct FixtureAttachment {
+    filename: String,
+    mime_type: String,
+    #[serde(default)]
+    description: Option<String>,
+    content_utf8: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct Fixture {
     #[serde(default)]
     page_size: String,
@@ -61,6 +73,14 @@ struct Fixture {
     expected_text_snippets: Vec<String>,
     #[serde(default)]
     forbidden_text_snippets: Vec<String>,
+    #[serde(default)]
+    expected_min_links: Option<usize>,
+    #[serde(default)]
+    expected_attachments: Option<usize>,
+    #[serde(default)]
+    expected_pdf_strings: Vec<String>,
+    #[serde(default)]
+    attachments: Vec<FixtureAttachment>,
 }
 
 fn default_pages() -> usize {
@@ -360,7 +380,15 @@ fn eval_fixture(
     fixture: &Fixture,
     chromium_bin: Option<&str>,
 ) -> Result<CaseReport, Box<dyn std::error::Error>> {
-    let opts = RenderOptions::default();
+    let mut opts = RenderOptions::default();
+    for att in &fixture.attachments {
+        opts.attachments.push(Attachment {
+            filename: att.filename.clone(),
+            mime_type: att.mime_type.clone(),
+            description: att.description.clone(),
+            data: att.content_utf8.as_bytes().to_vec(),
+        });
+    }
 
     let t0 = Instant::now();
     let art = render_html_to_pdf(&fixture.html, &opts)?;
@@ -440,6 +468,30 @@ fn eval_fixture(
                 "repeated header '{hdr}' appeared {count} time(s), expected >= {}",
                 fixture.expected_pages
             ));
+        }
+    }
+    if let Some(min_links) = fixture.expected_min_links {
+        if info.link_count < min_links {
+            failures.push(format!(
+                "link_count {} < expected_min_links {}",
+                info.link_count, min_links
+            ));
+        }
+    }
+    if let Some(exp_att) = fixture.expected_attachments {
+        if info.attachment_count != exp_att {
+            failures.push(format!(
+                "attachment_count {} != expected_attachments {}",
+                info.attachment_count, exp_att
+            ));
+        }
+    }
+    if !fixture.expected_pdf_strings.is_empty() {
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        for pat in &fixture.expected_pdf_strings {
+            if !lossy.contains(pat.as_str()) {
+                failures.push(format!("PDF missing expected token: '{pat}'"));
+            }
         }
     }
 
@@ -782,16 +834,19 @@ fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
         "parity/fixtures/16_stress_20page_invoice_batch.json",
     )?)?;
     let opts = RenderOptions::default();
+    let cache = FontCache::new();
+    cache.preload_common();
 
     // Warmup
-    let _ = render_html_to_pdf(&invoice.html, &opts)?;
+    let warm = render_html_to_pdf_with_cache(&invoice.html, &opts, &cache)?;
+    let invoice_bytes = warm.bytes.len();
 
-    // 1. 100-render invoice benchmark (in-process Rust library)
+    // 1. 100-render invoice benchmark (in-process Rust library reusing FontCache)
     let mut times_us = Vec::with_capacity(100);
     let t_start = Instant::now();
     for _ in 0..100 {
         let t0 = Instant::now();
-        let art = render_html_to_pdf(&invoice.html, &opts)?;
+        let art = render_html_to_pdf_with_cache(&invoice.html, &opts, &cache)?;
         std::hint::black_box(&art.bytes);
         times_us.push(t0.elapsed().as_micros());
     }
@@ -801,13 +856,14 @@ fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
     let p95_ms = times_us.get(95).copied().unwrap_or(0) as f64 / 1000.0;
     let mean_ms = total_100_ms / 100.0;
 
-    println!("=== Benchmark 1: 100x A4 B2B Invoice (in-process html_css_pdf-core) ===");
+    println!("=== Benchmark 1: 100x A4 B2B Invoice (in-process FontCache + TTF Subsetting) ===");
     println!(
-        "  Rust total: {:.2} ms | mean: {:.3} ms | p50: {:.3} ms | p95: {:.3} ms | throughput: {:.0} PDFs/s",
+        "  Rust total: {:.2} ms | mean: {:.3} ms | p50: {:.3} ms | p95: {:.3} ms | size: {} bytes | throughput: {:.0} PDFs/s",
         total_100_ms,
         mean_ms,
         p50_ms,
         p95_ms,
+        invoice_bytes,
         100_000.0 / total_100_ms
     );
 
@@ -815,7 +871,7 @@ fn run_bench() -> Result<(), Box<dyn std::error::Error>> {
     let t_stress = Instant::now();
     let mut stress_bytes = 0usize;
     for _ in 0..10 {
-        let art = render_html_to_pdf(&stress20.html, &opts)?;
+        let art = render_html_to_pdf_with_cache(&stress20.html, &opts, &cache)?;
         stress_bytes = art.bytes.len();
         std::hint::black_box(&art.bytes);
     }

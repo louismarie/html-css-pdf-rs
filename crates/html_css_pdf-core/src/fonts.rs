@@ -7,6 +7,8 @@
 //! Liberation faces, which is what headless Chromium on Linux substitutes for
 //! Helvetica/Arial, Times and Courier New, giving line-break parity.
 
+use std::collections::BTreeMap;
+
 use crate::metrics_data::{self as md, VMetrics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -14,6 +16,8 @@ pub enum Family {
     Sans,
     Serif,
     Mono,
+    /// Custom family registered via `@font-face` (index into `FontRegistry::custom_families`).
+    Custom(u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -24,10 +28,10 @@ pub struct FontKey {
 }
 
 impl FontKey {
-    /// Stable index 0..12 used for PDF resource names.
+    /// Stable index 0..12 used for the 12 built-in font slots.
     pub fn index(self) -> usize {
         let fam = match self.family {
-            Family::Sans => 0,
+            Family::Sans | Family::Custom(_) => 0,
             Family::Serif => 4,
             Family::Mono => 8,
         };
@@ -59,10 +63,10 @@ impl FontKey {
 
     pub fn base_font(self) -> &'static str {
         match (self.family, self.bold, self.italic) {
-            (Family::Sans, false, false) => "Helvetica",
-            (Family::Sans, true, false) => "Helvetica-Bold",
-            (Family::Sans, false, true) => "Helvetica-Oblique",
-            (Family::Sans, true, true) => "Helvetica-BoldOblique",
+            (Family::Sans | Family::Custom(_), false, false) => "Helvetica",
+            (Family::Sans | Family::Custom(_), true, false) => "Helvetica-Bold",
+            (Family::Sans | Family::Custom(_), false, true) => "Helvetica-Oblique",
+            (Family::Sans | Family::Custom(_), true, true) => "Helvetica-BoldOblique",
             (Family::Serif, false, false) => "Times-Roman",
             (Family::Serif, true, false) => "Times-Bold",
             (Family::Serif, false, true) => "Times-Italic",
@@ -76,10 +80,10 @@ impl FontKey {
 
     pub fn widths(self) -> &'static [f64; 256] {
         match (self.family, self.bold, self.italic) {
-            (Family::Sans, false, false) => &md::SANS_REGULAR_WIDTHS,
-            (Family::Sans, true, false) => &md::SANS_BOLD_WIDTHS,
-            (Family::Sans, false, true) => &md::SANS_ITALIC_WIDTHS,
-            (Family::Sans, true, true) => &md::SANS_BOLD_ITALIC_WIDTHS,
+            (Family::Sans | Family::Custom(_), false, false) => &md::SANS_REGULAR_WIDTHS,
+            (Family::Sans | Family::Custom(_), true, false) => &md::SANS_BOLD_WIDTHS,
+            (Family::Sans | Family::Custom(_), false, true) => &md::SANS_ITALIC_WIDTHS,
+            (Family::Sans | Family::Custom(_), true, true) => &md::SANS_BOLD_ITALIC_WIDTHS,
             (Family::Serif, false, false) => &md::SERIF_REGULAR_WIDTHS,
             (Family::Serif, true, false) => &md::SERIF_BOLD_WIDTHS,
             (Family::Serif, false, true) => &md::SERIF_ITALIC_WIDTHS,
@@ -93,7 +97,7 @@ impl FontKey {
 
     pub fn vmetrics(self) -> VMetrics {
         match self.family {
-            Family::Sans => md::SANS_REGULAR_VMETRICS,
+            Family::Sans | Family::Custom(_) => md::SANS_REGULAR_VMETRICS,
             Family::Serif => md::SERIF_REGULAR_VMETRICS,
             Family::Mono => md::MONO_REGULAR_VMETRICS,
         }
@@ -189,13 +193,16 @@ pub fn encode(s: &str) -> Vec<u8> {
     s.chars().map(encode_char).collect()
 }
 
-/// Resolve a CSS `font-family` list to one of the three metric families.
-pub fn resolve_family(list: &str) -> Family {
+/// Resolve a CSS `font-family` list to a built-in or `@font-face` custom family.
+pub fn resolve_family_with_custom(list: &str, custom: &BTreeMap<String, u16>) -> Family {
     for raw in list.split(',') {
         let name = raw
             .trim()
             .trim_matches(|c| c == '"' || c == '\'')
             .to_ascii_lowercase();
+        if let Some(&id) = custom.get(&name) {
+            return Family::Custom(id);
+        }
         match name.as_str() {
             "helvetica" | "arial" | "helvetica neue" | "liberation sans" | "sans-serif"
             | "system-ui" | "-apple-system" | "segoe ui" | "roboto" | "inter" | "verdana"
@@ -208,6 +215,11 @@ pub fn resolve_family(list: &str) -> Family {
         }
     }
     Family::Serif
+}
+
+/// Resolve a CSS `font-family` list to one of the three metric families.
+pub fn resolve_family(list: &str) -> Family {
+    resolve_family_with_custom(list, &BTreeMap::new())
 }
 
 #[cfg(test)]

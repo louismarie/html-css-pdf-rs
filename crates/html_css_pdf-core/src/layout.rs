@@ -30,6 +30,15 @@ const EPS: f64 = 0.01;
 /// Recursion guard for layout (the DOM depth is already bounded).
 const MAX_LAYOUT_DEPTH: usize = 160;
 
+/// Quantize a length in pt to Blink's 1/64 CSS-px `LayoutUnit` fixed-point grid.
+#[inline]
+fn layout_unit(pt: f64) -> f64 {
+    if !pt.is_finite() {
+        return 0.0;
+    }
+    ((pt / PX) * 64.0).trunc() / 64.0 * PX
+}
+
 /// A vector path command in page coordinates (pt, y downwards).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PathOp {
@@ -107,6 +116,14 @@ pub enum Item {
         color: Color,
         text: String,
     },
+    /// Interactive PDF URI link annotation rectangle (y downwards, pt).
+    Link {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        uri: String,
+    },
 }
 
 impl Item {
@@ -115,7 +132,8 @@ impl Item {
             Item::Rect { x, y, .. }
             | Item::RoundRect { x, y, .. }
             | Item::RoundStroke { x, y, .. }
-            | Item::Text { x, y, .. } => {
+            | Item::Text { x, y, .. }
+            | Item::Link { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -674,10 +692,19 @@ struct RunStyle {
     line_height: f64,
     shift: f64,
     visible: bool,
+    href: Option<String>,
 }
 
 impl RunStyle {
     fn from_style(s: &ComputedStyle, fonts: &FontRegistry) -> RunStyle {
+        Self::from_style_with_href(s, fonts, None)
+    }
+
+    fn from_style_with_href(
+        s: &ComputedStyle,
+        fonts: &FontRegistry,
+        href: Option<String>,
+    ) -> RunStyle {
         let shift = match s.vertical_align {
             VAlign::Sub => s.font_size / 5.0 + PX,
             VAlign::Super => -(s.font_size / 3.0 + PX),
@@ -696,6 +723,7 @@ impl RunStyle {
             line_height,
             shift,
             visible: !s.visibility_hidden,
+            href,
         }
     }
 
@@ -817,8 +845,14 @@ impl Inline {
         self.last_space = false;
     }
 
-    fn push_text(&mut self, text: &str, cs: &ComputedStyle, fonts: &FontRegistry) {
-        let st = self.run_id(RunStyle::from_style(cs, fonts));
+    fn push_text(
+        &mut self,
+        text: &str,
+        cs: &ComputedStyle,
+        fonts: &FontRegistry,
+        href: Option<String>,
+    ) {
+        let st = self.run_id(RunStyle::from_style_with_href(cs, fonts, href));
         let space_w = fonts.char_width(cs.font(), ' ', cs.font_size);
         let text: String = match cs.text_transform {
             TextTransform::None => text.to_string(),
@@ -1874,6 +1908,27 @@ impl<'a> LayoutEngine<'a> {
 
     // ------------------------------------------------------------ inline
 
+    fn enclosing_href(&self, start: NodeId) -> Option<String> {
+        let mut cur = Some(start);
+        for _ in 0..64 {
+            let id = cur?;
+            if self.doc.element_name(id) == Some("a") {
+                if let Some(raw) = self.doc.attr(id, "href") {
+                    let trimmed = raw.trim();
+                    let low = trimmed.to_ascii_lowercase();
+                    if !trimmed.is_empty()
+                        && !trimmed.starts_with('#')
+                        && !low.starts_with("javascript:")
+                    {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+            cur = self.doc.parent(id);
+        }
+        None
+    }
+
     fn collect_inline(&mut self, node: NodeId, inl: &mut Inline, avail_w: f64, depth: usize) {
         if depth > MAX_LAYOUT_DEPTH {
             return;
@@ -1882,8 +1937,9 @@ impl<'a> LayoutEngine<'a> {
             Some(NodeData::Text(t)) => {
                 let parent = self.doc.parent(node).unwrap_or(node);
                 let cs = self.style(parent);
+                let href = self.enclosing_href(parent);
                 let t = t.clone();
-                inl.push_text(&t, &cs, self.fonts);
+                inl.push_text(&t, &cs, self.fonts, href);
             }
             Some(NodeData::Element { name, .. }) => {
                 let cs = self.style(node);
@@ -1999,6 +2055,15 @@ impl<'a> LayoutEngine<'a> {
                 [true; 4],
             );
             self.paint_replaced_content(node, cs, ml + bl + pl, mt + bt + pt, cw, ch, &mut items);
+            if let Some(uri) = self.enclosing_href(node) {
+                items.push(Item::Link {
+                    x: ml + bl + pl,
+                    y: mt + bt + pt,
+                    w: cw,
+                    h: ch,
+                    uri,
+                });
+            }
         }
         let total_h = mt + box_h + mb;
         inl.pieces.push(Piece::Atomic {
@@ -2276,6 +2341,7 @@ impl<'a> LayoutEngine<'a> {
             }
             // Current text run being merged: (st, start_x, text)
             let mut cur: Option<(usize, f64, String, f64)> = None;
+            let fonts_ref = self.fonts;
             let flush_run =
                 |cur: &mut Option<(usize, f64, String, f64)>, fg: &mut Vec<Item>, inl: &Inline| {
                     if let Some((st, sx, text, tw)) = cur.take() {
@@ -2299,6 +2365,18 @@ impl<'a> LayoutEngine<'a> {
                                         h: th,
                                         color: rs.color,
                                     });
+                                }
+                                if let Some(ref uri) = rs.href {
+                                    if tw > 0.0 {
+                                        let lm = fonts_ref.line_metrics(rs.font, rs.size);
+                                        fg.push(Item::Link {
+                                            x: sx,
+                                            y: baseline + rs.shift - lm.ascent,
+                                            w: tw,
+                                            h: (lm.ascent + lm.descent).max(rs.size),
+                                            uri: uri.clone(),
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -3419,7 +3497,11 @@ impl<'a> LayoutEngine<'a> {
         let frame = self.table_frame(&ts, &rows, &edges, collapse);
         let n = mins.len();
         let spacing = if n > 0 { hs * (n + 1) as f64 } else { 0.0 };
-        let extra = spacing + frame[1] + frame[3];
+        let extra = if collapse {
+            0.0
+        } else {
+            spacing + frame[1] + frame[3]
+        };
         let min_table = mins.iter().sum::<f64>() + extra;
         let max_table = maxs.iter().sum::<f64>() + extra;
         let mut ml = ts.margin_side(3, avail_w);
@@ -3448,7 +3530,11 @@ impl<'a> LayoutEngine<'a> {
                 ml = avail_w - table_w - mr;
             }
         }
-        let cols_w = (table_w - extra).max(0.0);
+        let cols_w = if collapse {
+            ((table_w - extra).max(0.0) / PX).floor() * PX
+        } else {
+            (table_w - extra).max(0.0)
+        };
         let widths = distribute_columns(cols_w, &mins, &maxs, &fixed, &pct);
         let tx = x + ml;
         let mut col_x = Vec::with_capacity(n + 1);
@@ -3480,6 +3566,12 @@ impl<'a> LayoutEngine<'a> {
         let header_count = rows.iter().take_while(|r| r.header).count();
         let footer_count = rows.iter().filter(|r| r.footer).count();
         let mut header_slices: Vec<Slice> = Vec::new();
+        if header_count > 0 && frame[0] > 1e-9 {
+            header_slices.push(Slice::Gap {
+                h: frame[0],
+                truncate: false,
+            });
+        }
         let mut footer_slices: Vec<Slice> = Vec::new();
         let mut footer_h = 0.0f64;
         let total_rows = rows.len();
@@ -3607,10 +3699,10 @@ impl<'a> LayoutEngine<'a> {
             let cw: f64 = widths.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
                 + hs * (cell.span.saturating_sub(1)) as f64;
             let pad = [
-                cs.padding_side(0, cw),
-                cs.padding_side(1, cw),
-                cs.padding_side(2, cw),
-                cs.padding_side(3, cw),
+                layout_unit(cs.padding_side(0, cw)),
+                layout_unit(cs.padding_side(1, cw)),
+                layout_unit(cs.padding_side(2, cw)),
+                layout_unit(cs.padding_side(3, cw)),
             ];
             let content_x = cx + inset[3] + pad[3];
             let content_w = (cw - inset[1] - inset[3] - pad[1] - pad[3]).max(0.0);

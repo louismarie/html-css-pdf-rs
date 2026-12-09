@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use subsetter::GlyphRemapper;
 use ttf_parser::{Face, GlyphId};
 
 use crate::fonts::{self, Family, FontKey, LineMetrics};
@@ -43,14 +44,16 @@ pub struct TtfFont {
     pub stem_v: i32,
     pub flags: u32,
     pub vmetrics: VMetrics,
-    pub raw_len: usize,
-    pub compressed_bytes: Vec<u8>,
+    /// Raw TrueType font bytes kept in memory for fast per-document glyph subsetting.
+    pub raw_bytes: Arc<Vec<u8>>,
     /// Sorted `(unicode_scalar, glyph_id)` table for fast binary-search lookup.
     cmap: Vec<(u32, u16)>,
     /// Exact advance widths in 1/1000 em indexed by GID.
     widths_exact: Vec<f64>,
     /// Rounded integer advance widths in 1/1000 em indexed by GID (for PDF `/W`).
     widths_pdf: Vec<u16>,
+    /// Sorted `((left_gid, right_gid), kern_1000)` horizontal pair kerning in 1/1000 em.
+    kerning: Vec<((u16, u16), f64)>,
 }
 
 impl TtfFont {
@@ -139,8 +142,27 @@ impl TtfFont {
             widths_pdf.push(adv.round().clamp(0.0, f64::from(u16::MAX)) as u16);
         }
 
-        // Pre-compress raw TTF stream deterministically with zlib.
-        let compressed_bytes = zlib_compress(bytes)?;
+        // Collect horizontal pair kerning from TrueType `kern` Format 0 subtables.
+        let mut kern_map: BTreeMap<(u16, u16), i16> = BTreeMap::new();
+        if let Some(kern_table) = face.tables().kern {
+            for sub in kern_table.subtables {
+                if sub.horizontal && !sub.variable && !sub.has_cross_stream {
+                    if let ttf_parser::kern::Format::Format0(f0) = sub.format {
+                        for pair in f0.pairs {
+                            if pair.value != 0 {
+                                kern_map
+                                    .entry((pair.left().0, pair.right().0))
+                                    .or_insert(pair.value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let kerning: Vec<((u16, u16), f64)> = kern_map
+            .into_iter()
+            .map(|(k, v)| (k, f64::from(v) * scale))
+            .collect();
 
         Some(Self {
             postscript_name,
@@ -153,11 +175,11 @@ impl TtfFont {
             stem_v,
             flags,
             vmetrics,
-            raw_len: bytes.len(),
-            compressed_bytes,
+            raw_bytes: Arc::new(bytes.to_vec()),
             cmap,
             widths_exact,
             widths_pdf,
+            kerning,
         })
     }
 
@@ -197,6 +219,15 @@ impl TtfFont {
             .get(usize::from(gid))
             .copied()
             .unwrap_or(500)
+    }
+
+    /// Horizontal pair kerning adjustment in 1/1000 em (negative = tighter).
+    pub fn kern_1000(&self, left: u16, right: u16) -> f64 {
+        self.kerning
+            .binary_search_by_key(&(left, right), |&(k, _)| k)
+            .ok()
+            .and_then(|idx| self.kerning.get(idx).map(|&(_, v)| v))
+            .unwrap_or(0.0)
     }
 
     /// Blink-compatible rounded line metrics at `size_pt`.
@@ -249,13 +280,13 @@ pub struct ShapedRun {
 }
 
 /// Lazily loaded TrueType face: path discovery happens once (~0.1 ms), while
-/// disk read, `ttf-parser` indexing, and zlib compression happen only for faces
-/// actually referenced by a document.
-#[derive(Debug)]
+/// disk read and `ttf-parser` indexing happen only once per face across all
+/// renders sharing a [`FontCache`].
+#[derive(Debug, Clone)]
 struct LazyTtf {
     path: Option<PathBuf>,
     fallback_name: &'static str,
-    loaded: OnceLock<Option<Arc<TtfFont>>>,
+    loaded: Arc<OnceLock<Option<Arc<TtfFont>>>>,
 }
 
 impl LazyTtf {
@@ -263,7 +294,7 @@ impl LazyTtf {
         Self {
             path: None,
             fallback_name,
-            loaded: OnceLock::new(),
+            loaded: Arc::new(OnceLock::new()),
         }
     }
 
@@ -271,7 +302,7 @@ impl LazyTtf {
         Self {
             path: Some(path),
             fallback_name,
-            loaded: OnceLock::new(),
+            loaded: Arc::new(OnceLock::new()),
         }
     }
 
@@ -281,7 +312,7 @@ impl LazyTtf {
         Self {
             path: None,
             fallback_name,
-            loaded: lock,
+            loaded: Arc::new(lock),
         }
     }
 
@@ -295,12 +326,15 @@ impl LazyTtf {
     }
 }
 
-/// Loaded TrueType font registry for a render pass.
-#[derive(Debug)]
+/// Loaded TrueType font registry for a render pass. Cheap to clone: all system
+/// face slots share the same parsed `Arc<TtfFont>` instances via [`FontCache`].
+#[derive(Debug, Clone)]
 pub struct FontRegistry {
     faces: [LazyTtf; 12],
     fallback_regular: LazyTtf,
     fallback_bold: LazyTtf,
+    /// Per-custom-family `[regular, bold, italic, bold_italic]` faces loaded from `@font-face`.
+    custom_families: Vec<[Option<Arc<TtfFont>>; 4]>,
 }
 
 impl Default for FontRegistry {
@@ -314,7 +348,105 @@ impl Default for FontRegistry {
             faces,
             fallback_regular: LazyTtf::empty("UnicodeFallback"),
             fallback_bold: LazyTtf::empty("UnicodeFallback-Bold"),
+            custom_families: Vec::new(),
         }
+    }
+}
+
+/// Thread-safe, reusable in-memory font cache for batch and HTTP server rendering.
+///
+/// Discovers system TrueType fonts once, parses each referenced `.ttf` face at
+/// most once, and caches `@font-face` files by path across renders.
+#[derive(Debug)]
+pub struct FontCache {
+    base: FontRegistry,
+    custom_files: Mutex<BTreeMap<PathBuf, Option<Arc<TtfFont>>>>,
+}
+
+impl Default for FontCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FontCache {
+    /// Create a fresh font cache discovering standard system TrueType directories.
+    pub fn new() -> Self {
+        Self {
+            base: FontRegistry::discover(None),
+            custom_files: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Create a font cache searching `font_dir` before standard system directories.
+    pub fn with_font_dir(font_dir: &Path) -> Self {
+        Self {
+            base: FontRegistry::discover(Some(font_dir)),
+            custom_files: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Process-wide shared default system font cache.
+    pub fn system_default() -> Arc<Self> {
+        static SYSTEM: OnceLock<Arc<FontCache>> = OnceLock::new();
+        Arc::clone(SYSTEM.get_or_init(|| Arc::new(Self::new())))
+    }
+
+    /// Process-wide cache for an optional explicit `--font-dir`.
+    pub fn for_font_dir(font_dir: Option<&Path>) -> Arc<Self> {
+        let Some(dir) = font_dir else {
+            return Self::system_default();
+        };
+        static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Arc<FontCache>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(fc) = guard.get(dir) {
+                return Arc::clone(fc);
+            }
+        }
+        let built = Arc::new(Self::with_font_dir(dir));
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(dir.to_path_buf(), Arc::clone(&built));
+        }
+        built
+    }
+
+    /// Eagerly parse the most common system faces (Sans/Serif/Mono regular & bold)
+    /// so even the very first HTTP/batch render runs without cold disk I/O.
+    pub fn preload_common(&self) {
+        for fam in [Family::Sans, Family::Serif, Family::Mono] {
+            for bold in [false, true] {
+                let _ = self.base.get(PdfFontRef::Primary(FontKey {
+                    family: fam,
+                    bold,
+                    italic: false,
+                }));
+            }
+        }
+        let _ = self.base.get(PdfFontRef::Fallback { bold: false });
+    }
+
+    /// Load and cache a custom TrueType font file (used by `@font-face`).
+    pub fn load_font_file(&self, path: &Path, fallback_name: &str) -> Option<Arc<TtfFont>> {
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Ok(guard) = self.custom_files.lock() {
+            if let Some(entry) = guard.get(&key) {
+                return entry.clone();
+            }
+        }
+        let loaded = fs::read(path)
+            .ok()
+            .and_then(|bytes| TtfFont::from_bytes(&bytes, fallback_name))
+            .map(Arc::new);
+        if let Ok(mut guard) = self.custom_files.lock() {
+            guard.insert(key, loaded.clone());
+        }
+        loaded
+    }
+
+    /// Return a lightweight [`FontRegistry`] handle backed by this cache.
+    pub fn registry(&self) -> FontRegistry {
+        self.base.clone()
     }
 }
 
@@ -361,6 +493,7 @@ impl FontRegistry {
             faces,
             fallback_regular: LazyTtf::from_loaded(Arc::clone(&font), "EmbeddedFont"),
             fallback_bold: LazyTtf::from_loaded(font, "EmbeddedFont"),
+            custom_families: Vec::new(),
         }))
     }
 
@@ -520,13 +653,39 @@ impl FontRegistry {
             faces,
             fallback_regular,
             fallback_bold,
+            custom_families: Vec::new(),
+        }
+    }
+
+    /// Register a loaded `@font-face` TrueType font under custom family ID `id`.
+    pub fn register_custom_face(&mut self, id: u16, bold: bool, italic: bool, font: Arc<TtfFont>) {
+        let idx = usize::from(id);
+        if self.custom_families.len() <= idx {
+            self.custom_families
+                .resize_with(idx + 1, || [None, None, None, None]);
+        }
+        let slot = usize::from(bold) + 2 * usize::from(italic);
+        if let Some(fam) = self.custom_families.get_mut(idx) {
+            if let Some(s) = fam.get_mut(slot) {
+                *s = Some(font);
+            }
         }
     }
 
     /// Look up the embedded `TtfFont` for a `PdfFontRef`, loading lazily on first access.
     pub fn get(&self, font_ref: PdfFontRef) -> Option<&TtfFont> {
         match font_ref {
-            PdfFontRef::Primary(key) => self.faces.get(key.index()).and_then(LazyTtf::get),
+            PdfFontRef::Primary(key) => match key.family {
+                Family::Custom(id) => {
+                    let fam = self.custom_families.get(usize::from(id))?;
+                    let slot = usize::from(key.bold) + 2 * usize::from(key.italic);
+                    fam.get(slot)
+                        .and_then(Option::as_deref)
+                        .or_else(|| fam.first().and_then(Option::as_deref))
+                        .or_else(|| fam.iter().find_map(Option::as_deref))
+                }
+                _ => self.faces.get(key.index()).and_then(LazyTtf::get),
+            },
             PdfFontRef::Fallback { bold: true } => self
                 .fallback_bold
                 .get()
@@ -548,20 +707,34 @@ impl FontRegistry {
         };
         let mut fallback: Option<Option<&TtfFont>> = None;
         let mut units = 0.0f64;
+        let mut prev_primary_gid: Option<u16> = None;
+        let mut prev_fb_gid: Option<u16> = None;
         for ch in text.chars() {
             if let Some(gid) = primary.glyph_id(ch) {
+                if let Some(pg) = prev_primary_gid {
+                    units += primary.kern_1000(pg, gid);
+                }
                 units += primary.width_exact(gid);
+                prev_primary_gid = Some(gid);
+                prev_fb_gid = None;
             } else {
+                prev_primary_gid = None;
                 let fb = *fallback
                     .get_or_insert_with(|| self.get(PdfFontRef::Fallback { bold: key.bold }));
                 if let Some(fb) = fb {
                     if let Some(gid) = fb.glyph_id(ch) {
+                        if let Some(pg) = prev_fb_gid {
+                            units += fb.kern_1000(pg, gid);
+                        }
                         units += fb.width_exact(gid);
+                        prev_fb_gid = Some(gid);
                     } else {
                         units += primary.width_exact(0);
+                        prev_fb_gid = None;
                     }
                 } else {
                     units += primary.width_exact(0);
+                    prev_fb_gid = None;
                 }
             }
         }
@@ -638,6 +811,16 @@ impl FontRegistry {
                 });
                 cur_units = 0.0;
             }
+            if let Some(&(prev_gid, _)) = cur_gids.last() {
+                let kern = if target_ref == primary_ref {
+                    primary.kern_1000(prev_gid, gid)
+                } else if let Some(Some(fb)) = fallback {
+                    fb.kern_1000(prev_gid, gid)
+                } else {
+                    0.0
+                };
+                cur_units += kern;
+            }
             cur_ref = target_ref;
             cur_gids.push((gid, ch));
             cur_units += width_u;
@@ -675,28 +858,28 @@ const SYSTEM_FONT_DIRS: &[&str] = &[
 
 fn candidate_filenames(key: FontKey) -> &'static [&'static str] {
     match (key.family, key.bold, key.italic) {
-        (Family::Sans, false, false) => &[
+        (Family::Sans | Family::Custom(_), false, false) => &[
             "LiberationSans-Regular.ttf",
             "DejaVuSans.ttf",
             "NotoSans-Regular.ttf",
             "FreeSans.ttf",
             "Arial.ttf",
         ],
-        (Family::Sans, true, false) => &[
+        (Family::Sans | Family::Custom(_), true, false) => &[
             "LiberationSans-Bold.ttf",
             "DejaVuSans-Bold.ttf",
             "NotoSans-Bold.ttf",
             "FreeSansBold.ttf",
             "Arial Bold.ttf",
         ],
-        (Family::Sans, false, true) => &[
+        (Family::Sans | Family::Custom(_), false, true) => &[
             "LiberationSans-Italic.ttf",
             "DejaVuSans-Oblique.ttf",
             "NotoSans-Italic.ttf",
             "FreeSansOblique.ttf",
             "Arial Italic.ttf",
         ],
-        (Family::Sans, true, true) => &[
+        (Family::Sans | Family::Custom(_), true, true) => &[
             "LiberationSans-BoldItalic.ttf",
             "DejaVuSans-BoldOblique.ttf",
             "NotoSans-BoldItalic.ttf",
@@ -759,6 +942,99 @@ fn candidate_filenames(key: FontKey) -> &'static [&'static str] {
             "FreeMonoBoldOblique.ttf",
             "Courier New Bold Italic.ttf",
         ],
+    }
+}
+
+/// Result of subsetting a [`TtfFont`] to only the glyphs used in a document.
+#[derive(Debug, Clone)]
+pub struct SubsetFont {
+    /// ISO 32000-1 subset-tagged PostScript name (`ABCDEF+FontName`), or plain name on fallback.
+    pub base_font_name: String,
+    /// Uncompressed length of the embedded TrueType stream (`/Length1`).
+    pub raw_len: usize,
+    /// Zlib-compressed `/FontFile2` payload.
+    pub compressed_bytes: Vec<u8>,
+    /// Mapping from original font GID -> subsetted (remapped) GID.
+    pub old_to_new: BTreeMap<u16, u16>,
+    /// Compact `/W [ ... ]` widths array indexed by subsetted GID.
+    pub widths_array: String,
+    /// `/ToUnicode` CMap stream mapping subsetted GIDs -> UTF-16BE Unicode scalars.
+    pub tounicode_cmap: String,
+}
+
+/// Deterministic 6-letter uppercase PDF subset prefix (`A..=Z`) derived from FNV-1a hash.
+fn subset_tag(postscript_name: &str, used_gids: &BTreeMap<u16, char>) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in postscript_name.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    for &gid in used_gids.keys() {
+        h ^= u64::from(gid);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut tag = String::with_capacity(6);
+    for _ in 0..6 {
+        let letter = b'A' + (h % 26) as u8;
+        tag.push(char::from(letter));
+        h /= 26;
+    }
+    tag
+}
+
+/// Subset `font` to contain only the glyphs in `used_gids` (plus `.notdef` GID 0)
+/// using pure-Rust `subsetter`, falling back gracefully to the full font if subsetting fails.
+pub fn subset_font(font: &TtfFont, used_gids: &BTreeMap<u16, char>) -> SubsetFont {
+    let mut remapper = GlyphRemapper::new();
+    for &old_gid in used_gids.keys() {
+        remapper.remap(old_gid);
+    }
+
+    if let Ok(sub_bytes) = subsetter::subset(&font.raw_bytes, 0, &remapper) {
+        if let Some(compressed) = zlib_compress(&sub_bytes) {
+            let mut old_to_new: BTreeMap<u16, u16> = BTreeMap::new();
+            let mut new_to_char: BTreeMap<u16, char> = BTreeMap::new();
+            let mut widths_out = String::with_capacity(usize::from(remapper.num_gids()) * 5 + 8);
+            widths_out.push_str("0 [");
+            for (new_idx, old_gid) in remapper.remapped_gids().enumerate() {
+                let new_gid = new_idx as u16;
+                old_to_new.insert(old_gid, new_gid);
+                if let Some(&ch) = used_gids.get(&old_gid) {
+                    new_to_char.insert(new_gid, ch);
+                }
+                if new_idx > 0 {
+                    widths_out.push(' ');
+                }
+                let _ = write!(widths_out, "{}", font.width_pdf(old_gid));
+            }
+            widths_out.push(']');
+
+            let tag = subset_tag(&font.postscript_name, used_gids);
+            let base_font_name = format!("{tag}+{}", font.postscript_name);
+            let tounicode_cmap = build_tounicode_cmap(&new_to_char);
+            return SubsetFont {
+                base_font_name,
+                raw_len: sub_bytes.len(),
+                compressed_bytes: compressed,
+                old_to_new,
+                widths_array: widths_out,
+                tounicode_cmap,
+            };
+        }
+    }
+
+    // Graceful fallback: embed full font with identity GIDs.
+    let compressed = zlib_compress(&font.raw_bytes).unwrap_or_default();
+    let old_to_new: BTreeMap<u16, u16> = used_gids.keys().map(|&g| (g, g)).collect();
+    let widths_array = build_cid_widths_array(font, used_gids);
+    let tounicode_cmap = build_tounicode_cmap(used_gids);
+    SubsetFont {
+        base_font_name: font.postscript_name.clone(),
+        raw_len: font.raw_bytes.len(),
+        compressed_bytes: compressed,
+        old_to_new,
+        widths_array,
+        tounicode_cmap,
     }
 }
 
@@ -844,6 +1120,53 @@ pub fn encode_gids_hex(gids: &[(u16, char)]) -> String {
         let _ = write!(out, "{gid:04X}");
     }
     out.push('>');
+    out
+}
+
+/// Format a glyph run with optional TrueType pair kerning as either `<HEX> Tj`
+/// (when no pair has kerning) or `[<HEX1> adj <HEX2> ...] TJ` (PDF 1.7 §9.4.3).
+pub fn encode_gids_pdf_op(
+    gids: &[(u16, char)],
+    font: &TtfFont,
+    remap: Option<&BTreeMap<u16, u16>>,
+) -> String {
+    let map_gid = |g: u16| -> u16 { remap.and_then(|m| m.get(&g).copied()).unwrap_or(g) };
+    let mut has_kern = false;
+    for win in gids.windows(2) {
+        if let [a, b] = win {
+            if font.kern_1000(a.0, b.0).abs() > 1e-4 {
+                has_kern = true;
+                break;
+            }
+        }
+    }
+    if !has_kern {
+        let mut out = String::with_capacity(gids.len() * 4 + 6);
+        out.push('<');
+        for &(gid, _) in gids {
+            let _ = write!(out, "{:04X}", map_gid(gid));
+        }
+        out.push_str("> Tj");
+        return out;
+    }
+    let mut out = String::with_capacity(gids.len() * 6 + 16);
+    out.push_str("[<");
+    for (idx, &(gid, _)) in gids.iter().enumerate() {
+        if idx > 0 {
+            if let Some(&(prev_gid, _)) = gids.get(idx - 1) {
+                let k = font.kern_1000(prev_gid, gid);
+                if k.abs() > 1e-4 {
+                    // PDF TJ subtracts the number (in 1/1000 text space units) from x.
+                    let adj = (-k).round() as i32;
+                    if adj != 0 {
+                        let _ = write!(out, "> {adj} <");
+                    }
+                }
+            }
+        }
+        let _ = write!(out, "{:04X}", map_gid(gid));
+    }
+    out.push_str(">] TJ");
     out
 }
 

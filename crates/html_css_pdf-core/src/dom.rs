@@ -32,6 +32,13 @@ pub struct Node {
     pub children: Vec<NodeId>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DocumentMeta {
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub nodes: Vec<Node>,
@@ -41,6 +48,10 @@ pub struct Document {
     /// Contents of every `<style>` element, in document order.
     pub styles: Vec<String>,
     pub title: Option<String>,
+    /// Extracted `<meta name="author|subject|keywords">` document metadata.
+    pub meta: DocumentMeta,
+    /// True when no `<!doctype ...>` declaration was encountered (HTML5 Quirks Mode).
+    pub quirks_mode: bool,
 }
 
 const VOID: &[&str] = &[
@@ -170,12 +181,17 @@ enum Token {
 struct Tokenizer<'a> {
     src: &'a str,
     pos: usize,
+    saw_doctype: bool,
 }
 
 impl<'a> Tokenizer<'a> {
     fn new(src: &'a str) -> Self {
         let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-        Self { src, pos: 0 }
+        Self {
+            src,
+            pos: 0,
+            saw_doctype: false,
+        }
     }
 
     fn rest(&self) -> &'a str {
@@ -224,6 +240,11 @@ impl<'a> Tokenizer<'a> {
                     continue;
                 }
                 if after.starts_with('!') || after.starts_with('?') {
+                    if after.starts_with('!')
+                        && Self::starts_with_ci(after.get(1..).unwrap_or(""), "doctype")
+                    {
+                        self.saw_doctype = true;
+                    }
                     let end = rest.find('>').map_or(rest.len(), |e| e + 1);
                     self.pos += end;
                     continue;
@@ -401,6 +422,8 @@ impl Builder {
                 body,
                 styles: vec![],
                 title: None,
+                meta: DocumentMeta::default(),
+                quirks_mode: false,
             },
             stack: vec![html, body],
             in_body: false,
@@ -591,6 +614,34 @@ impl Builder {
             "option" => self.close_element("option", &["select"]),
             _ => {}
         }
+        if name == "meta" {
+            let mut meta_name: Option<&str> = None;
+            let mut meta_content: Option<&str> = None;
+            for (k, v) in &attrs {
+                if k == "name" {
+                    meta_name = Some(v.as_str());
+                } else if k == "content" {
+                    meta_content = Some(v.as_str());
+                }
+            }
+            if let (Some(mn), Some(mc)) = (meta_name, meta_content) {
+                let val = mc.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !val.is_empty() {
+                    match mn.trim().to_ascii_lowercase().as_str() {
+                        "author" if self.doc.meta.author.is_none() => {
+                            self.doc.meta.author = Some(val);
+                        }
+                        "subject" if self.doc.meta.subject.is_none() => {
+                            self.doc.meta.subject = Some(val);
+                        }
+                        "keywords" if self.doc.meta.keywords.is_none() => {
+                            self.doc.meta.keywords = Some(val);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let parent = if head_only && !self.in_body {
             self.doc.head
         } else {
@@ -677,6 +728,7 @@ pub fn parse(html: &str) -> Document {
             Token::End { name } => b.end(&name),
         }
     }
+    b.doc.quirks_mode = !tok.saw_doctype;
     b.doc
 }
 

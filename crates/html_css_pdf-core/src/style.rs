@@ -384,9 +384,22 @@ center { text-align: center }
 mark { background-color: yellow; color: black }
 "#;
 
+const QUIRKS_UA_CSS: &str = r#"
+table { font-weight: normal; font-style: normal; font-size: medium; line-height: normal }
+body > h1:first-child, body > h2:first-child, body > h3:first-child, body > h4:first-child,
+body > h5:first-child, body > h6:first-child, body > p:first-child,
+body > div:first-child > h1:first-child, body > div:first-child > h2:first-child,
+body > div:first-child > h3:first-child, body > div:first-child > p:first-child { margin-top: 0 }
+"#;
+
 fn ua_sheet() -> &'static Stylesheet {
     static UA: OnceLock<Stylesheet> = OnceLock::new();
     UA.get_or_init(|| css::parse_stylesheet(UA_CSS))
+}
+
+fn quirks_ua_sheet() -> &'static Stylesheet {
+    static QUIRKS: OnceLock<Stylesheet> = OnceLock::new();
+    QUIRKS.get_or_init(|| css::parse_stylesheet(QUIRKS_UA_CSS))
 }
 
 const INHERITED: &[&str] = &[
@@ -744,6 +757,15 @@ struct Entry<'a> {
 /// Compute styles for every node of the document (text nodes get their
 /// parent's style).
 pub fn compute_all(doc: &Document, author: &Stylesheet) -> Vec<ComputedStyle> {
+    compute_all_with_fonts(doc, author, &BTreeMap::new())
+}
+
+/// Compute styles for every node, resolving `@font-face` custom families via `custom_families`.
+pub fn compute_all_with_fonts(
+    doc: &Document,
+    author: &Stylesheet,
+    custom_families: &BTreeMap<String, u16>,
+) -> Vec<ComputedStyle> {
     let n = doc.nodes.len();
     let mut styles: Vec<ComputedStyle> = Vec::with_capacity(n);
     let ua = ua_sheet();
@@ -768,7 +790,15 @@ pub fn compute_all(doc: &Document, author: &Stylesheet) -> Vec<ComputedStyle> {
         }
         let mut entries: Vec<Entry> = Vec::new();
         let mut order = 0usize;
-        for (origin, sheet) in [(0u8, ua), (1u8, author)] {
+        let quirks = if doc.quirks_mode {
+            Some(quirks_ua_sheet())
+        } else {
+            None
+        };
+        let sheets: [(u8, Option<&Stylesheet>); 3] =
+            [(0u8, Some(ua)), (0u8, quirks), (1u8, Some(author))];
+        for (origin, sheet_opt) in sheets {
+            let Some(sheet) = sheet_opt else { continue };
             for rule in &sheet.rules {
                 let best = rule
                     .selectors
@@ -839,7 +869,13 @@ pub fn compute_all(doc: &Document, author: &Stylesheet) -> Vec<ComputedStyle> {
             }
         }
         let is_root = id == doc.html;
-        let mut cs = compute(&specified, &parent_style, root_font, is_root);
+        let mut cs = compute(
+            &specified,
+            &parent_style,
+            root_font,
+            is_root,
+            custom_families,
+        );
         cs.vars = vars;
         if is_root {
             root_font = cs.font_size;
@@ -996,6 +1032,7 @@ fn compute(
     parent: &ComputedStyle,
     root_font: f64,
     is_root: bool,
+    custom_families: &BTreeMap<String, u16>,
 ) -> ComputedStyle {
     let initial = ComputedStyle::default();
     // Start with inherited values, non-inherited reset to initial.
@@ -1062,7 +1099,7 @@ fn compute(
             "inherit" => {}
             "initial" => cs.family = Family::Serif,
             _ => {
-                cs.family = fonts::resolve_family(&v);
+                cs.family = fonts::resolve_family_with_custom(&v, custom_families);
                 let t = v
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'')

@@ -1,0 +1,31 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_attachments": 1,
+  "expected_pdf_strings": [
+    "/EmbeddedFiles ",
+    "/AF [",
+    "/Type /Filespec /F (factur-x.xml)",
+    "/AFRelationship /Data",
+    "/Type /EmbeddedFile /Subtype /application#2Fxml"
+  ],
+  "attachments": [
+    {
+      "filename": "factur-x.xml",
+      "mime_type": "application/xml",
+      "description": "Factur-X / ZUGFeRD Cross-Industry E-Invoice XML",
+      "content_utf8": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rsm:CrossIndustryInvoice xmlns:rsm=\"urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100\">\n  <rsm:ExchangedDocument><ID>FX-2026-1042</ID><TypeCode>380</TypeCode></rsm:ExchangedDocument>\n  <rsm:SupplyChainTradeTransaction><GrandTotalAmount currencyID=\"EUR\">1440.00</GrandTotalAmount></rsm:SupplyChainTradeTransaction>\n</rsm:CrossIndustryInvoice>\n"
+    }
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\">\n<title>Factur-X E-Invoice #FX-2026-1042</title>\n<meta name=\"author\" content=\"EuroParts Manufacturing SAS\">\n<style>\n@page { size: A4; margin: 18mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #0f172a; margin: 0; }\n.hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #0f766e; padding-bottom: 8pt; margin-bottom: 14pt; }\n.badge { background: #ccfbf1; color: #115e59; padding: 4pt 8pt; border-radius: 4pt; font-weight: bold; font-size: 9pt; }\ntable { width: 100%; border-collapse: collapse; margin-top: 10pt; }\nth, td { border: 1px solid #cbd5e1; padding: 6pt 8pt; }\nth { background: #f1f5f9; text-align: left; }\n.num { text-align: right; }\n.note { margin-top: 14pt; padding: 10pt; border: 1px solid #99f6e4; background: #f0fdfa; font-size: 9.5pt; }\n</style></head><body>\n<div class=\"hdr\">\n  <div><h1 style=\"margin:0;font-size:17pt;\">E-INVOICE #FX-2026-1042</h1><p style=\"margin:2pt 0 0 0;color:#475569;\">EuroParts Manufacturing SAS — SIRET 812 345 678 00019</p></div>\n  <div><span class=\"badge\">FACTUR-X / XML EMBEDDED</span></div>\n</div>\n<table>\n  <thead><tr><th>SKU</th><th>Description</th><th class=\"num\">Qty</th><th class=\"num\">Unit HT</th><th class=\"num\">Total HT</th></tr></thead>\n  <tbody>\n    <tr><td>CNC-400</td><td>Anodized Aluminum Flange (ISO-2768-mK)</td><td class=\"num\">12</td><td class=\"num\">100,00 €</td><td class=\"num\">1 200,00 €</td></tr>\n    <tr><td colspan=\"4\" style=\"text-align:right;font-weight:bold;\">VAT (20%)</td><td class=\"num\">240,00 €</td></tr>\n    <tr><td colspan=\"4\" style=\"text-align:right;font-weight:bold;background:#f1f5f9;\">Total Due (TTC)</td><td class=\"num\" style=\"font-weight:bold;background:#f1f5f9;\">1 440,00 €</td></tr>\n  </tbody>\n</table>\n<div class=\"note\">This PDF embeds the machine-readable <strong>factur-x.xml</strong> payload via PDF 1.7 <code>/EmbeddedFiles</code> and PDF/A-3 <code>/AF</code> Catalog references.</div>\n</body></html>",
+  "expected_text_snippets": [
+    "E-INVOICE #FX-2026-1042",
+    "FACTUR-X / XML EMBEDDED",
+    "Anodized Aluminum Flange",
+    "1 440,00 €",
+    "factur-x.xml"
+  ]
+}

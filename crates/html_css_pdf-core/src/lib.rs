@@ -22,7 +22,8 @@ pub mod svg;
 pub mod ttf;
 pub mod values;
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -30,7 +31,9 @@ use thiserror::Error;
 use crate::css::{Declaration, PageRule, Stylesheet};
 use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
-use crate::pdf::{PageGeometry, PdfInfo};
+use crate::pdf::PageGeometry;
+pub use crate::pdf::{Attachment, PdfInfo, PdfMetadata};
+pub use crate::ttf::FontCache;
 use crate::ttf::FontRegistry;
 use crate::values::{parse_color, parse_length, split_components, Color, Len};
 
@@ -90,9 +93,12 @@ pub struct RenderOptions {
     /// Optional explicit directory searched first for TrueType (`.ttf`) fonts.
     #[serde(default)]
     pub font_dir: Option<PathBuf>,
-    /// Optional base directory for resolving relative `<img src="...">` file paths.
+    /// Optional base directory for resolving relative `<img src="...">` and `@font-face` paths.
     #[serde(default)]
     pub base_dir: Option<PathBuf>,
+    /// Optional embedded file attachments (e.g. Factur-X / ZUGFeRD XML, CSV).
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Default for RenderOptions {
@@ -109,6 +115,7 @@ impl Default for RenderOptions {
             override_margins: false,
             font_dir: None,
             base_dir: None,
+            attachments: Vec::new(),
         }
     }
 }
@@ -246,7 +253,11 @@ fn apply_page_margin_decl(decl: &Declaration, margins: &mut [f64; 4], page_w: f6
     }
 }
 
-fn parse_margin_box(slot: &str, decls: &[Declaration]) -> Option<MarginBoxSpec> {
+fn parse_margin_box(
+    slot: &str,
+    decls: &[Declaration],
+    custom_families: &BTreeMap<String, u16>,
+) -> Option<MarginBoxSpec> {
     let mut content: Option<String> = None;
     let mut family = Family::Sans;
     let mut bold = false;
@@ -262,7 +273,7 @@ fn parse_margin_box(slot: &str, decls: &[Declaration]) -> Option<MarginBoxSpec> 
                     content = Some(v.to_string());
                 }
             }
-            "font-family" => family = fonts::resolve_family(&d.value),
+            "font-family" => family = fonts::resolve_family_with_custom(&d.value, custom_families),
             "font-size" => {
                 if let Some(Len::Pt(pt)) = parse_length(&d.value, 9.0, 12.0) {
                     if pt > 0.0 {
@@ -328,6 +339,7 @@ fn eval_margin_content(expr: &str, page_num: usize, total_pages: usize) -> Strin
 fn resolve_page_config(
     sheet: &Stylesheet,
     opts: &RenderOptions,
+    custom_families: &BTreeMap<String, u16>,
 ) -> (PageGeometry, Vec<MarginBoxSpec>) {
     let mut width = if opts.width_pt.is_finite() && opts.width_pt > 10.0 {
         opts.width_pt
@@ -352,6 +364,7 @@ fn resolve_page_config(
         apply_page_rule(
             rule,
             opts,
+            custom_families,
             &mut width,
             &mut height,
             &mut margins,
@@ -361,11 +374,6 @@ fn resolve_page_config(
 
     if opts.landscape && width < height {
         std::mem::swap(&mut width, &mut height);
-    }
-
-    // Snap page margins to whole CSS pixels (0.75 pt) to match Chromium's Paged Media box rounding.
-    for m in &mut margins {
-        *m = (*m / values::PX).round() * values::PX;
     }
 
     // Clamp margins so content area stays positive.
@@ -393,6 +401,7 @@ fn resolve_page_config(
 fn apply_page_rule(
     rule: &PageRule,
     opts: &RenderOptions,
+    custom_families: &BTreeMap<String, u16>,
     width: &mut f64,
     height: &mut f64,
     margins: &mut [f64; 4],
@@ -414,7 +423,7 @@ fn apply_page_rule(
         }
     }
     for (slot, decls) in &rule.margin_boxes {
-        if let Some(spec) = parse_margin_box(slot, decls) {
+        if let Some(spec) = parse_margin_box(slot, decls, custom_families) {
             if let Some(existing) = margin_boxes.iter_mut().find(|m| m.slot == spec.slot) {
                 *existing = spec;
             } else {
@@ -505,20 +514,68 @@ fn collect_extracted_text(pages: &[Vec<Item>], margin_items: &[Vec<Item>]) -> St
     lines.join("\n")
 }
 
-/// Render an HTML/CSS document into a deterministic PDF 1.7 [`PdfArtifact`].
+/// Render an HTML/CSS document into a deterministic PDF 1.7 [`PdfArtifact`],
+/// reusing a shared process-level [`FontCache`].
 pub fn render_html_to_pdf(html: &str, opts: &RenderOptions) -> Result<PdfArtifact, RenderError> {
+    let cache = FontCache::for_font_dir(opts.font_dir.as_deref());
+    render_html_to_pdf_with_cache(html, opts, &cache)
+}
+
+fn resolve_font_face_path(src: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+    let s = src.trim();
+    if s.is_empty()
+        || s.starts_with("http://")
+        || s.starts_with("https://")
+        || s.starts_with("data:")
+    {
+        return None;
+    }
+    let stripped = s.strip_prefix("file://").unwrap_or(s);
+    let p = PathBuf::from(stripped);
+    if p.is_absolute() {
+        Some(p)
+    } else if let Some(base) = base_dir {
+        Some(base.join(p))
+    } else {
+        Some(p)
+    }
+}
+
+/// Render an HTML/CSS document into a deterministic PDF 1.7 [`PdfArtifact`]
+/// using an explicit reusable [`FontCache`] (recommended for batch workers and
+/// HTTP servers).
+pub fn render_html_to_pdf_with_cache(
+    html: &str,
+    opts: &RenderOptions,
+    cache: &FontCache,
+) -> Result<PdfArtifact, RenderError> {
     if !opts.width_pt.is_finite() || !opts.height_pt.is_finite() {
         return Err(RenderError::InvalidInput(
             "page dimensions must be finite".to_string(),
         ));
     }
 
-    let fonts = FontRegistry::for_font_dir(opts.font_dir.as_deref());
+    let mut fonts = cache.registry();
     let doc = dom::parse(html);
     let combined_css = doc.styles.join("\n");
     let sheet = css::parse_stylesheet(&combined_css);
-    let (geom, margin_specs) = resolve_page_config(&sheet, opts);
-    let styles = style::compute_all(&doc, &sheet);
+
+    // Load any local `@font-face` TTF faces via the shared `FontCache`.
+    let mut custom_families: BTreeMap<String, u16> = BTreeMap::new();
+    for ff in &sheet.font_faces {
+        let Some(path) = resolve_font_face_path(&ff.src, opts.base_dir.as_deref()) else {
+            continue;
+        };
+        if let Some(loaded) = cache.load_font_file(&path, &ff.family) {
+            let key = ff.family.to_ascii_lowercase();
+            let next_id = custom_families.len() as u16;
+            let fam_id = *custom_families.entry(key).or_insert(next_id);
+            fonts.register_custom_face(fam_id, ff.bold, ff.italic, loaded);
+        }
+    }
+
+    let (geom, margin_specs) = resolve_page_config(&sheet, opts, &custom_families);
+    let styles = style::compute_all_with_fonts(&doc, &sheet, &custom_families);
 
     let mut engine = LayoutEngine::new(&doc, &styles, &fonts, opts.base_dir.as_deref());
     let slices = engine.layout_root(geom.content_width());
@@ -530,13 +587,20 @@ pub fn render_html_to_pdf(html: &str, opts: &RenderOptions) -> Result<PdfArtifac
     let page_count = paged.pages.len();
     let margin_items = build_margin_box_items(&margin_specs, geom, page_count, &fonts);
     let extracted_text = collect_extracted_text(&paged.pages, &margin_items);
+    let meta = PdfMetadata {
+        title: doc.title.clone(),
+        author: doc.meta.author.clone(),
+        subject: doc.meta.subject.clone(),
+        keywords: doc.meta.keywords.clone(),
+    };
     let written = pdf::write_pdf(
         &paged.pages,
         &margin_items,
         &engine.images,
         &fonts,
         geom,
-        doc.title.as_deref(),
+        &meta,
+        &opts.attachments,
     );
 
     Ok(PdfArtifact {
@@ -802,11 +866,167 @@ mod tests {
             assert!(lossy.contains("/Encoding /Identity-H"));
             assert!(lossy.contains("/ToUnicode "));
             assert!(lossy.contains("/FontFile2 "));
+            // Subsetting keeps a 1-line Unicode PDF far smaller than the raw ~400KB TTF.
+            assert!(
+                art.bytes.len() < 80_000,
+                "expected subsetted PDF < 80 KB, got {} B",
+                art.bytes.len()
+            );
         }
+    }
+
+    #[test]
+    fn emits_clickable_links_and_pdf_metadata() {
+        let html = r#"<!doctype html><html><head>
+            <title>Q4 Billing Statement</title>
+            <meta name="author" content="Acme Billing Engine">
+            <meta name="subject" content="Monthly SaaS Invoice">
+            <meta name="keywords" content="invoice, b2b, pdf, rust">
+        </head><body>
+            <h1>Invoice Portal</h1>
+            <p>Pay online at <a href="https://pay.example.com/inv/2026-001">Billing Portal</a> or email
+               <a href="mailto:billing@example.com">billing@example.com</a>.</p>
+            <p>Ignored unsafe link: <a href="javascript:alert(1)">no-op</a></p>
+        </body></html>"#;
+
+        let art = must_render(html, &RenderOptions::default());
+        let art2 = must_render(html, &RenderOptions::default());
+        assert_eq!(art.bytes, art2.bytes);
+
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("/Title (Q4 Billing Statement)"));
+        assert!(lossy.contains("/Author (Acme Billing Engine)"));
+        assert!(lossy.contains("/Subject (Monthly SaaS Invoice)"));
+        assert!(lossy.contains("/Keywords (invoice, b2b, pdf, rust)"));
+        assert!(lossy.contains("/Annots ["));
+        assert!(lossy.contains("/Type /Annot /Subtype /Link"));
+        assert!(lossy.contains("/S /URI /URI (https://pay.example.com/inv/2026-001)"));
+        assert!(lossy.contains("/S /URI /URI (mailto:billing@example.com)"));
+        assert!(!lossy.contains("javascript:alert"));
+
+        let info = match inspect_pdf(&art.bytes) {
+            Ok(i) => i,
+            Err(e) => panic!("inspect failed: {e}"),
+        };
+        assert_eq!(info.link_count, 2);
+        assert!(info.has_xref && info.has_eof);
+    }
+
+    #[test]
+    fn embeds_xml_and_csv_file_attachments_pdf_a3_style() {
+        let xml = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><rsm:CrossIndustryInvoice><ID>INV-2026-99</ID></rsm:CrossIndustryInvoice>";
+        let csv = b"sku,qty,price\nA-100,2,45.00\n";
+        let opts = RenderOptions {
+            attachments: vec![
+                Attachment {
+                    filename: "factur-x.xml".to_string(),
+                    mime_type: "application/xml".to_string(),
+                    description: Some("Factur-X e-invoice XML payload".to_string()),
+                    data: xml.to_vec(),
+                },
+                Attachment {
+                    filename: "lines.csv".to_string(),
+                    mime_type: "text/csv".to_string(),
+                    description: None,
+                    data: csv.to_vec(),
+                },
+            ],
+            ..RenderOptions::default()
+        };
+        let html = "<!doctype html><html><body><h1>E-Invoice #INV-2026-99</h1></body></html>";
+        let art = must_render(html, &opts);
+        let art2 = must_render(html, &opts);
+        assert_eq!(art.bytes, art2.bytes);
+
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(lossy.contains("/Names "));
+        assert!(lossy.contains("/EmbeddedFiles "));
+        assert!(lossy.contains("/AF ["));
+        assert!(lossy.contains("/Type /Filespec /F (factur-x.xml)"));
+        assert!(lossy.contains("/Type /Filespec /F (lines.csv)"));
+        assert!(lossy.contains("/Type /EmbeddedFile /Subtype /application#2Fxml"));
+        assert!(lossy.contains("/Type /EmbeddedFile /Subtype /text#2Fcsv"));
+        assert!(lossy.contains("/AFRelationship /Data"));
+
+        let info = match inspect_pdf(&art.bytes) {
+            Ok(i) => i,
+            Err(e) => panic!("inspect failed: {e}"),
+        };
+        assert_eq!(info.attachment_count, 2);
+        assert!(info.has_xref && info.has_eof);
+    }
+
+    #[test]
+    fn loads_at_font_face_local_ttf_and_reuses_font_cache() {
+        let candidates = [
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+        ];
+        let Some(ttf_path) = candidates.iter().find(|p| Path::new(p).is_file()) else {
+            return;
+        };
+        let html = format!(
+            "<!doctype html><html><head><style>\
+             @font-face {{ font-family: 'BrandCustomFont'; src: url(\"{ttf_path}\"); font-weight: normal; }}\
+             body {{ font-family: 'BrandCustomFont', sans-serif; font-size: 11pt; }}\
+             </style></head><body><p>Custom @font-face rendering test — 100% pure Rust!</p></body></html>"
+        );
+        let cache = FontCache::new();
+        let art1 = match render_html_to_pdf_with_cache(&html, &RenderOptions::default(), &cache) {
+            Ok(a) => a,
+            Err(e) => panic!("render 1 failed: {e}"),
+        };
+        let art2 = match render_html_to_pdf_with_cache(&html, &RenderOptions::default(), &cache) {
+            Ok(a) => a,
+            Err(e) => panic!("render 2 failed: {e}"),
+        };
+        assert_eq!(art1.bytes, art2.bytes);
+        assert!(art1
+            .extracted_text
+            .contains("Custom @font-face rendering test"));
+        let lossy = String::from_utf8_lossy(&art1.bytes);
+        assert!(lossy.contains("/Subtype /Type0"));
+        assert!(lossy.contains("Mono") || lossy.contains("BrandCustomFont"));
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn arbitrary_links_metadata_and_attachments_never_panic(
+            href in "[a-zA-Z0-9:/._?#=&%()\\\\-]{0,80}",
+            meta_val in "[\\PC]{0,60}",
+            fname in "[a-zA-Z0-9._-]{1,24}",
+            mime in "[a-z]+/[a-z0-9.+\\-]{1,20}",
+            payload in prop::collection::vec(any::<u8>(), 0..128),
+        ) {
+            let html = format!(
+                "<!doctype html><html><head><title>{meta_val}</title>\
+                 <meta name=\"author\" content=\"{meta_val}\">\
+                 <meta name=\"subject\" content=\"{meta_val}\">\
+                 <meta name=\"keywords\" content=\"{meta_val}\">\
+                 <style>@font-face {{ font-family: 'X'; src: url(\"{fname}\"); }}</style>\
+                 </head><body><a href=\"{href}\">Link</a></body></html>"
+            );
+            let opts = RenderOptions {
+                attachments: vec![Attachment {
+                    filename: fname,
+                    mime_type: mime,
+                    description: Some(meta_val),
+                    data: payload,
+                }],
+                ..RenderOptions::default()
+            };
+            let art = must_render(&html, &opts);
+            prop_assert!(art.bytes.starts_with(b"%PDF-1.7\n"));
+            let info = inspect_pdf(&art.bytes);
+            prop_assert!(info.is_ok());
+            if let Ok(info) = info {
+                prop_assert!(info.has_xref && info.has_eof);
+                prop_assert_eq!(info.attachment_count, 1);
+            }
+        }
 
         #[test]
         fn never_panics_and_produces_valid_pdf(html in "[\\PC\\n\\t]{0,512}") {

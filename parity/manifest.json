@@ -112,6 +112,21 @@
       "id": "22_multipage_100row_ledger_thead_tfoot",
       "description": "100-row multi-page accounting ledger with repeating <thead> and summary <tfoot>",
       "fixture": "fixtures/22_multipage_100row_ledger_thead_tfoot.json"
+    },
+    {
+      "id": "23_links_and_metadata",
+      "description": "B2B billing statement with clickable PDF URI link /Annots and /Info metadata (title, author, subject, keywords)",
+      "fixture": "fixtures/23_links_and_metadata.json"
+    },
+    {
+      "id": "24_embedded_xml_attachment",
+      "description": "Factur-X / PDF/A-3 style e-invoice embedding an application/xml attachment via /EmbeddedFiles and /AF",
+      "fixture": "fixtures/24_embedded_xml_attachment.json"
+    },
+    {
+      "id": "25_at_font_face",
+      "description": "Custom @font-face local TrueType font loading (regular + bold) with subsetted glyph embedding",
+      "fixture": "fixtures/25_at_font_face.json"
     }
   ]
 }
