@@ -1,0 +1,39 @@
+{
+  "page_size": "A4 + A4 landscape + A5 + A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 4,
+  "expected_page_boxes": [
+    [
+      595.28,
+      841.89
+    ],
+    [
+      841.89,
+      595.28
+    ],
+    [
+      419.53,
+      595.28
+    ],
+    [
+      595.28,
+      841.89
+    ]
+  ],
+  "expect_vector_ops": true,
+  "expected_min_outlines": 4,
+  "expected_min_internal_links": 3,
+  "expected_goto_pages": [
+    1,
+    2,
+    3
+  ],
+  "expected_text_snippets": [
+    "Global Operations Briefing Pack",
+    "Regional Capacity Matrix (A4 Landscape)",
+    "Incident Pocket Card (A5)",
+    "Governance Appendix (A4 Portrait)"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Global Operations Briefing Pack</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n@page wide { size: A4 landscape; margin: 14mm; }\n@page compact { size: A5 portrait; margin: 11mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n</style></head><body>\n<div id=\"cover\">\n  <div class=\"banner\">\n    <h1>Global Operations Briefing Pack</h1>\n    <p class=\"meta\">Three-Geometry Paged Media Showcase · A4 Portrait → A4 Landscape → A5 Pocket Card → A4 Portrait</p>\n  </div>\n  <p>Quick navigation: <a href=\"#wide-sec\">Capacity Matrix (A4 Landscape)</a> · <a href=\"#a5-sec\">On-Call Pocket Card (A5 Portrait)</a>.</p>\n  <div class=\"card\">\n    <p style=\"margin:0;\">This briefing pack demonstrates CSS Paged Media named page switching across three distinct physical sheet dimensions inside a single deterministic PDF 1.7 document.</p>\n  </div>\n</div>\n<div class=\"wide\" id=\"wide-sec\">\n  <h2 style=\"margin-top:0;\">Regional Capacity Matrix (A4 Landscape)</h2>\n  <table>\n    <thead><tr><th>Region</th><th>Facility</th><th class=\"num\">Racks</th><th class=\"num\">Cores</th><th class=\"num\">RAM (TB)</th><th class=\"num\">Power (kW)</th><th class=\"num\">PUE</th><th>Status</th></tr></thead>\n    <tbody>\n      <tr><td>eu-west-1</td><td>Dublin DC4</td><td class=\"num\">42</td><td class=\"num\">16 384</td><td class=\"num\">64</td><td class=\"num\">410</td><td class=\"num\">1.14</td><td>NOMINAL</td></tr>\n      <tr class=\"zebra\"><td>eu-central-1</td><td>Frankfurt DC2</td><td class=\"num\">56</td><td class=\"num\">24 576</td><td class=\"num\">96</td><td class=\"num\">540</td><td class=\"num\">1.16</td><td>NOMINAL</td></tr>\n      <tr><td>us-east-1</td><td>Ashburn DC9</td><td class=\"num\">88</td><td class=\"num\">36 864</td><td class=\"num\">144</td><td class=\"num\">820</td><td class=\"num\">1.15</td><td>NOMINAL</td></tr>\n    </tbody>\n  </table>\n</div>\n<div class=\"compact\" id=\"a5-sec\">\n  <h2 style=\"margin-top:0;\">Incident Pocket Card (A5)</h2>\n  <p>Compact A5 tear-out reference card sized at 148mm × 210mm (419.5 × 595.3 pt).</p>\n  <div class=\"card\">\n    <p><strong>SEV-1 Bridge:</strong> +33 1 84 00 91 00</p>\n    <p><strong>Status Page:</strong> status.example.org</p>\n    <p style=\"margin:0;\"><strong>Escalation:</strong> Page VP Eng within 15 min</p>\n  </div>\n</div>\n<div>\n  <h2 style=\"margin-top:0;\">Governance Appendix (A4 Portrait)</h2>\n  <p>Document geometry returns cleanly to A4 portrait (595.3 × 841.9 pt). <a href=\"#cover\">Return to Cover Page</a>.</p>\n</div>\n</body></html>"
+}

@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    extract_embedded_file, inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache,
-    validate_facturx_pdf, validate_pdfa3, validate_pdfua, verify_pdf_seal, Attachment,
-    FacturXConfig, FacturXProfile, FontCache, PdfEncryption, PdfSealOptions, RenderOptions,
+    extract_embedded_file, inspect_navigation, inspect_pdf, render_html_to_pdf,
+    render_html_to_pdf_with_cache, validate_facturx_pdf, validate_pdfa3, validate_pdfua,
+    verify_pdf_seal, Attachment, FacturXConfig, FacturXProfile, FontCache, PdfEncryption,
+    PdfSealOptions, RenderOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -136,6 +137,18 @@ struct Fixture {
     seal_signer: Option<String>,
     #[serde(default)]
     seal_reason: Option<String>,
+    /// Optional per-page `[width_pt, height_pt]` assertions for mixed portrait/landscape `@page` fixtures.
+    #[serde(default)]
+    expected_page_boxes: Vec<[f64; 2]>,
+    /// Optional exact external `/URI` targets verified via structural `inspect_navigation`.
+    #[serde(default)]
+    expected_uri_targets: Vec<String>,
+    /// Optional 1-based target pages verified in internal `/S /GoTo` link annotations.
+    #[serde(default)]
+    expected_goto_pages: Vec<usize>,
+    /// Optional decoded `/Outlines` bookmark titles verified via structural `inspect_navigation`.
+    #[serde(default)]
+    expected_outline_titles: Vec<String>,
 }
 
 fn default_pages() -> usize {
@@ -330,6 +343,37 @@ fn has_tool(name: &str) -> bool {
         .arg(name)
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+/// Parse per-page `Page <N> size: <W> x <H> pts` lines from `pdfinfo -f 1 -l <N>` output.
+fn parse_pdfinfo_page_sizes(stdout: &str) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("Page") {
+            continue;
+        }
+        let Some((_, rhs)) = trimmed.split_once("size:") else {
+            continue;
+        };
+        let Some((w_part, h_part)) = rhs.split_once('x') else {
+            continue;
+        };
+        let w = w_part
+            .split_whitespace()
+            .next()
+            .and_then(|t| t.parse::<f64>().ok());
+        let h = h_part
+            .split_whitespace()
+            .next()
+            .and_then(|t| t.parse::<f64>().ok());
+        if let (Some(wv), Some(hv)) = (w, h) {
+            if wv.is_finite() && hv.is_finite() {
+                out.push([wv, hv]);
+            }
+        }
+    }
+    out
 }
 
 /// Validate a rendered PDF with Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`) and require
@@ -872,6 +916,87 @@ fn eval_fixture(
         }
     }
 
+    // Structural round-trip verification of `/Outlines`, `/GoTo` & `/URI` links, and per-page `/MediaBox`.
+    if !info.is_encrypted {
+        match inspect_navigation(&art.bytes) {
+            Ok(nav) => {
+                if !nav.valid {
+                    failures.push(format!(
+                        "inspect_navigation failed (chain_valid={}, dangling={}, unsafe_uri={}): {}",
+                        nav.outline_chain_valid,
+                        nav.dangling_dest_count,
+                        nav.unsafe_uri_count,
+                        nav.errors.join("; ")
+                    ));
+                }
+                if nav.page_boxes.len() != art.page_count {
+                    failures.push(format!(
+                        "inspect_navigation page_boxes len {} != page_count {}",
+                        nav.page_boxes.len(),
+                        art.page_count
+                    ));
+                }
+                if !fixture.expected_page_boxes.is_empty() {
+                    if nav.page_boxes.len() != fixture.expected_page_boxes.len() {
+                        failures.push(format!(
+                            "expected_page_boxes len {} != got {}",
+                            fixture.expected_page_boxes.len(),
+                            nav.page_boxes.len()
+                        ));
+                    } else {
+                        for (idx, (got, exp)) in nav
+                            .page_boxes
+                            .iter()
+                            .zip(fixture.expected_page_boxes.iter())
+                            .enumerate()
+                        {
+                            if (got[0] - exp[0]).abs() > 1.0 || (got[1] - exp[1]).abs() > 1.0 {
+                                failures.push(format!(
+                                    "page {} MediaBox [{:.2}x{:.2}] != expected [{:.2}x{:.2}]",
+                                    idx + 1,
+                                    got[0],
+                                    got[1],
+                                    exp[0],
+                                    exp[1]
+                                ));
+                            }
+                        }
+                    }
+                }
+                for want_uri in &fixture.expected_uri_targets {
+                    if !nav.uri_links.iter().any(|l| l.uri == *want_uri) {
+                        failures.push(format!(
+                            "inspect_navigation missing expected /URI target: '{want_uri}'"
+                        ));
+                    }
+                }
+                for &want_page in &fixture.expected_goto_pages {
+                    if !nav
+                        .goto_links
+                        .iter()
+                        .any(|l| l.is_goto_action && l.target_page == Some(want_page))
+                    {
+                        failures.push(format!(
+                            "inspect_navigation missing /GoTo link targeting page {want_page}"
+                        ));
+                    }
+                }
+                for want_title in &fixture.expected_outline_titles {
+                    if !nav
+                        .outlines
+                        .iter()
+                        .any(|o| o.title == *want_title && o.target_page.is_some())
+                    {
+                        failures.push(format!(
+                            "inspect_navigation missing /Outlines bookmark title: '{want_title}'"
+                        ));
+                    }
+                }
+            }
+            Err(e) => failures.push(format!("inspect_navigation error: {e}")),
+        }
+    }
+
     let mut oracle_metrics = None;
     if let Some(chrome_bin) = chromium_bin {
         let work_dir = PathBuf::from("parity/tmp").join(case_id);
@@ -934,6 +1059,7 @@ fn eval_fixture(
         let chrome_pdftotext = extract_pdftotext(&chrome_pdf, false, None)?;
         if has_tool("pdfinfo") {
             let mut cmd = SysCommand::new("pdfinfo");
+            cmd.args(["-f", "1", "-l", &art.page_count.to_string()]);
             if let Some(pw) = upw.filter(|s| !s.is_empty()) {
                 cmd.args(["-upw", pw]);
             }
@@ -946,6 +1072,52 @@ fn eval_fixture(
             for pat in &fixture.expected_pdfinfo_snippets {
                 if !info_out.contains(pat.as_str()) {
                     failures.push(format!("pdfinfo(rust.pdf) missing snippet: '{pat}'"));
+                }
+            }
+            let poppler_sizes = parse_pdfinfo_page_sizes(&info_out);
+            if poppler_sizes.len() == info.media_boxes.len() {
+                for (idx, (ps, rmb)) in poppler_sizes
+                    .iter()
+                    .zip(info.media_boxes.iter())
+                    .enumerate()
+                {
+                    let rw = (rmb[2] - rmb[0]).abs();
+                    let rh = (rmb[3] - rmb[1]).abs();
+                    if (ps[0] - rw).abs() > 1.0 || (ps[1] - rh).abs() > 1.0 {
+                        failures.push(format!(
+                            "pdfinfo -f 1 -l N page {} size [{:.2}x{:.2}] != MediaBox [{:.2}x{:.2}]",
+                            idx + 1,
+                            ps[0],
+                            ps[1],
+                            rw,
+                            rh
+                        ));
+                    }
+                }
+            } else {
+                failures.push(format!(
+                    "pdfinfo -f 1 -l {} returned {} page sizes, expected {}",
+                    art.page_count,
+                    poppler_sizes.len(),
+                    info.media_boxes.len()
+                ));
+            }
+            if !fixture.expected_page_boxes.is_empty() {
+                let chrome_info_out = SysCommand::new("pdfinfo")
+                    .args(["-f", "1", "-l", &chrome_info.page_count.to_string()])
+                    .arg(&chrome_pdf)
+                    .output()?;
+                let chrome_sizes =
+                    parse_pdfinfo_page_sizes(&String::from_utf8_lossy(&chrome_info_out.stdout));
+                if chrome_sizes.len() != poppler_sizes.len()
+                    || !chrome_sizes
+                        .iter()
+                        .zip(poppler_sizes.iter())
+                        .all(|(c, r)| (c[0] - r[0]).abs() <= 1.0 && (c[1] - r[1]).abs() <= 1.0)
+                {
+                    failures.push(format!(
+                        "pdfinfo per-page sizes mismatch vs Chrome: rust={poppler_sizes:?} vs chrome={chrome_sizes:?}"
+                    ));
                 }
             }
         }
@@ -1050,16 +1222,51 @@ fn eval_fixture(
         if let Err(msg) = validate_poppler_zero_stderr(&rust_pdf, &work_dir, upw) {
             failures.push(format!("Poppler validation failed: {msg}"));
         }
-        if !fixture.expected_pdfinfo_snippets.is_empty() && has_tool("pdfinfo") {
+        if has_tool("pdfinfo")
+            && (!fixture.expected_pdfinfo_snippets.is_empty()
+                || !fixture.expected_page_boxes.is_empty()
+                || art.page_count > 1)
+        {
             let mut cmd = SysCommand::new("pdfinfo");
+            cmd.args(["-f", "1", "-l", &art.page_count.to_string()]);
             if let Some(pw) = upw.filter(|s| !s.is_empty()) {
                 cmd.args(["-upw", pw]);
             }
             let out = cmd.arg(&rust_pdf).output()?;
+            let err = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success() || !err.trim().is_empty() {
+                failures.push(format!("pdfinfo -f 1 -l N stderr: {}", err.trim()));
+            }
             let info_out = String::from_utf8_lossy(&out.stdout);
             for pat in &fixture.expected_pdfinfo_snippets {
                 if !info_out.contains(pat.as_str()) {
                     failures.push(format!("pdfinfo(rust.pdf) missing snippet: '{pat}'"));
+                }
+            }
+            let poppler_sizes = parse_pdfinfo_page_sizes(&info_out);
+            if poppler_sizes.len() != art.page_count {
+                failures.push(format!(
+                    "pdfinfo -f 1 -l {} returned {} page sizes, expected {}",
+                    art.page_count,
+                    poppler_sizes.len(),
+                    art.page_count
+                ));
+            } else if !fixture.expected_page_boxes.is_empty() {
+                for (idx, (ps, exp)) in poppler_sizes
+                    .iter()
+                    .zip(fixture.expected_page_boxes.iter())
+                    .enumerate()
+                {
+                    if (ps[0] - exp[0]).abs() > 1.0 || (ps[1] - exp[1]).abs() > 1.0 {
+                        failures.push(format!(
+                            "pdfinfo page {} size [{:.2}x{:.2}] != expected [{:.2}x{:.2}]",
+                            idx + 1,
+                            ps[0],
+                            ps[1],
+                            exp[0],
+                            exp[1]
+                        ));
+                    }
                 }
             }
         }

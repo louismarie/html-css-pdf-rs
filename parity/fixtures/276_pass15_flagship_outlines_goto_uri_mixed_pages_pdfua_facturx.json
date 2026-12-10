@@ -1,0 +1,76 @@
+{
+  "page_size": "A4 + A4 landscape + A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expected_page_boxes": [
+    [
+      595.28,
+      841.89
+    ],
+    [
+      841.89,
+      595.28
+    ],
+    [
+      595.28,
+      841.89
+    ]
+  ],
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "pdfua": true,
+  "seal": true,
+  "seal_signer": "html-css-pdf-rs Pass 15 Release Gate",
+  "seal_reason": "276 Live Chrome Fixtures Flagship Seal",
+  "facturx_profile": "EN16931",
+  "facturx_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rsm:CrossIndustryInvoice xmlns:rsm=\"urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100\" xmlns:ram=\"urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100\" xmlns:udt=\"urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100\">\n  <rsm:ExchangedDocumentContext>\n    <ram:GuidelineSpecifiedDocumentContextParameter>\n      <ram:ID>urn:cen.eu:en16931:2017</ram:ID>\n    </ram:GuidelineSpecifiedDocumentContextParameter>\n  </rsm:ExchangedDocumentContext>\n  <rsm:ExchangedDocument>\n    <ram:ID>P15-FLAGSHIP-2026</ram:ID>\n    <ram:TypeCode>380</ram:TypeCode>\n    <ram:IssueDateTime><udt:DateTimeString format=\"102\">20261210</udt:DateTimeString></ram:IssueDateTime>\n  </rsm:ExchangedDocument>\n  <rsm:SupplyChainTradeTransaction>\n    <ram:IncludedSupplyChainTradeLineItem>\n      <ram:AssociatedDocumentLineDocument><ram:LineID>1</ram:LineID></ram:AssociatedDocumentLineDocument>\n      <ram:SpecifiedTradeProduct><ram:Name>Dedicated High-Throughput PDF Engine Nodes</ram:Name></ram:SpecifiedTradeProduct>\n      <ram:SpecifiedLineTradeAgreement><ram:NetPriceProductTradePrice><ram:ChargeAmount>2500.00</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>\n      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode=\"C62\">4.00</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>\n      <ram:SpecifiedLineTradeSettlement>\n        <ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>20.00</ram:RateApplicablePercent></ram:ApplicableTradeTax>\n        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>10000.00</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>\n      </ram:SpecifiedLineTradeSettlement>\n    </ram:IncludedSupplyChainTradeLineItem>\n    <ram:IncludedSupplyChainTradeLineItem>\n      <ram:AssociatedDocumentLineDocument><ram:LineID>2</ram:LineID></ram:AssociatedDocumentLineDocument>\n      <ram:SpecifiedTradeProduct><ram:Name>Enterprise Regulatory Archive & Accessibility Suite</ram:Name></ram:SpecifiedTradeProduct>\n      <ram:SpecifiedLineTradeAgreement><ram:NetPriceProductTradePrice><ram:ChargeAmount>3500.00</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>\n      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode=\"C62\">1.00</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>\n      <ram:SpecifiedLineTradeSettlement>\n        <ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>S</ram:CategoryCode><ram:RateApplicablePercent>20.00</ram:RateApplicablePercent></ram:ApplicableTradeTax>\n        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>3500.00</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>\n      </ram:SpecifiedLineTradeSettlement>\n    </ram:IncludedSupplyChainTradeLineItem>\n    <ram:ApplicableHeaderTradeAgreement>\n      <ram:SellerTradeParty>\n        <ram:Name>Aurelia Cloud Print SAS</ram:Name>\n        <ram:PostalTradeAddress><ram:CountryID>FR</ram:CountryID></ram:PostalTradeAddress>\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID=\"VA\">FR48812345679</ram:ID></ram:SpecifiedTaxRegistration>\n      </ram:SellerTradeParty>\n      <ram:BuyerTradeParty>\n        <ram:Name>Meridian Global Bank AG</ram:Name>\n        <ram:PostalTradeAddress><ram:CountryID>DE</ram:CountryID></ram:PostalTradeAddress>\n      </ram:BuyerTradeParty>\n    </ram:ApplicableHeaderTradeAgreement>\n    <ram:ApplicableHeaderTradeDelivery/>\n    <ram:ApplicableHeaderTradeSettlement>\n      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>\n      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>\n        <ram:TaxBasisTotalAmount>13500.00</ram:TaxBasisTotalAmount>\n        <ram:TaxTotalAmount currencyID=\"EUR\">2700.00</ram:TaxTotalAmount>\n        <ram:GrandTotalAmount>16200.00</ram:GrandTotalAmount>\n        <ram:DuePayableAmount>16200.00</ram:DuePayableAmount>\n      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>\n    </ram:ApplicableHeaderTradeSettlement>\n  </rsm:SupplyChainTradeTransaction>\n</rsm:CrossIndustryInvoice>\n",
+  "expected_attachments": 1,
+  "expected_min_outlines": 6,
+  "expected_min_links": 6,
+  "expected_min_internal_links": 4,
+  "expected_goto_pages": [
+    1,
+    2,
+    3
+  ],
+  "expected_uri_targets": [
+    "https://example.org/pass15-release",
+    "mailto:release@example.org"
+  ],
+  "expected_outline_titles": [
+    "Pass 15 Flagship Dossier — 276 Live Chrome Fixtures",
+    "1. Executive Summary & Navigation",
+    "2. Landscape Billing & Telemetry Matrix",
+    "3. Compliance Attestation & Sign-Off"
+  ],
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/Type /Outlines",
+    "/S /GoTo /D [",
+    "/S /URI /URI (https://example.org/pass15-release)",
+    "/S /URI /URI (mailto:release@example.org)",
+    "/StructTreeRoot",
+    "/MarkInfo << /Marked true >>",
+    "pdfuaid:part>1<",
+    "pdfaid:part>3<",
+    "<fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>",
+    "/Type /Sig",
+    "/ByteRange"
+  ],
+  "forbidden_pdf_strings": [
+    "javascript:",
+    "vbscript:",
+    "data:text/html",
+    "file:///etc/passwd"
+  ],
+  "expected_text_snippets": [
+    "Pass 15 Flagship Dossier",
+    "Landscape Billing & Telemetry Matrix",
+    "Compliance Attestation & Sign-Off",
+    "16 200.00 EUR"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Pass 15 Flagship Dossier — 276 Live Chrome Fixtures</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n@page wide { size: A4 landscape; margin: 13mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\nfigure { margin: 8pt 0; padding: 8pt; border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; }\nfigcaption { font-size: 8.2pt; color: #475569; margin-top: 4pt; }\n</style></head><body>\n<div id=\"p15-top\">\n  <div class=\"banner\">\n    <h1>Pass 15 Flagship Dossier — 276 Live Chrome Fixtures</h1>\n    <p class=\"meta\">Clickable /Outlines · /GoTo &amp; /URI Links · Mixed Portrait/Landscape @page · PDF/UA-1 · Factur-X PDF/A-3b · SHA-256 Seal</p>\n  </div>\n  <h2>1. Executive Summary &amp; Navigation</h2>\n  <h3>1.1 Quick Links &amp; Security Sanitization</h3>\n  <p>Jump directly to <a href=\"#p15-matrix\">Landscape Matrix (Page 2)</a> or <a href=\"#p15-attest\">Compliance Attestation (Page 3)</a>. Release notes: <a href=\"https://example.org/pass15-release\">example.org/pass15-release</a> · Contact: <a href=\"mailto:release@example.org\">release@example.org</a>.</p>\n  <p>Sanitized unsafe schemes (zero emitted annotations): <a href=\"javascript:alert(1)\">JS</a> · <a href=\"vbscript:msgbox(1)\">VBS</a> · <a href=\"data:text/html,<b>x</b>\">Data</a> · <a href=\"file:///etc/passwd\">File</a>.</p>\n  <figure>\n    <svg width=\"280\" height=\"42\" viewBox=\"0 0 280 42\" role=\"img\" aria-label=\"Pass 15 verification summary across 276 live Chrome fixtures\" xmlns=\"http://www.w3.org/2000/svg\">\n      <rect x=\"4\" y=\"6\" width=\"272\" height=\"30\" rx=\"4\" fill=\"#eff6ff\" stroke=\"#1d4ed8\"/>\n      <text x=\"16\" y=\"25\" font-size=\"9\" fill=\"#1e3a8a\" font-weight=\"bold\">276 LIVE CHROME FIXTURES · ZERO UNSAFE</text>\n    </svg>\n    <figcaption>Figure 1: Pass 15 live differential parity verification summary.</figcaption>\n  </figure>\n</div>\n<div class=\"wide\" id=\"p15-matrix\">\n  <h2 style=\"margin-top:0;\">2. Landscape Billing &amp; Telemetry Matrix</h2>\n  <h3>2.1 Factur-X EN 16931 Invoice Schedule (P15-FLAGSHIP-2026)</h3>\n  <table>\n    <thead><tr><th scope=\"col\">SKU</th><th scope=\"col\">Service Component</th><th scope=\"col\" class=\"num\">Qty</th><th scope=\"col\" class=\"num\">Unit Net</th><th scope=\"col\" class=\"num\">VAT</th><th scope=\"col\" class=\"num\">Net Total</th><th scope=\"col\" class=\"num\">Gross Total</th></tr></thead>\n    <tbody>\n      <tr><td>NODE-PDF</td><td>Dedicated High-Throughput PDF Engine Nodes</td><td class=\"num\">4</td><td class=\"num\">2 500.00 EUR</td><td class=\"num\">20%</td><td class=\"num\">10 000.00 EUR</td><td class=\"num\">12 000.00 EUR</td></tr>\n      <tr class=\"zebra\"><td>COMP-ARC</td><td>Enterprise Regulatory Archive &amp; Accessibility Suite</td><td class=\"num\">1</td><td class=\"num\">3 500.00 EUR</td><td class=\"num\">20%</td><td class=\"num\">3 500.00 EUR</td><td class=\"num\">4 200.00 EUR</td></tr>\n      <tr class=\"tot\"><td colspan=\"5\">Consolidated Factur-X EN 16931 Invoice Total</td><td class=\"num\">13 500.00 EUR</td><td class=\"num\">16 200.00 EUR</td></tr>\n    </tbody>\n  </table>\n  <p><a href=\"#p15-top\">Back to Executive Summary</a> · Continue to <a href=\"#p15-attest\">Compliance Attestation</a>.</p>\n</div>\n<div id=\"p15-attest\">\n  <h2 style=\"margin-top:0;\">3. Compliance Attestation &amp; Sign-Off</h2>\n  <p>This document returned automatically to A4 portrait geometry after the A4 landscape billing matrix while preserving valid ISO 14289-1 structure tags, ISO 19005-3 PDF/A-3b archival invariants, embedded Factur-X XML, clickable outlines and GoTo actions, and an intact SHA-256 ByteRange integrity seal.</p>\n</div>\n</body></html>"
+}

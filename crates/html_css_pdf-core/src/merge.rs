@@ -69,6 +69,14 @@ impl PdfObj {
         }
     }
 
+    pub(crate) fn as_f64(&self) -> Option<f64> {
+        match self {
+            PdfObj::Real(f) if f.is_finite() => Some(*f),
+            PdfObj::Int(n) => Some(*n as f64),
+            _ => None,
+        }
+    }
+
     pub(crate) fn as_ref(&self) -> Option<u32> {
         match self {
             PdfObj::Ref(id, _) => Some(*id),
@@ -1653,19 +1661,53 @@ pub fn parse_page_ranges(ranges: &str, total_pages: usize) -> Result<Vec<usize>,
     Ok(pages)
 }
 
+/// Extract the target page object ID from a PDF `/Dest` array or `/A << /S /GoTo /D [...] >>` action.
+fn dest_or_action_page_ref(
+    doc: &ParsedPdf,
+    dest: Option<&PdfObj>,
+    action: Option<&PdfObj>,
+) -> Option<u32> {
+    fn resolve<'a>(doc: &'a ParsedPdf, obj: &'a PdfObj) -> &'a PdfObj {
+        match obj {
+            PdfObj::Ref(id, _) => doc.objects.get(id).unwrap_or(obj),
+            _ => obj,
+        }
+    }
+    if let Some(d) = dest {
+        if let Some(arr) = resolve(doc, d).as_array() {
+            if let Some(pid) = arr.first().and_then(PdfObj::as_ref) {
+                return Some(pid);
+            }
+        }
+    }
+    if let Some(a) = action {
+        if let Some(ad) = resolve(doc, a).as_dict() {
+            if ad.get("S").and_then(PdfObj::as_name) == Some("GoTo") {
+                if let Some(d) = ad.get("D") {
+                    if let Some(arr) = resolve(doc, d).as_array() {
+                        if let Some(pid) = arr.first().and_then(PdfObj::as_ref) {
+                            return Some(pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Filter an outline item tree so only items targeting pages present in `kept_pages`
 /// (or non-page actions) survive into the split document.
-fn filter_outline_items(items: &[OutlineItem], kept_pages: &BTreeSet<u32>) -> Vec<OutlineItem> {
+fn filter_outline_items(
+    doc: &ParsedPdf,
+    items: &[OutlineItem],
+    kept_pages: &BTreeSet<u32>,
+) -> Vec<OutlineItem> {
     let mut out = Vec::new();
     for item in items {
-        let dest_ok = match &item.dest {
-            Some(PdfObj::Array(arr)) => arr
-                .first()
-                .and_then(PdfObj::as_ref)
-                .is_none_or(|pid| kept_pages.contains(&pid)),
-            _ => true,
-        };
-        let kept_children = filter_outline_items(&item.children, kept_pages);
+        let dest_ok = dest_or_action_page_ref(doc, item.dest.as_ref(), item.action.as_ref())
+            .is_none_or(|pid| kept_pages.contains(&pid));
+        let kept_children = filter_outline_items(doc, &item.children, kept_pages);
         if dest_ok {
             out.push(OutlineItem {
                 title: item.title.clone(),
@@ -1677,6 +1719,49 @@ fn filter_outline_items(items: &[OutlineItem], kept_pages: &BTreeSet<u32>) -> Ve
             });
         } else {
             out.extend(kept_children);
+        }
+    }
+    out
+}
+
+/// Filter a page dictionary's `/Annots` array during `split_pdf`, removing any `/Link`
+/// annotation whose `/Dest` or `/GoTo` target points to an unselected (dropped) page.
+fn filter_page_dict_for_split(
+    doc: &ParsedPdf,
+    page_dict: &BTreeMap<String, PdfObj>,
+    kept_pages: &BTreeSet<u32>,
+) -> BTreeMap<String, PdfObj> {
+    let mut out = page_dict.clone();
+    let annots_arr: Option<Vec<PdfObj>> = match out.get("Annots") {
+        Some(PdfObj::Array(arr)) => Some(arr.clone()),
+        Some(PdfObj::Ref(id, _)) => doc
+            .objects
+            .get(id)
+            .and_then(PdfObj::as_array)
+            .map(|a| a.to_vec()),
+        _ => None,
+    };
+    if let Some(arr) = annots_arr {
+        let mut kept_annots = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let dict_opt = match &entry {
+                PdfObj::Ref(id, _) => doc.objects.get(id).and_then(PdfObj::as_dict),
+                PdfObj::Dict(d) => Some(d),
+                _ => None,
+            };
+            let drop_link = dict_opt.is_some_and(|d| {
+                d.get("Subtype").and_then(PdfObj::as_name) == Some("Link")
+                    && dest_or_action_page_ref(doc, d.get("Dest"), d.get("A"))
+                        .is_some_and(|pid| !kept_pages.contains(&pid))
+            });
+            if !drop_link {
+                kept_annots.push(entry);
+            }
+        }
+        if kept_annots.is_empty() {
+            out.remove("Annots");
+        } else {
+            out.insert("Annots".to_string(), PdfObj::Array(kept_annots));
         }
     }
     out
@@ -1731,12 +1816,23 @@ fn emit_selected_pages(
         }
     }
 
+    let filtered_pages: Vec<(u32, u32, BTreeMap<String, PdfObj>)> = emitted_pages
+        .iter()
+        .map(|&(new_pid, page)| {
+            (
+                new_pid,
+                page.old_id,
+                filter_page_dict_for_split(doc, &page.dict, &kept_old_page_ids),
+            )
+        })
+        .collect();
+
     let mut queue: VecDeque<u32> = VecDeque::new();
     let mut enqueued: BTreeSet<u32> = BTreeSet::new();
-    for &(_, page) in &emitted_pages {
-        enqueued.insert(page.old_id);
+    for &(_, old_pid, ref pdict) in &filtered_pages {
+        enqueued.insert(old_pid);
         let mut refs = Vec::new();
-        for v in page.dict.values() {
+        for v in pdict.values() {
             collect_refs(v, &mut refs, 0);
         }
         for r in refs {
@@ -1762,7 +1858,7 @@ fn emit_selected_pages(
             collect_outline_siblings(doc, first_id, &mut vis, 0)
         })
         .unwrap_or_default();
-    let kept_outlines = filter_outline_items(&raw_outlines, &kept_old_page_ids);
+    let kept_outlines = filter_outline_items(doc, &raw_outlines, &kept_old_page_ids);
     for item in &kept_outlines {
         let mut refs = Vec::new();
         collect_outline_refs(item, &mut refs);
@@ -1802,8 +1898,8 @@ fn emit_selected_pages(
     }
 
     // Emit each selected `/Page` object pointing to unified `/Pages` root.
-    for (new_pid, page) in emitted_pages {
-        let mut remapped_dict = match remap_obj(&PdfObj::Dict(page.dict.clone()), &id_map, 0) {
+    for (new_pid, _, pdict) in filtered_pages {
+        let mut remapped_dict = match remap_obj(&PdfObj::Dict(pdict), &id_map, 0) {
             PdfObj::Dict(d) => d,
             _ => BTreeMap::new(),
         };

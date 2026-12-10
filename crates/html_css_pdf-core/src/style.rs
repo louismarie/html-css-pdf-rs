@@ -4057,11 +4057,12 @@ fn compute(
     if let Some(v) = get("page") {
         let low = v.to_ascii_lowercase();
         match low.as_str() {
-            "inherit" => cs.page_name = parent.page_name.clone(),
-            "auto" | "initial" => cs.page_name = None,
+            // CSS Paged Media Level 3 §6.1: `page: auto` resolves to the nearest ancestor's
+            // non-auto named page (used-value inheritance), matching Chromium/Blink.
+            "inherit" | "auto" | "initial" => cs.page_name = parent.page_name.clone(),
             _ => {
                 let trimmed = v.trim();
-                if !trimmed.is_empty() {
+                if !trimmed.is_empty() && !trimmed.contains(char::is_whitespace) {
                     cs.page_name = Some(trimmed.to_string());
                 }
             }

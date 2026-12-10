@@ -1262,6 +1262,126 @@
       "id": "252_pass14_comprehensive_pdfua_seal_counter_rowspan_showcase",
       "description": "Pass 14 milestone showcase uniting PDF/UA-1 tagged accessibility (validate-pdfua), PDF/A-3b (validate-pdfa), ISO 32000 SHA-256 /ByteRange integrity seal (verify-seal + tamper rejection), CSS @counter-style, and rowspan/colspan table-layout: fixed grid",
       "fixture": "fixtures/252_pass14_comprehensive_pdfua_seal_counter_rowspan_showcase.json"
+    },
+    {
+      "id": "253_interactive_handbook_outlines_goto_uri_links",
+      "description": "Four-page multi-chapter technical handbook with hierarchical h1-h3 /Outlines tree, clickable TOC /GoTo internal anchors, external https/mailto /URI citations, and strict javascript/vbscript/data/file scheme rejection",
+      "fixture": "fixtures/253_interactive_handbook_outlines_goto_uri_links.json"
+    },
+    {
+      "id": "254_mixed_portrait_landscape_financial_report",
+      "description": "Mixed portrait and landscape named @page financial report: A4 portrait executive narrative, A4 landscape 12-month P&L matrix, and A4 portrait legal signature page verified via pdfinfo -f 1 -l 3",
+      "fixture": "fixtures/254_mixed_portrait_landscape_financial_report.json"
+    },
+    {
+      "id": "255_mixed_portrait_landscape_gantt_project_plan",
+      "description": "Mixed portrait and landscape project plan: A4 portrait executive charter, A4 landscape SVG Q1-Q4 Gantt chart roadmap, and A4 portrait risk register",
+      "fixture": "fixtures/255_mixed_portrait_landscape_gantt_project_plan.json"
+    },
+    {
+      "id": "256_mixed_three_sizes_a4_landscape_a5_executive_pack",
+      "description": "Four-page mixed geometry executive pack combining three distinct named @page sizes (A4 portrait, A4 landscape, A5 portrait pocket card, and A4 portrait appendix)",
+      "fixture": "fixtures/256_mixed_three_sizes_a4_landscape_a5_executive_pack.json"
+    },
+    {
+      "id": "257_mixed_portrait_multipage_landscape_ledger_portrait",
+      "description": "Four-page mixed layout transitioning from A4 portrait summary to a 2-page overflowing A4 landscape repeating-thead ledger and back to A4 portrait attestation (P, L, L, P)",
+      "fixture": "fixtures/257_mixed_portrait_multipage_landscape_ledger_portrait.json"
+    },
+    {
+      "id": "258_soc2_type2_compliance_audit_outlines_links",
+      "description": "Two-page SOC 2 Type II compliance report with hierarchical Trust Services Criteria /Outlines, clickable /GoTo evidence cross-links, and auditor /URI links",
+      "fixture": "fixtures/258_soc2_type2_compliance_audit_outlines_links.json"
+    },
+    {
+      "id": "259_board_deck_landscape_print_pack",
+      "description": "Four-slide A4 landscape board deck print pack with KPI cards, SVG revenue and margin charts, strategic roadmap table, and slide-level /Outlines bookmarks",
+      "fixture": "fixtures/259_board_deck_landscape_print_pack.json"
+    },
+    {
+      "id": "260_engineering_rfc_syntax_highlighted_diffs",
+      "description": "Two-page engineering RFC with clickable TOC /GoTo links, syntax-highlighted unified code diffs, architecture SVG diagram, and hierarchical /Outlines",
+      "fixture": "fixtures/260_engineering_rfc_syntax_highlighted_diffs.json"
+    },
+    {
+      "id": "261_maritime_ocean_bill_of_lading_enterprise",
+      "description": "Enterprise maritime Ocean Bill of Lading with shipper/consignee/notify grid, container seal manifest, SVG Code128 barcode, and carrier tracking /URI link",
+      "fixture": "fixtures/261_maritime_ocean_bill_of_lading_enterprise.json"
+    },
+    {
+      "id": "262_international_customs_commercial_invoice",
+      "description": "International customs commercial invoice with HS tariff codes, EUR.1 preferential origin declaration, Incoterms 2020 CIF breakdown, and customs verification /URI",
+      "fixture": "fixtures/262_international_customs_commercial_invoice.json"
+    },
+    {
+      "id": "263_multicolumn_newsletter_pull_quotes_outlines",
+      "description": "Two-page multi-column enterprise quarterly newsletter with column-span all masthead, styled pull quotes, SVG market chart, /Outlines, and internal /GoTo article jump links",
+      "fixture": "fixtures/263_multicolumn_newsletter_pull_quotes_outlines.json"
+    },
+    {
+      "id": "264_pdfua_facturx_outlines_goto_uri_combined_showcase",
+      "description": "Combined flagship showcase uniting PDF/UA-1 tagged accessibility (validate-pdfua), Factur-X EN 16931 PDF/A-3b (validate-pdfa + pdfdetach), hierarchical /Outlines, clickable /GoTo + /URI links, and SHA-256 /ByteRange integrity seal",
+      "fixture": "fixtures/264_pdfua_facturx_outlines_goto_uri_combined_showcase.json"
+    },
+    {
+      "id": "265_api_reference_manual_deep_outlines_goto",
+      "description": "Three-page REST and GraphQL API reference manual with 3-level h1/h2/h3 /Outlines tree, clickable endpoint index /GoTo links, and external OpenAPI schema /URI link",
+      "fixture": "fixtures/265_api_reference_manual_deep_outlines_goto.json"
+    },
+    {
+      "id": "266_clinical_study_report_mixed_landscape_tables",
+      "description": "Three-page clinical trial interim report with A4 portrait synopsis, A4 landscape 10-column efficacy and adverse-event matrix, and A4 portrait IRB sign-off",
+      "fixture": "fixtures/266_clinical_study_report_mixed_landscape_tables.json"
+    },
+    {
+      "id": "267_saas_enterprise_msa_toc_crossrefs_outlines",
+      "description": "Three-page SaaS Master Services Agreement with clickable clause TOC /GoTo links, nested CSS counters, and hierarchical /Outlines",
+      "fixture": "fixtures/267_saas_enterprise_msa_toc_crossrefs_outlines.json"
+    },
+    {
+      "id": "268_mixed_letter_portrait_landscape_budget_pack",
+      "description": "Three-page US Letter mixed-orientation annual operating budget pack: Letter portrait narrative, Letter landscape 12-department budget matrix, and Letter portrait CFO sign-off",
+      "fixture": "fixtures/268_mixed_letter_portrait_landscape_budget_pack.json"
+    },
+    {
+      "id": "269_devops_runbook_toc_incident_links_outlines",
+      "description": "Two-page SRE incident response runbook with clickable severity triage /GoTo links, observability dashboard /URI links, CLI command blocks, and /Outlines",
+      "fixture": "fixtures/269_devops_runbook_toc_incident_links_outlines.json"
+    },
+    {
+      "id": "270_architectural_schedule_mixed_landscape_plans",
+      "description": "Three-page architectural dossier mixing A4 portrait specification, A4 landscape SVG floorplan schematic and room finish schedule, and A4 portrait contractor sign-off",
+      "fixture": "fixtures/270_architectural_schedule_mixed_landscape_plans.json"
+    },
+    {
+      "id": "271_academic_journal_paper_citations_goto_uri",
+      "description": "Two-page two-column academic research paper with clickable inline /GoTo bibliography citations, DOI https://doi.org /URI links, and /Outlines",
+      "fixture": "fixtures/271_academic_journal_paper_citations_goto_uri.json"
+    },
+    {
+      "id": "272_supply_chain_air_waybill_customs_pack",
+      "description": "International IATA Air Waybill and customs packing declaration with routing grid, chargeable weight calculation, SVG barcode, and tracking /URI link",
+      "fixture": "fixtures/272_supply_chain_air_waybill_customs_pack.json"
+    },
+    {
+      "id": "273_quarterly_esg_sustainability_mixed_report",
+      "description": "Three-page ESG sustainability report mixing A4 portrait narrative, A4 landscape Scope 1/2/3 GHG emissions matrix with SVG chart, and A4 portrait GRI assurance statement",
+      "fixture": "fixtures/273_quarterly_esg_sustainability_mixed_report.json"
+    },
+    {
+      "id": "274_corporate_policy_handbook_outlines_back_to_top",
+      "description": "Three-page corporate security and employee policy handbook with bi-directional TOC to section /GoTo links, return-to-top links on every chapter, and hierarchical /Outlines",
+      "fixture": "fixtures/274_corporate_policy_handbook_outlines_back_to_top.json"
+    },
+    {
+      "id": "275_pdfa3_mixed_landscape_audit_financial_dossier",
+      "description": "Two-page ISO 19005-3 PDF/A-3b archival financial audit dossier combining mixed portrait and landscape named @page, embedded JSON audit manifest, /Outlines, /GoTo, and /URI links",
+      "fixture": "fixtures/275_pdfa3_mixed_landscape_audit_financial_dossier.json"
+    },
+    {
+      "id": "276_pass15_flagship_outlines_goto_uri_mixed_pages_pdfua_facturx",
+      "description": "Pass 15 flagship showcase uniting mixed portrait/landscape named @page (P, L, P), 3-level hierarchical /Outlines, bi-directional /GoTo & safe /URI links (rejecting javascript/vbscript/data/file), PDF/UA-1 tagged accessibility, Factur-X EN 16931 PDF/A-3b, and SHA-256 /ByteRange integrity seal",
+      "fixture": "fixtures/276_pass15_flagship_outlines_goto_uri_mixed_pages_pdfua_facturx.json"
     }
   ]
 }

@@ -1,0 +1,50 @@
+{
+  "page_size": "A4 + A4 landscape",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 2,
+  "expected_page_boxes": [
+    [
+      595.28,
+      841.89
+    ],
+    [
+      841.89,
+      595.28
+    ]
+  ],
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "expected_attachments": 1,
+  "attachments": [
+    {
+      "filename": "audit-manifest.json",
+      "mime_type": "application/json",
+      "description": "Machine-readable FY2026 audit checksums",
+      "relationship": "Data",
+      "content_utf8": "{\"audit_id\":\"AUD-2026-512\",\"status\":\"CLEAN\",\"entities\":6}\n"
+    }
+  ],
+  "expected_min_outlines": 2,
+  "expected_min_internal_links": 2,
+  "expected_goto_pages": [
+    1,
+    2
+  ],
+  "expected_uri_targets": [
+    "https://audit.example.org/dossier/AUD-2026-512"
+  ],
+  "expected_pdf_strings": [
+    "pdfaid:part>3<",
+    "/GTS_PDFA1",
+    "/Type /Outlines",
+    "/S /GoTo /D [",
+    "/AFRelationship /Data"
+  ],
+  "expected_text_snippets": [
+    "Statutory Audit Archival Dossier",
+    "Entity Reconciliation Matrix (Landscape)",
+    "AUD-2026-512"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Statutory Audit Archival Dossier AUD-2026-512</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n@page wide { size: A4 landscape; margin: 13mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n</style></head><body>\n<div id=\"aud-top\">\n  <div class=\"banner\">\n    <h1>Statutory Audit Archival Dossier</h1>\n    <p class=\"meta\">Dossier ID: AUD-2026-512 · ISO 19005-3 PDF/A-3b · Embedded JSON Manifest · Mixed Orientation</p>\n  </div>\n  <p>Online registry: <a href=\"https://audit.example.org/dossier/AUD-2026-512\">audit.example.org/dossier/AUD-2026-512</a> · Jump to <a href=\"#aud-matrix\">Entity Reconciliation Matrix (Landscape)</a>.</p>\n  <div class=\"card\">\n    <p style=\"margin:0;\">This archive embeds <code>audit-manifest.json</code> with <code>/AFRelationship /Data</code> and 100% subsetted TrueType fonts for 10-year regulatory retention.</p>\n  </div>\n</div>\n<div class=\"wide\" id=\"aud-matrix\">\n  <h2 style=\"margin-top:0;\">Entity Reconciliation Matrix (Landscape)</h2>\n  <table>\n    <thead><tr><th>Subsidiary</th><th>Jurisdiction</th><th class=\"num\">Opening Equity</th><th class=\"num\">Net Income</th><th class=\"num\">Dividends</th><th class=\"num\">FX Adj.</th><th class=\"num\">Closing Equity</th><th>Opinion</th></tr></thead>\n    <tbody>\n      <tr><td>Holdings France SAS</td><td>FR</td><td class=\"num\">14 200</td><td class=\"num\">3 180</td><td class=\"num\">-800</td><td class=\"num\">0</td><td class=\"num\">16 580</td><td>CLEAN</td></tr>\n      <tr class=\"zebra\"><td>Operations GmbH</td><td>DE</td><td class=\"num\">8 450</td><td class=\"num\">1 920</td><td class=\"num\">-400</td><td class=\"num\">0</td><td class=\"num\">9 970</td><td>CLEAN</td></tr>\n      <tr><td>Nordic Cloud AB</td><td>SE</td><td class=\"num\">5 120</td><td class=\"num\">1 140</td><td class=\"num\">0</td><td class=\"num\">+85</td><td class=\"num\">6 345</td><td>CLEAN</td></tr>\n    </tbody>\n  </table>\n  <p><a href=\"#aud-top\">Return to Dossier Cover</a></p>\n</div>\n</body></html>"
+}

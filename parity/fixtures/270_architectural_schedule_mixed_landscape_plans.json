@@ -1,0 +1,28 @@
+{
+  "page_size": "A4 + A4 landscape + A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expected_page_boxes": [
+    [
+      595.28,
+      841.89
+    ],
+    [
+      841.89,
+      595.28
+    ],
+    [
+      595.28,
+      841.89
+    ]
+  ],
+  "expect_vector_ops": true,
+  "expected_min_outlines": 3,
+  "expected_text_snippets": [
+    "Architectural Specification — Pavilion North",
+    "Sheet A-101 — Ground Floor Schematic & Room Schedule (Landscape)",
+    "Contractor Compliance & Handover"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Architectural Specification — Pavilion North</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n@page wide { size: A4 landscape; margin: 12mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n</style></head><body>\n<div>\n  <div class=\"banner\">\n    <h1>Architectural Specification — Pavilion North</h1>\n    <p class=\"meta\">Project No: ARC-2026-118 · Structural Timber &amp; Low-Carbon Glazing · Permit Set Rev C</p>\n  </div>\n  <p>General construction requirements follow Eurocode 5 timber standards and EN 1279 triple-glazed acoustic facade performance (Uw ≤ 0.85 W/m²K).</p>\n</div>\n<div class=\"wide\">\n  <h2 style=\"margin-top:0;\">Sheet A-101 — Ground Floor Schematic &amp; Room Schedule (Landscape)</h2>\n  <svg width=\"740\" height=\"175\" viewBox=\"0 0 740 175\" xmlns=\"http://www.w3.org/2000/svg\">\n    <rect x=\"8\" y=\"8\" width=\"724\" height=\"159\" fill=\"#ffffff\" stroke=\"#0f172a\" stroke-width=\"2\"/>\n    <rect x=\"18\" y=\"18\" width=\"220\" height=\"139\" fill=\"#eff6ff\" stroke=\"#1e3a8a\" stroke-width=\"1.2\"/>\n    <text x=\"68\" y=\"92\" font-size=\"10\" fill=\"#1e3a8a\" font-weight=\"bold\">101 ATRIUM (92 m²)</text>\n    <rect x=\"238\" y=\"18\" width=\"245\" height=\"72\" fill=\"#f0fdfa\" stroke=\"#0f766e\" stroke-width=\"1.2\"/>\n    <text x=\"305\" y=\"58\" font-size=\"10\" fill=\"#134e4a\" font-weight=\"bold\">102 STUDIO A (68 m²)</text>\n    <rect x=\"238\" y=\"90\" width=\"245\" height=\"67\" fill=\"#fefce8\" stroke=\"#a16207\" stroke-width=\"1.2\"/>\n    <text x=\"305\" y=\"128\" font-size=\"10\" fill=\"#854d0e\" font-weight=\"bold\">103 ARCHIVE (54 m²)</text>\n    <rect x=\"483\" y=\"18\" width=\"239\" height=\"139\" fill=\"#f8fafc\" stroke=\"#334155\" stroke-width=\"1.2\"/>\n    <text x=\"538\" y=\"92\" font-size=\"10\" fill=\"#0f172a\" font-weight=\"bold\">104 LAB HALL (114 m²)</text>\n  </svg>\n  <table>\n    <thead><tr><th>Room</th><th>Use</th><th class=\"num\">Area (m²)</th><th>Floor Finish</th><th>Ceiling</th><th>Acoustic</th></tr></thead>\n    <tbody>\n      <tr><td>101</td><td>Main Atrium</td><td class=\"num\">92.0</td><td>Honed Limestone</td><td>CLT Exposed Timber</td><td>RT60 0.7s</td></tr>\n      <tr class=\"zebra\"><td>102</td><td>Design Studio A</td><td class=\"num\">68.0</td><td>White Oak Engineered</td><td>Acoustic Baffles</td><td>RT60 0.5s</td></tr>\n      <tr><td>104</td><td>Prototyping Lab Hall</td><td class=\"num\">114.0</td><td>ESD Epoxy Resin</td><td>Exposed Steel Truss</td><td>NRC 0.75</td></tr>\n    </tbody>\n  </table>\n</div>\n<div>\n  <h2 style=\"margin-top:0;\">Contractor Compliance &amp; Handover</h2>\n  <p>As-built BIM model (IFC 4.3) and airtightness blower-door certification required prior to practical completion sign-off.</p>\n</div>\n</body></html>"
+}

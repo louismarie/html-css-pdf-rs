@@ -1,0 +1,49 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 4,
+  "expect_vector_ops": true,
+  "expected_min_outlines": 10,
+  "expected_min_links": 10,
+  "expected_min_internal_links": 7,
+  "expected_outline_titles": [
+    "Distributed Storage Architecture Handbook",
+    "Chapter 1 — Consensus & Write-Ahead Log",
+    "1.1 Quorum Commit Protocol",
+    "Chapter 2 — Query Execution & Indexing",
+    "2.2 Columnar Vectorized Scan",
+    "Chapter 3 — Observability & Runbooks"
+  ],
+  "expected_goto_pages": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "expected_uri_targets": [
+    "https://docs.example.org/storage-handbook/v4",
+    "https://status.example.org/cluster-slo",
+    "mailto:architecture@example.org"
+  ],
+  "expected_pdf_strings": [
+    "/Type /Outlines",
+    "/S /GoTo /D [",
+    "/S /URI /URI (https://docs.example.org/storage-handbook/v4)",
+    "/S /URI /URI (mailto:architecture@example.org)"
+  ],
+  "forbidden_pdf_strings": [
+    "javascript:",
+    "vbscript:",
+    "data:text/html",
+    "file:///etc/passwd"
+  ],
+  "expected_text_snippets": [
+    "Distributed Storage Architecture Handbook",
+    "Chapter 1 — Consensus & Write-Ahead Log",
+    "Chapter 2 — Query Execution & Indexing",
+    "Chapter 3 — Observability & Runbooks",
+    "Return to Table of Contents"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Distributed Storage Architecture Handbook</title>\n<meta name=\"author\" content=\"Systems Engineering Group\">\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n.toc { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 5pt; padding: 12pt 16pt; margin: 10pt 0; }\n.toc ol { margin: 6pt 0 0 0; padding-left: 18pt; }\n.toc li { margin: 4pt 0; }\n.callout { border-left: 3pt solid #1d4ed8; background: #eff6ff; padding: 8pt 12pt; margin: 8pt 0; }\n</style></head><body>\n<div class=\"banner\" id=\"toc-top\">\n  <h1>Distributed Storage Architecture Handbook</h1>\n  <p class=\"meta\">Edition 4.2 · Clickable /Outlines Bookmarks · ISO 32000-1 /GoTo &amp; /URI Navigation</p>\n</div>\n<p>Official specification mirror: <a href=\"https://docs.example.org/storage-handbook/v4\">docs.example.org/storage-handbook/v4</a> · Live SLO dashboard: <a href=\"https://status.example.org/cluster-slo\">status.example.org/cluster-slo</a> · Contact: <a href=\"mailto:architecture@example.org\">architecture@example.org</a>.</p>\n<div class=\"toc\">\n  <h2 style=\"margin-top:0;border:none;padding:0;\">Table of Contents</h2>\n  <ol>\n    <li><a href=\"#ch-1\">Chapter 1 — Consensus &amp; Write-Ahead Log</a> (Page 2)</li>\n    <li><a href=\"#sec-1-2\">Section 1.2 — Deterministic Snapshot Compaction</a> (Page 2)</li>\n    <li><a href=\"#ch-2\">Chapter 2 — Query Execution &amp; Indexing</a> (Page 3)</li>\n    <li><a href=\"#ch-3\">Chapter 3 — Observability &amp; Runbooks</a> (Page 4)</li>\n  </ol>\n</div>\n<div class=\"callout\">\n  <strong>Link Security Guard:</strong> Unsafe URI schemes are stripped during PDF annotation generation:\n  <a href=\"javascript:alert(1)\">JS Blocked</a> · <a href=\"vbscript:msgbox(1)\">VBS Blocked</a> · <a href=\"data:text/html,<b>x</b>\">Data Blocked</a> · <a href=\"file:///etc/passwd\">File Blocked</a>.\n</div>\n<div class=\"pb\" id=\"ch-1\">\n  <h2>Chapter 1 — Consensus &amp; Write-Ahead Log</h2>\n  <p>Every state mutation appends an immutable record to a replicated Raft log before acknowledging the client. Deterministic replay guarantees byte-identical state across all replicas.</p>\n  <h3>1.1 Quorum Commit Protocol</h3>\n  <p>Leaders require strict majority acknowledgement across fault domains. Network partitions automatically step down stale leaders within one election timeout window.</p>\n  <h3 id=\"sec-1-2\">1.2 Deterministic Snapshot Compaction</h3>\n  <p>Background workers materialize Merkle-verified checkpoints every 64 MiB of log growth, bounding crash recovery time under 2.5 seconds.</p>\n  <table>\n    <thead><tr><th>Parameter</th><th>Default</th><th class=\"num\">Bound</th><th>Notes</th></tr></thead>\n    <tbody>\n      <tr><td>heartbeat_interval_ms</td><td>50 ms</td><td class=\"num\">10–250 ms</td><td>Leader lease renewal cadence</td></tr>\n      <tr class=\"zebra\"><td>snapshot_chunk_kb</td><td>512 KiB</td><td class=\"num\">64–4096 KiB</td><td>Streaming install-snapshot frame size</td></tr>\n      <tr><td>max_inflight_batches</td><td>32</td><td class=\"num\">1–128</td><td>Pipelined append-entries cap</td></tr>\n    </tbody>\n  </table>\n  <p><a href=\"#toc-top\">Return to Table of Contents</a> · Next: <a href=\"#ch-2\">Chapter 2</a>.</p>\n</div>\n<div class=\"pb\" id=\"ch-2\">\n  <h2>Chapter 2 — Query Execution &amp; Indexing</h2>\n  <p>Analytical and point-lookup workloads share an adaptive LSM-tree storage layout with Bloom filters and zone-map min/max pruning.</p>\n  <h3>2.1 Adaptive Prefix Indexing</h3>\n  <p>Composite keys cluster tenant records contiguously, reducing cold SSD reads by 74% under high-cardinality multi-tenant scans.</p>\n  <h3>2.2 Columnar Vectorized Scan</h3>\n  <p>Compressed dictionary blocks decode in 1024-row batches with predicate pushdown evaluated directly on dictionary codes.</p>\n  <p><a href=\"#toc-top\">Return to Table of Contents</a> · Next: <a href=\"#ch-3\">Chapter 3</a>.</p>\n</div>\n<div class=\"pb\" id=\"ch-3\">\n  <h2>Chapter 3 — Observability &amp; Runbooks</h2>\n  <p>Every storage node exports structured histograms for p50, p95, and p99 disk fsync latency, quorum RTT, and compaction backlog.</p>\n  <h3>3.1 Incident Escalation Checklist</h3>\n  <p>Verify quorum health, check disk IOPS saturation, and consult the <a href=\"https://status.example.org/cluster-slo\">cluster SLO dashboard</a> before initiating failover.</p>\n  <p><a href=\"#toc-top\">Return to Table of Contents</a> · Jump to <a href=\"#ch-1\">Chapter 1</a>.</p>\n</div>\n</body></html>"
+}

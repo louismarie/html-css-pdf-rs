@@ -1,0 +1,29 @@
+{
+  "page_size": "A4 + A4 landscape + A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 3,
+  "expected_page_boxes": [
+    [
+      595.28,
+      841.89
+    ],
+    [
+      841.89,
+      595.28
+    ],
+    [
+      595.28,
+      841.89
+    ]
+  ],
+  "expect_vector_ops": true,
+  "expected_min_outlines": 3,
+  "expected_text_snippets": [
+    "Phase III Clinical Study Interim Report",
+    "10-Column Efficacy & Safety Cohort Matrix (Landscape)",
+    "IRB & Biostatistician Sign-Off",
+    "p < 0.001"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Phase III Clinical Study Interim Report</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n@page wide { size: A4 landscape; margin: 13mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n</style></head><body>\n<div>\n  <div class=\"banner\">\n    <h1>Phase III Clinical Study Interim Report</h1>\n    <p class=\"meta\">Protocol: CLN-2026-304 · Double-Blind Randomized Multi-Center Trial · N = 1,240 Subjects</p>\n  </div>\n  <p>Primary endpoint analysis at Week 24 achieved statistical significance (p &lt; 0.001) across both intent-to-treat and per-protocol cohorts with favorable safety tolerability. See <a href=\"#clinical-wide\">Landscape Cohort Matrix</a>.</p>\n  <div class=\"grid3\">\n    <div class=\"kpi\"><div class=\"lbl\">Enrolled Cohort</div><div class=\"val\">1,240</div></div>\n    <div class=\"kpi\"><div class=\"lbl\">Primary Hazard Ratio</div><div class=\"val\">0.62</div></div>\n    <div class=\"kpi\"><div class=\"lbl\">P-Value (Two-Sided)</div><div class=\"val\">p &lt; 0.001</div></div>\n  </div>\n</div>\n<div class=\"wide\" id=\"clinical-wide\">\n  <h2 style=\"margin-top:0;\">10-Column Efficacy &amp; Safety Cohort Matrix (Landscape)</h2>\n  <table>\n    <thead><tr><th>Arm / Subgroup</th><th class=\"num\">N</th><th class=\"num\">Wk 12 Resp</th><th class=\"num\">Wk 24 Resp</th><th class=\"num\">Δ vs Placebo</th><th class=\"num\">95% CI</th><th class=\"num\">Grade 1-2 AE</th><th class=\"num\">Grade 3+ AE</th><th class=\"num\">Discont.</th><th>Status</th></tr></thead>\n    <tbody>\n      <tr><td>Active 100mg QD (ITT)</td><td class=\"num\">620</td><td class=\"num\">54.2%</td><td class=\"num\">68.5%</td><td class=\"num\">+29.4%</td><td class=\"num\">[24.1, 34.7]</td><td class=\"num\">18.4%</td><td class=\"num\">2.1%</td><td class=\"num\">1.8%</td><td><span class=\"badge ok\">MET</span></td></tr>\n      <tr class=\"zebra\"><td>Active 100mg (Age ≥65)</td><td class=\"num\">198</td><td class=\"num\">51.5%</td><td class=\"num\">64.6%</td><td class=\"num\">+26.8%</td><td class=\"num\">[19.2, 34.4]</td><td class=\"num\">20.2%</td><td class=\"num\">2.5%</td><td class=\"num\">2.0%</td><td><span class=\"badge ok\">MET</span></td></tr>\n      <tr><td>Placebo Control (ITT)</td><td class=\"num\">620</td><td class=\"num\">32.1%</td><td class=\"num\">39.1%</td><td class=\"num\">—</td><td class=\"num\">—</td><td class=\"num\">16.8%</td><td class=\"num\">2.3%</td><td class=\"num\">2.4%</td><td><span class=\"badge info\">CTRL</span></td></tr>\n    </tbody>\n  </table>\n</div>\n<div>\n  <h2 style=\"margin-top:0;\">IRB &amp; Biostatistician Sign-Off</h2>\n  <p>Independent Data Monitoring Committee (IDMC) recommends continuation without protocol modification. Statistical analysis verified under ICH E9(R1).</p>\n</div>\n</body></html>"
+}

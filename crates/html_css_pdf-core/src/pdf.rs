@@ -146,6 +146,136 @@ pub struct PdfInfo {
     pub has_integrity_seal: bool,
 }
 
+/// Decoded PDF `/Outlines` bookmark entry returned by [`inspect_navigation`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfOutlineEntry {
+    /// Decoded bookmark title (ASCII/PDFDocEncoding or UTF-16BE).
+    pub title: String,
+    /// Nesting depth (`1` for top-level outline items directly under `/Outlines`).
+    pub depth: usize,
+    /// 1-based target page number (`None` if `/Dest` was missing or dangling).
+    pub target_page: Option<usize>,
+    /// Target Y coordinate in PDF points from bottom of page (if `/XYZ` specified it).
+    pub target_y_pt: Option<f64>,
+    /// Number of direct child outline items.
+    pub child_count: usize,
+    /// Declared `/Count` entry on this outline item (`None` for leaf items).
+    pub declared_count: Option<i64>,
+}
+
+/// Decoded external `/URI` link annotation returned by [`inspect_navigation`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfUriLink {
+    /// 1-based page number hosting this link annotation.
+    pub page: usize,
+    /// Link rectangle `[x0, y0, x1, y1]` in PDF points.
+    pub rect: [f64; 4],
+    /// Decoded `/URI` target string.
+    pub uri: String,
+}
+
+/// Decoded internal `/GoTo` (or direct `/Dest`) link annotation returned by [`inspect_navigation`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfGotoLink {
+    /// 1-based page number hosting this link annotation.
+    pub page: usize,
+    /// Link rectangle `[x0, y0, x1, y1]` in PDF points.
+    pub rect: [f64; 4],
+    /// 1-based resolved target page number (`None` if dangling).
+    pub target_page: Option<usize>,
+    /// Target X coordinate in PDF points (if `/XYZ` specified it).
+    pub target_x_pt: Option<f64>,
+    /// Target Y coordinate in PDF points (if `/XYZ` specified it).
+    pub target_y_pt: Option<f64>,
+    /// `true` when emitted via ISO 32000-1 `/A << /Type /Action /S /GoTo /D [...] >>`.
+    pub is_goto_action: bool,
+}
+
+/// Complete structural round-trip inspection report for PDF `/Outlines` bookmarks,
+/// internal `/GoTo` & external `/URI` `/Link` annotations, and per-page `/MediaBox` geometry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfNavigationReport {
+    /// `true` iff outline chains, `/Count` totals, `/Dest` & `/GoTo` page refs, `/Rect`s, and `/URI` schemes are all valid.
+    pub valid: bool,
+    /// Per-page `[width_pt, height_pt]` in document page-tree order.
+    pub page_boxes: Vec<[f64; 2]>,
+    /// Whether `/Catalog /Outlines` is present.
+    pub has_outlines: bool,
+    /// Declared `/Count` on the `/Outlines` root dictionary (`0` if absent).
+    pub outline_root_count: usize,
+    /// `true` iff `/First`, `/Last`, `/Next`, `/Prev`, `/Parent`, and `/Count` invariants hold across every outline node.
+    pub outline_chain_valid: bool,
+    /// Depth-first list of decoded outline entries.
+    pub outlines: Vec<PdfOutlineEntry>,
+    /// All external `/URI` link annotations across all pages.
+    pub uri_links: Vec<PdfUriLink>,
+    /// All internal `/GoTo` / `/Dest` link annotations across all pages.
+    pub goto_links: Vec<PdfGotoLink>,
+    /// Number of outline or link destinations pointing to a missing or non-`/Page` object.
+    pub dangling_dest_count: usize,
+    /// Number of link annotations carrying a disallowed URI/action scheme (`javascript:`, `vbscript:`, `data:`, `file:`, `blob:`).
+    pub unsafe_uri_count: usize,
+    /// Structural validation errors (empty when `valid == true`).
+    pub errors: Vec<String>,
+}
+
+/// Sanitize an HTML `<a href="...">` value following WHATWG URL control-character stripping.
+/// Returns `Some(cleaned)` for valid `#anchor` fragments and safe external URIs (`https://`,
+/// `http://`, `mailto:`, `tel:`, etc.), while strictly rejecting `javascript:`, `vbscript:`,
+/// `data:`, `file:`, and `blob:` schemes (including control-char/whitespace obfuscation).
+pub(crate) fn sanitize_link_href(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|&c| c >= ' ')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(anchor) = trimmed.strip_prefix('#') {
+        return if anchor.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if !is_safe_external_uri(trimmed) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Defense-in-depth check ensuring an external PDF `/URI` target never carries an unsafe scheme.
+pub(crate) fn is_safe_external_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    if let Some(colon_pos) = trimmed.find(':') {
+        let before_colon = trimmed.get(..colon_pos).unwrap_or("");
+        if !before_colon.contains('/') && !before_colon.contains('?') && !before_colon.contains('#')
+        {
+            // Reject control characters or U+FFFD replacement chars obfuscating a scheme (e.g. `java&#0;script:`).
+            if before_colon.chars().any(|c| c == '\u{FFFD}' || c < ' ') {
+                return false;
+            }
+            let scheme: String = before_colon
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if matches!(
+                scheme.as_str(),
+                "javascript" | "vbscript" | "data" | "file" | "blob"
+            ) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Optional ISO 14289-1 (PDF/UA-1) logical structure tagging configuration.
 #[derive(Debug, Clone)]
 pub struct PdfTagging<'a> {
@@ -2219,13 +2349,13 @@ pub fn write_pdf_per_page_full(
         let pg = geom_at(i);
         let origin_x = pg.origin_x_pt();
         let origin_y_top = pg.origin_y_top_pt();
-        let mut links = Vec::new();
+        let mut links: Vec<([f64; 4], LinkTarget)> = Vec::new();
         if let Some(items) = pages.get(i) {
             for item in items {
                 if let Item::Link { x, y, w, h, target } = item {
                     if *w > 0.0 && *h > 0.0 {
                         let keep = match target {
-                            LinkTarget::Uri(u) => !u.is_empty(),
+                            LinkTarget::Uri(u) => is_safe_external_uri(u),
                             LinkTarget::Internal(id) => anchors.contains_key(id),
                         };
                         if keep {
@@ -2233,7 +2363,30 @@ pub fn write_pdf_per_page_full(
                             let y0 = origin_y_top - (*y + *h) * eff_scale;
                             let x1 = origin_x + (*x + *w) * eff_scale;
                             let y1 = origin_y_top - *y * eff_scale;
-                            links.push(([x0, y0, x1, y1], target.clone()));
+                            // Coalesce contiguous same-line fragments of the same `<a href>`
+                            // (e.g. kerning-split words or inline `<strong>` spans) into one
+                            // seamless clickable `/Link` rectangle.
+                            let merged = if let Some((prev_rect, prev_target)) = links.last_mut() {
+                                if prev_target == target
+                                    && (prev_rect[1] - y0).abs() <= 2.5
+                                    && (prev_rect[3] - y1).abs() <= 2.5
+                                    && x0 >= prev_rect[0] - 1.0
+                                    && x0 <= prev_rect[2] + 10.0
+                                {
+                                    prev_rect[0] = prev_rect[0].min(x0);
+                                    prev_rect[1] = prev_rect[1].min(y0);
+                                    prev_rect[2] = prev_rect[2].max(x1);
+                                    prev_rect[3] = prev_rect[3].max(y1);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if !merged {
+                                links.push(([x0, y0, x1, y1], target.clone()));
+                            }
                         }
                     }
                 }
@@ -3407,7 +3560,7 @@ pub fn write_pdf_per_page_full(
                             .map_or(po.page_id, |p| p.page_id);
                         let contents_str = format_pdf_text_string(anchor_id);
                         format!(
-                            "<< /Type /Annot /Subtype /Link /F 4 /Contents {contents_str}{struct_parent_part} /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /Dest [ {target_page_obj} 0 R /XYZ {} {} null ] >>",
+                            "<< /Type /Annot /Subtype /Link /F 4 /Contents {contents_str}{struct_parent_part} /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /A << /Type /Action /S /GoTo /D [ {target_page_obj} 0 R /XYZ {} {} null ] >> >>",
                             fmt_num(rect[0]),
                             fmt_num(rect[1]),
                             fmt_num(rect[2]),
@@ -4032,7 +4185,10 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
     let mut outline_count = 0usize;
     for line in lossy.lines() {
         if (line.contains("/Subtype /Link") || line.contains("/Subtype/Link"))
-            && (line.contains("/Dest [") || line.contains("/Dest["))
+            && (line.contains("/S /GoTo")
+                || line.contains("/S/GoTo")
+                || line.contains("/Dest [")
+                || line.contains("/Dest["))
         {
             internal_link_count += 1;
         }
@@ -4123,6 +4279,634 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         has_pdfua_xmp,
         doc_lang,
         has_integrity_seal,
+    })
+}
+
+fn decode_pdf_text_obj(obj: &crate::merge::PdfObj) -> Option<String> {
+    let raw = obj.decode_string_bytes()?;
+    if raw.len() >= 2 && raw.first() == Some(&0xFE) && raw.get(1) == Some(&0xFF) {
+        let mut units = Vec::with_capacity((raw.len().saturating_sub(2)) / 2);
+        let mut i = 2usize;
+        while i + 1 < raw.len() {
+            let hi = raw.get(i).copied().unwrap_or(0);
+            let lo = raw.get(i + 1).copied().unwrap_or(0);
+            units.push(u16::from_be_bytes([hi, lo]));
+            i += 2;
+        }
+        let decoded: String = char::decode_utf16(units)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
+        Some(decoded)
+    } else {
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    }
+}
+
+fn parse_mediabox_wh(obj: &crate::merge::PdfObj) -> Option<[f64; 2]> {
+    let arr = obj.as_array()?;
+    if arr.len() < 4 {
+        return None;
+    }
+    let x0 = arr.first()?.as_f64()?;
+    let y0 = arr.get(1)?.as_f64()?;
+    let x1 = arr.get(2)?.as_f64()?;
+    let y1 = arr.get(3)?.as_f64()?;
+    let w = (x1 - x0).abs();
+    let h = (y1 - y0).abs();
+    if w > 0.0 && h > 0.0 {
+        Some([w, h])
+    } else {
+        None
+    }
+}
+
+fn collect_nav_pages(
+    parsed: &crate::merge::ParsedPdf,
+    node_id: u32,
+    inherited_box: Option<[f64; 2]>,
+    visited: &mut BTreeSet<u32>,
+    depth: usize,
+    out: &mut Vec<(u32, [f64; 2])>,
+) {
+    if depth > 64 || !visited.insert(node_id) {
+        return;
+    }
+    let Some(dict) = parsed.objects.get(&node_id).and_then(|o| o.as_dict()) else {
+        return;
+    };
+    let cur_box = dict
+        .get("MediaBox")
+        .and_then(|mb| match mb {
+            crate::merge::PdfObj::Ref(rid, _) => parsed.objects.get(rid),
+            other => Some(other),
+        })
+        .and_then(parse_mediabox_wh)
+        .or(inherited_box);
+    match dict.get("Type").and_then(|o| o.as_name()) {
+        Some("Pages") => {
+            if let Some(kids) = dict.get("Kids").and_then(|k| match k {
+                crate::merge::PdfObj::Ref(rid, _) => {
+                    parsed.objects.get(rid).and_then(|o| o.as_array())
+                }
+                other => other.as_array(),
+            }) {
+                for kid in kids {
+                    if let Some(kid_id) = kid.as_ref() {
+                        collect_nav_pages(parsed, kid_id, cur_box, visited, depth + 1, out);
+                    }
+                }
+            }
+        }
+        Some("Page") => {
+            out.push((node_id, cur_box.unwrap_or([0.0, 0.0])));
+        }
+        _ => {}
+    }
+}
+
+fn resolve_dest_array(
+    parsed: &crate::merge::ParsedPdf,
+    dest_obj: &crate::merge::PdfObj,
+    page_map: &BTreeMap<u32, (usize, [f64; 2])>,
+) -> (Option<usize>, Option<f64>, Option<f64>, Option<String>) {
+    let resolved = match dest_obj {
+        crate::merge::PdfObj::Ref(rid, _) => parsed.objects.get(rid).unwrap_or(dest_obj),
+        other => other,
+    };
+    let Some(arr) = resolved.as_array() else {
+        return (
+            None,
+            None,
+            None,
+            Some("destination is not an array".to_string()),
+        );
+    };
+    let Some(target_pid) = arr.first().and_then(|o| o.as_ref()) else {
+        return (
+            None,
+            None,
+            None,
+            Some("destination missing indirect page reference".to_string()),
+        );
+    };
+    let Some(&(page_num, [pw, ph])) = page_map.get(&target_pid) else {
+        return (
+            None,
+            None,
+            None,
+            Some(format!(
+                "dangling destination page reference {target_pid} 0 R"
+            )),
+        );
+    };
+    let fit = arr.get(1).and_then(|o| o.as_name());
+    let (tx, ty) = if fit == Some("XYZ") {
+        (
+            arr.get(2).and_then(|o| o.as_f64()),
+            arr.get(3).and_then(|o| o.as_f64()),
+        )
+    } else {
+        (None, None)
+    };
+    if let Some(x) = tx {
+        if !x.is_finite() || x < -1.0 || x > pw + 1.0 {
+            return (
+                Some(page_num),
+                tx,
+                ty,
+                Some(format!(
+                    "destination X={x:.2} outside page {page_num} width [0, {pw:.2}]"
+                )),
+            );
+        }
+    }
+    if let Some(y) = ty {
+        if !y.is_finite() || y < -1.0 || y > ph + 1.0 {
+            return (
+                Some(page_num),
+                tx,
+                ty,
+                Some(format!(
+                    "destination Y={y:.2} outside page {page_num} height [0, {ph:.2}]"
+                )),
+            );
+        }
+    }
+    (Some(page_num), tx, ty, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_outline_chain(
+    parsed: &crate::merge::ParsedPdf,
+    parent_id: u32,
+    first_id: u32,
+    expected_last_id: u32,
+    depth: usize,
+    page_map: &BTreeMap<u32, (usize, [f64; 2])>,
+    visited: &mut BTreeSet<u32>,
+    outlines: &mut Vec<PdfOutlineEntry>,
+    dangling_dest_count: &mut usize,
+    chain_valid: &mut bool,
+    errors: &mut Vec<String>,
+) -> (usize, usize) {
+    if depth > 64 {
+        *chain_valid = false;
+        errors.push("outline nesting depth exceeded 64".to_string());
+        return (0, 0);
+    }
+    let mut cur = Some(first_id);
+    let mut prev: Option<u32> = None;
+    let mut direct_count = 0usize;
+    let mut visible_total = 0usize;
+
+    while let Some(oid) = cur {
+        if !visited.insert(oid) {
+            *chain_valid = false;
+            errors.push(format!("cycle detected in /Outlines at object {oid} 0 R"));
+            break;
+        }
+        let Some(dict) = parsed.objects.get(&oid).and_then(|o| o.as_dict()) else {
+            *chain_valid = false;
+            errors.push(format!("dangling outline item reference {oid} 0 R"));
+            break;
+        };
+        direct_count += 1;
+        visible_total += 1;
+
+        if dict.get("Parent").and_then(|o| o.as_ref()) != Some(parent_id) {
+            *chain_valid = false;
+            errors.push(format!(
+                "outline item {oid} 0 R has invalid /Parent (expected {parent_id} 0 R)"
+            ));
+        }
+        if dict.get("Prev").and_then(|o| o.as_ref()) != prev {
+            *chain_valid = false;
+            errors.push(format!(
+                "outline item {oid} 0 R has broken /Prev link (expected {:?})",
+                prev
+            ));
+        }
+        let title = match dict.get("Title").and_then(decode_pdf_text_obj) {
+            Some(t) if !t.is_empty() => t,
+            _ => {
+                *chain_valid = false;
+                errors.push(format!("outline item {oid} 0 R missing non-empty /Title"));
+                String::new()
+            }
+        };
+
+        let (target_page, target_y) = if let Some(dest) = dict.get("Dest") {
+            let (tp, _, ty, err) = resolve_dest_array(parsed, dest, page_map);
+            if let Some(msg) = err {
+                if tp.is_none() {
+                    *dangling_dest_count += 1;
+                }
+                errors.push(format!("outline item {oid} 0 R: {msg}"));
+            }
+            (tp, ty)
+        } else if let Some(act) = dict.get("A") {
+            let act_resolved = match act {
+                crate::merge::PdfObj::Ref(rid, _) => parsed.objects.get(rid).unwrap_or(act),
+                other => other,
+            };
+            if let Some(ad) = act_resolved.as_dict() {
+                if ad.get("S").and_then(|o| o.as_name()) == Some("GoTo") {
+                    if let Some(d) = ad.get("D") {
+                        let (tp, _, ty, err) = resolve_dest_array(parsed, d, page_map);
+                        if let Some(msg) = err {
+                            if tp.is_none() {
+                                *dangling_dest_count += 1;
+                            }
+                            errors.push(format!("outline item {oid} 0 R /GoTo: {msg}"));
+                        }
+                        (tp, ty)
+                    } else {
+                        *dangling_dest_count += 1;
+                        errors.push(format!("outline item {oid} 0 R /GoTo missing /D"));
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let child_first = dict.get("First").and_then(|o| o.as_ref());
+        let child_last = dict.get("Last").and_then(|o| o.as_ref());
+        let declared_count = dict.get("Count").and_then(|o| o.as_int());
+
+        let entry_idx = outlines.len();
+        outlines.push(PdfOutlineEntry {
+            title,
+            depth,
+            target_page,
+            target_y_pt: target_y,
+            child_count: 0,
+            declared_count,
+        });
+
+        match (child_first, child_last) {
+            (Some(cf), Some(cl)) => {
+                let (cdirect, cvis) = walk_outline_chain(
+                    parsed,
+                    oid,
+                    cf,
+                    cl,
+                    depth + 1,
+                    page_map,
+                    visited,
+                    outlines,
+                    dangling_dest_count,
+                    chain_valid,
+                    errors,
+                );
+                if let Some(slot) = outlines.get_mut(entry_idx) {
+                    slot.child_count = cdirect;
+                }
+                match declared_count {
+                    Some(cnt) if cnt > 0 => {
+                        if (cnt as usize) != cvis {
+                            *chain_valid = false;
+                            errors.push(format!(
+                                "outline item {oid} 0 R /Count={cnt} != visible descendants {cvis}"
+                            ));
+                        }
+                        visible_total += cvis;
+                    }
+                    Some(cnt) if cnt < 0 => {
+                        let abs_cnt = cnt.unsigned_abs() as usize;
+                        if abs_cnt != cvis {
+                            *chain_valid = false;
+                            errors.push(format!(
+                                "outline item {oid} 0 R closed /Count={cnt} != descendants {cvis}"
+                            ));
+                        }
+                    }
+                    _ => {
+                        *chain_valid = false;
+                        errors.push(format!(
+                            "outline item {oid} 0 R has children but missing/zero /Count"
+                        ));
+                    }
+                }
+            }
+            (None, None) => {}
+            _ => {
+                *chain_valid = false;
+                errors.push(format!(
+                    "outline item {oid} 0 R has asymmetric /First and /Last"
+                ));
+            }
+        }
+
+        let next = dict.get("Next").and_then(|o| o.as_ref());
+        prev = Some(oid);
+        cur = next;
+    }
+
+    if prev != Some(expected_last_id) {
+        *chain_valid = false;
+        errors.push(format!(
+            "outline parent {parent_id} 0 R /Last ({expected_last_id} 0 R) does not match chain tail ({:?})",
+            prev
+        ));
+    }
+
+    (direct_count, visible_total)
+}
+
+/// Structurally parse a PDF byte buffer and verify all ISO 32000-1 navigation objects:
+/// - `/Catalog /Outlines` doubly-linked tree (`/First`, `/Last`, `/Prev`, `/Next`, `/Parent`, `/Count`)
+///   and non-dangling `/Dest` page references & Y coordinates;
+/// - Per-page `/Annots` `/Subtype /Link` rectangles, external `/S /URI` safety (rejecting `javascript:`
+///   / `vbscript:` / `data:` / `file:` / `blob:`), and internal `/S /GoTo` (or `/Dest`) non-dangling
+///   target page & `(x, y)` coordinates;
+/// - Per-page `/MediaBox` `[width_pt, height_pt]` in document page order.
+pub fn inspect_navigation(bytes: &[u8]) -> Result<PdfNavigationReport, RenderError> {
+    let parsed = crate::merge::parse_pdf_document_lenient(bytes, 0, true)?;
+    if parsed.encrypted {
+        return Err(RenderError::InvalidInput(
+            "cannot inspect navigation structures on encrypted PDF without decryption".to_string(),
+        ));
+    }
+    let catalog = parsed
+        .objects
+        .get(&parsed.root_id)
+        .and_then(|o| o.as_dict())
+        .ok_or_else(|| RenderError::InvalidInput("missing PDF /Catalog object".to_string()))?;
+
+    let mut page_order: Vec<(u32, [f64; 2])> = Vec::new();
+    if let Some(pages_id) = catalog.get("Pages").and_then(|o| o.as_ref()) {
+        let mut vis = BTreeSet::new();
+        collect_nav_pages(&parsed, pages_id, None, &mut vis, 0, &mut page_order);
+    }
+    let page_boxes: Vec<[f64; 2]> = page_order.iter().map(|&(_, b)| b).collect();
+    let mut page_map: BTreeMap<u32, (usize, [f64; 2])> = BTreeMap::new();
+    for (idx, &(pid, pbox)) in page_order.iter().enumerate() {
+        page_map.insert(pid, (idx + 1, pbox));
+    }
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut outlines: Vec<PdfOutlineEntry> = Vec::new();
+    let mut has_outlines = false;
+    let mut outline_root_count = 0usize;
+    let mut outline_chain_valid = true;
+    let mut dangling_dest_count = 0usize;
+    let mut unsafe_uri_count = 0usize;
+
+    if let Some(outlines_ref) = catalog.get("Outlines") {
+        has_outlines = true;
+        let outlines_id = outlines_ref.as_ref();
+        match outlines_id.and_then(|oid| parsed.objects.get(&oid).map(|obj| (oid, obj))) {
+            Some((oid, obj)) => {
+                if let Some(od) = obj.as_dict() {
+                    if let Some(t) = od.get("Type").and_then(|v| v.as_name()) {
+                        if t != "Outlines" {
+                            outline_chain_valid = false;
+                            errors.push(format!("/Outlines object {oid} 0 R has /Type /{t}"));
+                        }
+                    }
+                    let first = od.get("First").and_then(|v| v.as_ref());
+                    let last = od.get("Last").and_then(|v| v.as_ref());
+                    let declared = od.get("Count").and_then(|v| v.as_int());
+                    match (first, last) {
+                        (Some(fid), Some(lid)) => {
+                            let mut visited = BTreeSet::new();
+                            let (_, total_vis) = walk_outline_chain(
+                                &parsed,
+                                oid,
+                                fid,
+                                lid,
+                                1,
+                                &page_map,
+                                &mut visited,
+                                &mut outlines,
+                                &mut dangling_dest_count,
+                                &mut outline_chain_valid,
+                                &mut errors,
+                            );
+                            match declared {
+                                Some(cnt) if cnt >= 0 => {
+                                    outline_root_count = cnt as usize;
+                                    if (cnt as usize) != total_vis {
+                                        outline_chain_valid = false;
+                                        errors.push(format!(
+                                            "/Outlines root /Count={cnt} != total visible items {total_vis}"
+                                        ));
+                                    }
+                                }
+                                Some(cnt) => {
+                                    outline_chain_valid = false;
+                                    errors
+                                        .push(format!("/Outlines root has negative /Count={cnt}"));
+                                }
+                                None => {
+                                    outline_chain_valid = false;
+                                    errors.push("/Outlines root missing /Count entry".to_string());
+                                }
+                            }
+                        }
+                        (None, None) => {
+                            outline_root_count = declared.unwrap_or(0).max(0) as usize;
+                        }
+                        _ => {
+                            outline_chain_valid = false;
+                            errors
+                                .push("/Outlines root has asymmetric /First and /Last".to_string());
+                        }
+                    }
+                } else {
+                    outline_chain_valid = false;
+                    errors.push(format!("/Outlines target {oid} 0 R is not a dictionary"));
+                }
+            }
+            None => {
+                outline_chain_valid = false;
+                errors.push("/Catalog /Outlines reference is dangling".to_string());
+            }
+        }
+    }
+
+    let mut uri_links: Vec<PdfUriLink> = Vec::new();
+    let mut goto_links: Vec<PdfGotoLink> = Vec::new();
+
+    for (pidx, &(pid, _)) in page_order.iter().enumerate() {
+        let page_num = pidx + 1;
+        let Some(pdict) = parsed.objects.get(&pid).and_then(|o| o.as_dict()) else {
+            continue;
+        };
+        let Some(annots_obj) = pdict.get("Annots") else {
+            continue;
+        };
+        let annots_resolved = match annots_obj {
+            crate::merge::PdfObj::Ref(rid, _) => parsed.objects.get(rid).unwrap_or(annots_obj),
+            other => other,
+        };
+        let Some(annots) = annots_resolved.as_array() else {
+            errors.push(format!("page {page_num} /Annots is not an array"));
+            continue;
+        };
+        for annot_entry in annots {
+            let adict_opt = match annot_entry {
+                crate::merge::PdfObj::Ref(rid, _) => {
+                    match parsed.objects.get(rid).and_then(|o| o.as_dict()) {
+                        Some(d) => Some(d),
+                        None => {
+                            errors.push(format!(
+                                "page {page_num} has dangling /Annots reference {rid} 0 R"
+                            ));
+                            None
+                        }
+                    }
+                }
+                crate::merge::PdfObj::Dict(d) => Some(d),
+                _ => None,
+            };
+            let Some(adict) = adict_opt else {
+                continue;
+            };
+            if adict.get("Subtype").and_then(|v| v.as_name()) != Some("Link") {
+                continue;
+            }
+            let rect = match adict.get("Rect").and_then(|v| v.as_array()) {
+                Some(r) if r.len() >= 4 => {
+                    let x0 = r.first().and_then(|v| v.as_f64());
+                    let y0 = r.get(1).and_then(|v| v.as_f64());
+                    let x1 = r.get(2).and_then(|v| v.as_f64());
+                    let y1 = r.get(3).and_then(|v| v.as_f64());
+                    match (x0, y0, x1, y1) {
+                        (Some(a), Some(b), Some(c), Some(d))
+                            if (c - a).abs() > 0.0 && (d - b).abs() > 0.0 =>
+                        {
+                            [a, b, c, d]
+                        }
+                        _ => {
+                            errors.push(format!("page {page_num} /Link has invalid/empty /Rect"));
+                            [0.0, 0.0, 0.0, 0.0]
+                        }
+                    }
+                }
+                _ => {
+                    errors.push(format!("page {page_num} /Link missing /Rect"));
+                    [0.0, 0.0, 0.0, 0.0]
+                }
+            };
+
+            let has_action = adict.contains_key("A");
+            let has_dest = adict.contains_key("Dest");
+            if has_action && has_dest {
+                errors.push(format!(
+                    "page {page_num} /Link specifies both /A and /Dest (forbidden by ISO 32000-1 Table 173)"
+                ));
+            }
+            if let Some(act_obj) = adict.get("A") {
+                let act_resolved = match act_obj {
+                    crate::merge::PdfObj::Ref(rid, _) => parsed.objects.get(rid).unwrap_or(act_obj),
+                    other => other,
+                };
+                if let Some(act_dict) = act_resolved.as_dict() {
+                    match act_dict.get("S").and_then(|v| v.as_name()) {
+                        Some("URI") => {
+                            let uri = act_dict
+                                .get("URI")
+                                .and_then(decode_pdf_text_obj)
+                                .unwrap_or_default();
+                            if !is_safe_external_uri(&uri) {
+                                unsafe_uri_count += 1;
+                                errors.push(format!(
+                                    "page {page_num} /Link contains disallowed URI scheme: '{uri}'"
+                                ));
+                            }
+                            uri_links.push(PdfUriLink {
+                                page: page_num,
+                                rect,
+                                uri,
+                            });
+                        }
+                        Some("GoTo") => {
+                            if let Some(d_obj) = act_dict.get("D") {
+                                let (tp, tx, ty, err) =
+                                    resolve_dest_array(&parsed, d_obj, &page_map);
+                                if let Some(msg) = err {
+                                    if tp.is_none() {
+                                        dangling_dest_count += 1;
+                                    }
+                                    errors.push(format!("page {page_num} /Link /GoTo: {msg}"));
+                                }
+                                goto_links.push(PdfGotoLink {
+                                    page: page_num,
+                                    rect,
+                                    target_page: tp,
+                                    target_x_pt: tx,
+                                    target_y_pt: ty,
+                                    is_goto_action: true,
+                                });
+                            } else {
+                                dangling_dest_count += 1;
+                                errors.push(format!("page {page_num} /Link /GoTo missing /D"));
+                            }
+                        }
+                        Some(other_s) if other_s == "JavaScript" || other_s == "Launch" => {
+                            unsafe_uri_count += 1;
+                            errors.push(format!(
+                                "page {page_num} /Link contains prohibited /{other_s} action"
+                            ));
+                        }
+                        Some(other_s) => {
+                            errors.push(format!(
+                                "page {page_num} /Link has unsupported action subtype /{other_s}"
+                            ));
+                        }
+                        None => {
+                            errors.push(format!("page {page_num} /Link /A missing /S subtype"));
+                        }
+                    }
+                } else {
+                    errors.push(format!("page {page_num} /Link /A is not a dictionary"));
+                }
+            } else if let Some(dest_obj) = adict.get("Dest") {
+                let (tp, tx, ty, err) = resolve_dest_array(&parsed, dest_obj, &page_map);
+                if let Some(msg) = err {
+                    if tp.is_none() {
+                        dangling_dest_count += 1;
+                    }
+                    errors.push(format!("page {page_num} /Link /Dest: {msg}"));
+                }
+                goto_links.push(PdfGotoLink {
+                    page: page_num,
+                    rect,
+                    target_page: tp,
+                    target_x_pt: tx,
+                    target_y_pt: ty,
+                    is_goto_action: false,
+                });
+            } else {
+                errors.push(format!("page {page_num} /Link missing both /A and /Dest"));
+            }
+        }
+    }
+
+    let valid = outline_chain_valid
+        && dangling_dest_count == 0
+        && unsafe_uri_count == 0
+        && errors.is_empty();
+
+    Ok(PdfNavigationReport {
+        valid,
+        page_boxes,
+        has_outlines,
+        outline_root_count,
+        outline_chain_valid,
+        outlines,
+        uri_links,
+        goto_links,
+        dangling_dest_count,
+        unsafe_uri_count,
+        errors,
     })
 }
 

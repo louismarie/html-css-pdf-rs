@@ -51,7 +51,10 @@ pub use crate::markdown::{
 };
 pub use crate::merge::{merge_pdfs, parse_page_ranges, split_pdf, split_pdf_intervals};
 use crate::pdf::PageGeometry;
-pub use crate::pdf::{Attachment, PdfInfo, PdfMetadata};
+pub use crate::pdf::{
+    inspect_navigation, Attachment, PdfGotoLink, PdfInfo, PdfMetadata, PdfNavigationReport,
+    PdfOutlineEntry, PdfUriLink,
+};
 pub use crate::resources::FileAccess;
 use crate::resources::ResourceLoader;
 pub use crate::seal::{
@@ -3038,8 +3041,8 @@ mod tests {
         assert!(lossy.contains("/Author (QA Team)"));
         assert!(lossy.contains("/Subject (Link Security)"));
         assert!(lossy.contains("/Keywords (security, xmp, dest)"));
-        // Verify /Dest has non-zero left coordinate for indented inline anchor.
-        assert!(lossy.contains("/Dest ["));
+        // Verify internal /GoTo destination has non-zero left coordinate for indented inline anchor.
+        assert!(lossy.contains("/S /GoTo /D ["));
         assert!(!lossy.contains("/XYZ 0 "));
     }
 
@@ -4745,5 +4748,416 @@ Line two</textarea>
         // Verify deterministic byte-for-byte output
         let art2 = must_render(&html, &RenderOptions::default());
         assert_eq!(art.bytes, art2.bytes);
+    }
+
+    #[test]
+    fn pass15_outlines_goto_uri_structural_roundtrip_and_scheme_blocking() {
+        let html = r##"<!doctype html><html lang="en-US"><head>
+        <meta charset="utf-8"><title>Interactive Handbook — Édition 2026</title>
+        <style>
+            @page { size: A4; margin: 18mm; }
+            body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; }
+            .pb { page-break-before: always; }
+        </style></head><body>
+            <h1 id="top">Interactive Handbook — Édition 2026</h1>
+            <p>Jump to <a href="#ch-1">Chapter 1</a>, <a href="#ch-2">Chapter 2</a>,
+               <a href="#fig-arch">Figure 1</a>, or <a href="#inline-term">Quorum</a>.</p>
+            <p>External: <a href="https://docs.example.org/handbook">Handbook Docs</a> and
+               <a href="mailto:specs@example.org">specs@example.org</a>.</p>
+            <p>Blocked schemes:
+               <a href="javascript:alert(1)">JS1</a>
+               <a href="jav&#9;ascript:alert(2)">JS2</a>
+               <a href="java&#0;script:alert(3)">JS3</a>
+               <a href="vbscript:msgbox(1)">VBS</a>
+               <a href="data:text/html,<b>xss</b>">DATA</a>
+               <a href="file:///etc/passwd">FILE</a>
+               <a href="blob:https://evil.example/id">BLOB</a>
+            </p>
+            <div class="pb" id="ch-1">
+                <h2>Chapter 1 — Consensus Engine</h2>
+                <h3>1.1 Log Replication</h3>
+                <p>Replicated state machine details.</p>
+                <h3>1.2 Snapshot Compaction</h3>
+                <p>Return to <a href="#top">Top</a>.</p>
+            </div>
+            <div class="pb" id="ch-2">
+                <h2>Chapter 2 — Telemetry &amp; Résumé</h2>
+                <h3>2.1 Metrics Pipeline</h3>
+                <svg id="fig-arch" style="display:block;" width="160" height="40" viewBox="0 0 160 40">
+                    <rect x="2" y="4" width="156" height="32" fill="#e0f2fe" stroke="#0284c7"/>
+                </svg>
+                <p>Key concept: <span id="inline-term"><strong>Quorum</strong></span> requires majority votes.</p>
+                <p>Back to <a href="#top">Table of Contents</a>.</p>
+            </div>
+        </body></html>"##;
+
+        let art = must_render(html, &RenderOptions::default());
+        assert_eq!(art.page_count, 3);
+        let nav = match inspect_navigation(&art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("inspect_navigation failed: {e}"),
+        };
+        assert!(nav.valid, "navigation errors: {:?}", nav.errors);
+        assert!(nav.has_outlines);
+        assert!(nav.outline_chain_valid);
+        assert_eq!(nav.dangling_dest_count, 0);
+        assert_eq!(nav.unsafe_uri_count, 0);
+        assert_eq!(nav.outline_root_count, 6);
+        assert_eq!(nav.outlines.len(), 6);
+        assert_eq!(nav.outlines[0].title, "Interactive Handbook — Édition 2026");
+        assert_eq!(nav.outlines[0].depth, 1);
+        assert_eq!(nav.outlines[0].target_page, Some(1));
+        assert_eq!(nav.outlines[1].title, "Chapter 1 — Consensus Engine");
+        assert_eq!(nav.outlines[1].depth, 2);
+        assert_eq!(nav.outlines[1].target_page, Some(2));
+        assert_eq!(nav.outlines[2].title, "1.1 Log Replication");
+        assert_eq!(nav.outlines[2].depth, 3);
+        assert_eq!(nav.outlines[2].target_page, Some(2));
+        assert_eq!(nav.outlines[4].title, "Chapter 2 — Telemetry & Résumé");
+        assert_eq!(nav.outlines[4].target_page, Some(3));
+
+        // Verify exact external /URI targets and zero blocked schemes
+        let uris: Vec<&str> = nav.uri_links.iter().map(|l| l.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec![
+                "https://docs.example.org/handbook",
+                "mailto:specs@example.org"
+            ]
+        );
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(!lossy.contains("javascript:"));
+        assert!(!lossy.contains("vbscript:"));
+        assert!(!lossy.contains("data:text/html"));
+        assert!(!lossy.contains("file:///etc/passwd"));
+        assert!(!lossy.contains("blob:https://"));
+
+        // Verify all 6 internal links emit ISO 32000-1 /GoTo actions resolving to exact pages
+        assert_eq!(nav.goto_links.len(), 6);
+        assert!(nav.goto_links.iter().all(|g| g.is_goto_action));
+        let targets: Vec<Option<usize>> = nav.goto_links.iter().map(|g| g.target_page).collect();
+        assert_eq!(
+            targets,
+            vec![Some(2), Some(3), Some(3), Some(3), Some(1), Some(1)]
+        );
+
+        // Split pages 1 and 3 (dropping page 2): dangling outlines and /GoTo links to page 2 must be pruned
+        let split_art = match split_pdf(&art.bytes, "1,3") {
+            Ok(a) => a,
+            Err(e) => panic!("split_pdf failed: {e}"),
+        };
+        let split_nav = match inspect_navigation(&split_art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("split inspect_navigation failed: {e}"),
+        };
+        assert!(split_nav.valid, "split nav errors: {:?}", split_nav.errors);
+        assert_eq!(split_nav.dangling_dest_count, 0);
+        assert_eq!(split_nav.page_boxes.len(), 2);
+        // Chapter 1 + 1.1 + 1.2 (on dropped page 2) pruned; 3 outlines remain on pages 1 & 2
+        assert_eq!(split_nav.outlines.len(), 3);
+        // Link to dropped page 2 pruned; remaining internal links all resolve to kept pages 1 & 2
+        assert!(split_nav
+            .goto_links
+            .iter()
+            .all(|g| matches!(g.target_page, Some(1) | Some(2))));
+
+        // Merge with itself: outlines concatenate cleanly with zero dangling destinations
+        let merged_art = match merge_pdfs(&[&art.bytes, &art.bytes]) {
+            Ok(a) => a,
+            Err(e) => panic!("merge_pdfs failed: {e}"),
+        };
+        let merged_nav = match inspect_navigation(&merged_art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("merged inspect_navigation failed: {e}"),
+        };
+        assert!(
+            merged_nav.valid,
+            "merged nav errors: {:?}",
+            merged_nav.errors
+        );
+        assert_eq!(merged_nav.dangling_dest_count, 0);
+        assert_eq!(merged_nav.outlines.len(), 12);
+    }
+
+    #[test]
+    fn pass15_named_at_page_mixed_portrait_landscape_a5_and_edge_cases() {
+        // 1. Portrait -> Landscape -> A5 Compact -> Portrait with cross-orientation /GoTo + /Outlines
+        let mixed_html = r##"<!doctype html><html><head><style>
+            @page { size: A4 portrait; margin: 18mm; }
+            @page wide { size: A4 landscape; margin: 14mm; }
+            @page compact { size: A5 portrait; margin: 12mm; }
+            body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; margin: 0; }
+            .wide { page: wide; }
+            .compact { page: compact; }
+            .after { margin-top: 24pt; }
+        </style></head><body>
+            <h1 id="exec">Executive Narrative</h1>
+            <p>See <a href="#pnl">Landscape P&amp;L Matrix</a> and <a href="#legal">Legal Appendix</a>.</p>
+            <div class="wide" id="pnl">
+                <h2>12-Month P&amp;L Matrix</h2>
+                <p>Wide landscape financial spreadsheet.</p>
+            </div>
+            <div class="compact" id="card">
+                <h2>Pocket Reference Card</h2>
+                <p>Compact A5 portrait sheet.</p>
+            </div>
+            <div class="after" id="legal">
+                <h2>Legal Appendix</h2>
+                <p>Back to portrait A4 with preserved top margin. <a href="#exec">Return to Top</a></p>
+            </div>
+        </body></html>"##;
+        let art = must_render(mixed_html, &RenderOptions::default());
+        assert_eq!(art.page_count, 4);
+        let nav = match inspect_navigation(&art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("mixed inspect_navigation failed: {e}"),
+        };
+        assert!(nav.valid, "mixed nav errors: {:?}", nav.errors);
+        assert_eq!(nav.page_boxes.len(), 4);
+        assert!((nav.page_boxes[0][0] - 595.28).abs() < 0.5);
+        assert!((nav.page_boxes[0][1] - 841.89).abs() < 0.5);
+        assert!((nav.page_boxes[1][0] - 841.89).abs() < 0.5);
+        assert!((nav.page_boxes[1][1] - 595.28).abs() < 0.5);
+        assert!((nav.page_boxes[2][0] - 419.53).abs() < 0.5);
+        assert!((nav.page_boxes[2][1] - 595.28).abs() < 0.5);
+        assert!((nav.page_boxes[3][0] - 595.28).abs() < 0.5);
+        assert!((nav.page_boxes[3][1] - 841.89).abs() < 0.5);
+        // Verify /GoTo links jump cleanly across portrait/landscape/A5 boundaries
+        assert_eq!(nav.goto_links.len(), 3);
+        assert_eq!(nav.goto_links[0].target_page, Some(2));
+        assert_eq!(nav.goto_links[1].target_page, Some(4));
+        assert_eq!(nav.goto_links[2].target_page, Some(1));
+        // Page 4 Legal Appendix had margin-top: 24pt, so its target Y is ~24pt below top margin (841.89 - 51.02 - 24 = ~766.8)
+        let legal_y = nav.goto_links[1].target_y_pt.unwrap_or(0.0);
+        assert!(
+            (legal_y - 766.8).abs() < 4.0,
+            "expected preserved 24pt top margin on portrait page after landscape, got y={legal_y}"
+        );
+
+        // 2. body { page: wide; } keeps multiple paragraphs on a SINGLE landscape page (matches Chrome)
+        let body_wide = r#"<!doctype html><html><head><style>
+            @page { size: A4 portrait; margin: 15mm; }
+            @page wide { size: A4 landscape; margin: 15mm; }
+            body { page: wide; font-family: sans-serif; font-size: 10pt; margin: 0; }
+        </style></head><body><p>Para 1</p><p>Para 2</p><p>Para 3</p></body></html>"#;
+        let bw_art = must_render(body_wide, &RenderOptions::default());
+        assert_eq!(bw_art.page_count, 1);
+        assert!((bw_art.page_width_pt - 841.89).abs() < 0.5);
+        assert!((bw_art.page_height_pt - 595.28).abs() < 0.5);
+
+        // 3. Consecutive siblings with the same `page: wide` stay on ONE landscape page (matches Chrome)
+        let same_wide = r#"<!doctype html><html><head><style>
+            @page { size: A4 portrait; margin: 15mm; }
+            @page wide { size: A4 landscape; margin: 15mm; }
+            .wide { page: wide; }
+        </style></head><body>
+            <div>Portrait 1</div>
+            <div class="wide">Wide Part 1</div>
+            <div class="wide">Wide Part 2</div>
+            <div>Portrait 2</div>
+        </body></html>"#;
+        let sw_art = must_render(same_wide, &RenderOptions::default());
+        assert_eq!(sw_art.page_count, 3);
+        let sw_nav = match inspect_navigation(&sw_art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("same_wide nav failed: {e}"),
+        };
+        assert!((sw_nav.page_boxes[0][0] - 595.28).abs() < 0.5);
+        assert!((sw_nav.page_boxes[1][0] - 841.89).abs() < 0.5);
+        assert!((sw_nav.page_boxes[2][0] - 595.28).abs() < 0.5);
+
+        // 4. Nested `page: auto` inside `page: wide` inherits `wide` (CSS Paged Media §6.1 / Chrome)
+        let nested_auto = r#"<!doctype html><html><head><style>
+            @page { size: A4 portrait; margin: 15mm; }
+            @page wide { size: A4 landscape; margin: 15mm; }
+            .wide { page: wide; }
+            .back { page: auto; }
+        </style></head><body>
+            <div class="wide"><p>Wide 1</p><div class="back"><p>Auto inside wide</p></div><p>Wide 2</p></div>
+        </body></html>"#;
+        let na_art = must_render(nested_auto, &RenderOptions::default());
+        assert_eq!(na_art.page_count, 1);
+        assert!((na_art.page_width_pt - 841.89).abs() < 0.5);
+
+        // 5. Portrait -> multi-page overflowing Landscape repeating-thead table -> Portrait (P, L, L, P)
+        let mut rows = String::new();
+        for i in 1..=36 {
+            rows.push_str(&format!(
+                "<tr><td>ROW-{i:02}</td><td>100</td><td>200</td><td>300</td><td>400</td></tr>"
+            ));
+        }
+        let multi_landscape = format!(
+            r#"<!doctype html><html><head><style>
+            @page {{ size: A4 portrait; margin: 16mm; }}
+            @page wide {{ size: A4 landscape; margin: 14mm; }}
+            body {{ font-family: Helvetica, Arial, sans-serif; font-size: 9pt; margin: 0; }}
+            .wide {{ page: wide; }}
+            table {{ width: 100%; border-collapse: collapse; }}
+            th, td {{ border: 1px solid #cbd5e1; padding: 5pt; }}
+            </style></head><body>
+            <h1>Intro Portrait</h1>
+            <div class="wide">
+                <h2>Multi-Page Landscape Table</h2>
+                <table><thead><tr><th>SKU</th><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th></tr></thead>
+                <tbody>{rows}</tbody></table>
+            </div>
+            <div><h2>Outro Portrait</h2><p>Final sign-off.</p></div>
+            </body></html>"#
+        );
+        let ml_art = must_render(&multi_landscape, &RenderOptions::default());
+        assert!(ml_art.page_count >= 4);
+        let ml_nav = match inspect_navigation(&ml_art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("multi_landscape nav failed: {e}"),
+        };
+        assert!(ml_nav.valid);
+        assert!((ml_nav.page_boxes[0][0] - 595.28).abs() < 0.5);
+        for mid_box in &ml_nav.page_boxes[1..ml_nav.page_boxes.len() - 1] {
+            assert!((mid_box[0] - 841.89).abs() < 0.5);
+        }
+        let last = ml_nav.page_boxes.len() - 1;
+        assert!((ml_nav.page_boxes[last][0] - 595.28).abs() < 0.5);
+    }
+
+    #[test]
+    fn pass15_combined_pdfua_facturx_outlines_goto_uri_seal_roundtrip() {
+        let invoice_data = FacturXInvoiceData {
+            profile: FacturXProfile::En16931,
+            invoice_id: "INV-2026-P15".to_string(),
+            issue_date_yyyymmdd: "20261210".to_string(),
+            currency: "EUR".to_string(),
+            seller_name: "Nordic Cloud Systems AB".to_string(),
+            seller_vat_id: "SE556123456701".to_string(),
+            seller_country: "SE".to_string(),
+            buyer_name: "Alpine Precision GmbH".to_string(),
+            buyer_country: "DE".to_string(),
+            tax_basis_total: 2500.0,
+            tax_total: 475.0,
+            grand_total: 2975.0,
+            due_payable: 2975.0,
+            lines: vec![FacturXLineItem {
+                id: "1".to_string(),
+                name: "Enterprise PDF Rendering Cluster License".to_string(),
+                quantity: 2.0,
+                unit_code: "C62".to_string(),
+                unit_price: 1250.0,
+                vat_rate: 19.0,
+                line_total: 2500.0,
+            }],
+        };
+        let xml = build_cii_xml(&invoice_data);
+        let html = r##"<!doctype html><html lang="en-US"><head><meta charset="utf-8">
+        <title>Factur-X Accessible Sealed Invoice</title>
+        <style>
+            @page { size: A4 portrait; margin: 16mm; }
+            @page wide { size: A4 landscape; margin: 14mm; }
+            body { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; margin: 0; }
+            .wide { page: wide; }
+        </style></head><body>
+            <h1 id="inv-top">Invoice INV-2026-P15</h1>
+            <p>Verify online at <a href="https://verify.example.org/inv/2026-p15">Verification Portal</a>
+               or jump to <a href="#schedule">Landscape Schedule</a>.</p>
+            <div class="wide" id="schedule">
+                <h2>Detailed Usage Schedule</h2>
+                <p>Back to <a href="#inv-top">Invoice Header</a>.</p>
+            </div>
+        </body></html>"##;
+        let opts = RenderOptions {
+            pdfa3: true,
+            pdfua: true,
+            bookmarks: true,
+            facturx: Some(FacturXConfig::new(
+                xml.into_bytes(),
+                FacturXProfile::En16931,
+            )),
+            seal: Some(PdfSealOptions::default()),
+            ..RenderOptions::default()
+        };
+        let art = must_render(html, &opts);
+        assert_eq!(art.page_count, 2);
+        let ua = validate_pdfua(&art.bytes);
+        assert!(ua.valid && ua.is_pdfua1, "PDF/UA errors: {:?}", ua.errors);
+        let pa = validate_pdfa3(&art.bytes);
+        assert!(pa.valid && pa.is_facturx, "PDF/A errors: {:?}", pa.errors);
+        let seal_rep = verify_pdf_seal(&art.bytes);
+        assert!(
+            seal_rep.valid && seal_rep.sealed && !seal_rep.tampered,
+            "seal errors: {:?}",
+            seal_rep.errors
+        );
+        let nav = match inspect_navigation(&art.bytes) {
+            Ok(n) => n,
+            Err(e) => panic!("combined inspect_navigation failed: {e}"),
+        };
+        assert!(nav.valid, "combined nav errors: {:?}", nav.errors);
+        assert_eq!(nav.outlines.len(), 2);
+        assert_eq!(nav.uri_links.len(), 1);
+        assert_eq!(nav.goto_links.len(), 2);
+        assert!((nav.page_boxes[0][0] - 595.28).abs() < 0.5);
+        assert!((nav.page_boxes[1][0] - 841.89).abs() < 0.5);
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_pass15_outlines_links_and_mixed_named_pages_always_valid(
+            levels in prop::collection::vec(1u8..=3u8, 0..10),
+            page_seq in prop::collection::vec(prop_oneof!["auto", "wide", "compact", "unknown"], 1..6),
+            hrefs in prop::collection::vec(
+                prop_oneof![
+                    "#sec-0",
+                    "#sec-1",
+                    "#missing-target",
+                    "https://docs.example.org/spec",
+                    "mailto:team@example.org",
+                    "javascript:alert(1)",
+                    "jav\tascript:alert(2)",
+                    "vbscript:msgbox(1)",
+                    "data:text/html,<b>x</b>",
+                    "file:///etc/passwd",
+                    "blob:https://example.org/x",
+                ],
+                0..6
+            ),
+        ) {
+            let mut body = String::new();
+            for (idx, &lvl) in levels.iter().enumerate() {
+                body.push_str(&format!(
+                    "<h{lvl} id=\"sec-{idx}\">Heading {idx} — Café</h{lvl}>"
+                ));
+            }
+            for (idx, h) in hrefs.iter().enumerate() {
+                body.push_str(&format!("<p><a href=\"{h}\">Link {idx}</a></p>"));
+            }
+            for (idx, pname) in page_seq.iter().enumerate() {
+                body.push_str(&format!(
+                    "<div style=\"page: {pname};\"><p>Section {idx} on {pname}</p></div>"
+                ));
+            }
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                @page {{ size: A4 portrait; margin: 16mm; }}
+                @page wide {{ size: A4 landscape; margin: 14mm; }}
+                @page compact {{ size: A5 portrait; margin: 12mm; }}
+                body {{ font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; margin: 0; }}
+                </style></head><body>{body}</body></html>"#
+            );
+            let art = must_render(&html, &RenderOptions::default());
+            let nav = inspect_navigation(&art.bytes);
+            prop_assert!(nav.is_ok(), "inspect_navigation errored: {:?}", nav.err());
+            if let Ok(nav) = nav {
+                prop_assert!(nav.valid, "nav invalid: {:?}", nav.errors);
+                prop_assert!(nav.outline_chain_valid);
+                prop_assert_eq!(nav.dangling_dest_count, 0);
+                prop_assert_eq!(nav.unsafe_uri_count, 0);
+                prop_assert_eq!(nav.outlines.len(), levels.len());
+                prop_assert_eq!(nav.outline_root_count, levels.len());
+                prop_assert_eq!(nav.page_boxes.len(), art.page_count);
+            }
+            let lossy = String::from_utf8_lossy(&art.bytes);
+            prop_assert!(!lossy.contains("javascript:"));
+            prop_assert!(!lossy.contains("vbscript:"));
+            prop_assert!(!lossy.contains("data:text/html"));
+            prop_assert!(!lossy.contains("file:///etc/passwd"));
+        }
     }
 }

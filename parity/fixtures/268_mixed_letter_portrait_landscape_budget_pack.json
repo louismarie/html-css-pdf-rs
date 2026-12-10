@@ -1,0 +1,29 @@
+{
+  "page_size": "Letter + Letter landscape + Letter",
+  "expected_width_pt": 612.0,
+  "expected_height_pt": 792.0,
+  "expected_pages": 3,
+  "expected_page_boxes": [
+    [
+      612.0,
+      792.0
+    ],
+    [
+      792.0,
+      612.0
+    ],
+    [
+      612.0,
+      792.0
+    ]
+  ],
+  "expect_vector_ops": true,
+  "expected_min_outlines": 3,
+  "expected_text_snippets": [
+    "FY2027 Annual Operating Budget",
+    "Departmental Budget Allocation (US Letter Landscape)",
+    "CFO Approval & Treasury Sign-Off",
+    "$19,450"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>FY2027 Annual Operating Budget</title>\n<style>\n@page { size: Letter portrait; margin: 0.65in; }\n@page wide { size: Letter landscape; margin: 0.55in; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n</style></head><body>\n<div>\n  <div class=\"banner\">\n    <h1>FY2027 Annual Operating Budget</h1>\n    <p class=\"meta\">Apex Cloud Inc. · US Letter Portrait (612×792 pt) + US Letter Landscape (792×612 pt)</p>\n  </div>\n  <p>Total approved FY2027 operating plan of $19.45M supports 40% ARR expansion while reaching cash-flow break-even in Q3 2027.</p>\n</div>\n<div class=\"wide\">\n  <h2 style=\"margin-top:0;\">Departmental Budget Allocation (US Letter Landscape)</h2>\n  <table>\n    <thead><tr><th>Department</th><th class=\"num\">HC FY26</th><th class=\"num\">HC FY27</th><th class=\"num\">Q1 ($k)</th><th class=\"num\">Q2 ($k)</th><th class=\"num\">Q3 ($k)</th><th class=\"num\">Q4 ($k)</th><th class=\"num\">FY27 Total ($k)</th></tr></thead>\n    <tbody>\n      <tr><td>Core Engineering</td><td class=\"num\">34</td><td class=\"num\">42</td><td class=\"num\">$1,720</td><td class=\"num\">$1,810</td><td class=\"num\">$1,900</td><td class=\"num\">$1,980</td><td class=\"num\"><strong>$7,410</strong></td></tr>\n      <tr class=\"zebra\"><td>Cloud Infrastructure</td><td class=\"num\">8</td><td class=\"num\">10</td><td class=\"num\">$520</td><td class=\"num\">$560</td><td class=\"num\">$600</td><td class=\"num\">$640</td><td class=\"num\"><strong>$2,320</strong></td></tr>\n      <tr><td>Enterprise Sales</td><td class=\"num\">20</td><td class=\"num\">28</td><td class=\"num\">$1,350</td><td class=\"num\">$1,460</td><td class=\"num\">$1,580</td><td class=\"num\">$1,710</td><td class=\"num\"><strong>$6,100</strong></td></tr>\n      <tr class=\"zebra\"><td>Marketing &amp; Demand</td><td class=\"num\">9</td><td class=\"num\">11</td><td class=\"num\">$480</td><td class=\"num\">$520</td><td class=\"num\">$550</td><td class=\"num\">$590</td><td class=\"num\"><strong>$2,140</strong></td></tr>\n      <tr><td>Finance, Legal &amp; HR</td><td class=\"num\">8</td><td class=\"num\">9</td><td class=\"num\">$350</td><td class=\"num\">$365</td><td class=\"num\">$375</td><td class=\"num\">$390</td><td class=\"num\"><strong>$1,480</strong></td></tr>\n      <tr class=\"tot\"><td>Total Operating Budget</td><td class=\"num\">79</td><td class=\"num\">100</td><td class=\"num\">$4,420</td><td class=\"num\">$4,715</td><td class=\"num\">$5,005</td><td class=\"num\">$5,310</td><td class=\"num\">$19,450</td></tr>\n    </tbody>\n  </table>\n</div>\n<div>\n  <h2 style=\"margin-top:0;\">CFO Approval &amp; Treasury Sign-Off</h2>\n  <p>Approved by Board Finance Committee on December 10, 2026 on standard US Letter portrait geometry.</p>\n</div>\n</body></html>"
+}

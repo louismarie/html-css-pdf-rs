@@ -1308,6 +1308,8 @@ struct Pager<'a> {
     layer_stack: Vec<(usize, (i32, u8, u64, u8))>,
     pending_anchors: Vec<(String, f64)>,
     pending_bookmarks: Vec<(u8, String)>,
+    /// Pending top margin accumulated after a lazy `Slice::SwitchPage` before content triggers the break.
+    pending_switch_gap: f64,
 }
 
 impl<'a> Pager<'a> {
@@ -1359,6 +1361,7 @@ impl<'a> Pager<'a> {
             layer_stack: Vec::new(),
             pending_anchors: Vec::new(),
             pending_bookmarks: Vec::new(),
+            pending_switch_gap: 0.0,
         }
     }
 
@@ -1394,6 +1397,7 @@ impl<'a> Pager<'a> {
         if !self.default_page_h.is_finite() {
             return;
         }
+        let gap = std::mem::take(&mut self.pending_switch_gap);
         if self.desired_page_name != self.current_page_name {
             let target = self.desired_page_name.clone();
             if self.placed {
@@ -1412,6 +1416,11 @@ impl<'a> Pager<'a> {
                     *slot = h;
                 }
             }
+            if gap > 0.0 {
+                self.y = (self.y + gap).min(self.page_h);
+            }
+        } else if gap > 0.0 {
+            self.y = (self.y + gap).min(self.page_h);
         }
     }
 
@@ -2098,6 +2107,12 @@ impl<'a> Pager<'a> {
                     self.place_content(*h, items, *table, true);
                 }
                 Slice::Gap { h, truncate } => {
+                    if self.default_page_h.is_finite()
+                        && self.desired_page_name != self.current_page_name
+                    {
+                        self.pending_switch_gap = (self.pending_switch_gap + h).max(0.0);
+                        continue;
+                    }
                     if *truncate && self.page() > 0 && !self.placed && !self.after_forced {
                         continue;
                     }
@@ -2946,6 +2961,9 @@ pub struct LayoutEngine<'a> {
     rel_dy: f64,
     page_w: f64,
     page_h: f64,
+    /// Document default unnamed-page content `(width, height)` in pt.
+    default_page_w: f64,
+    default_page_h: f64,
     /// Per-named-page content `(width, height)` in pt for `@page <name>` rules.
     named_page_dims: BTreeMap<String, (f64, f64)>,
     /// Per-named-page content height in pt for `Pager`.
@@ -3028,6 +3046,8 @@ impl<'a> LayoutEngine<'a> {
             rel_dy: 0.0,
             page_w: 538.58,
             page_h: 785.19,
+            default_page_w: 538.58,
+            default_page_h: 785.19,
             named_page_dims: BTreeMap::new(),
             named_page_h: BTreeMap::new(),
             first_page_h: None,
@@ -3068,13 +3088,13 @@ impl<'a> LayoutEngine<'a> {
         self.print_background = print_background;
     }
 
-    fn page_content_dims(&self, name: Option<&str>, default_w: f64, default_h: f64) -> (f64, f64) {
+    fn page_content_dims(&self, name: Option<&str>) -> (f64, f64) {
         if let Some(n) = name {
             if let Some(&dims) = self.named_page_dims.get(n) {
                 return dims;
             }
         }
-        (default_w, default_h)
+        (self.default_page_w, self.default_page_h)
     }
 
     fn is_replaced(&self, id: NodeId) -> bool {
@@ -4575,15 +4595,25 @@ impl<'a> LayoutEngine<'a> {
 
     /// Lay out the document root into slices for a content box of size `(w, h)`.
     pub fn layout_root_sized(&mut self, w: f64, h: f64) -> Vec<Slice> {
-        self.page_w = w;
-        self.page_h = h;
-        self.current_page_name = None;
+        self.default_page_w = w;
+        self.default_page_h = h;
+        let root_page_name = self
+            .style(self.doc.body)
+            .page_name
+            .or_else(|| self.style(self.doc.html).page_name);
+        let (init_w, init_h) = self.page_content_dims(root_page_name.as_deref());
+        self.page_w = init_w;
+        self.page_h = init_h;
+        self.current_page_name = root_page_name.clone();
         let mut flow = Flow {
             sub_flow: false,
             ..Flow::default()
         };
+        if root_page_name.is_some() {
+            flow.slices.push(Slice::SwitchPageImmediate(root_page_name));
+        }
         let html = self.doc.html;
-        self.layout_block(html, 0.0, w, &mut flow, Forced::default());
+        self.layout_block(html, 0.0, init_w, &mut flow, Forced::default());
         flow.flush();
         flow.slices
     }
@@ -5257,7 +5287,7 @@ impl<'a> LayoutEngine<'a> {
             let prev_name = self.current_page_name.clone();
             let prev_w = self.page_w;
             let prev_h = self.page_h;
-            let (nw, nh) = self.page_content_dims(s.page_name.as_deref(), prev_w, prev_h);
+            let (nw, nh) = self.page_content_dims(s.page_name.as_deref());
             self.current_page_name = s.page_name.clone();
             self.page_w = nw;
             self.page_h = nh;
@@ -5294,6 +5324,14 @@ impl<'a> LayoutEngine<'a> {
         if s.break_before || (self.in_multicol && s.break_before_column) {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
+        }
+        if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
+            if !id_attr.is_empty() {
+                flow.slices.push(Slice::Anchor {
+                    id: id_attr.to_string(),
+                    x,
+                });
+            }
         }
         let mut ml = s.margin_side(3, avail_w);
         let mr = s.margin_side(1, avail_w);
@@ -5610,6 +5648,14 @@ impl<'a> LayoutEngine<'a> {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
         }
+        if let Some(id_attr) = self.doc.attr(node, "id").map(str::trim) {
+            if !id_attr.is_empty() {
+                flow.slices.push(Slice::Anchor {
+                    id: id_attr.to_string(),
+                    x,
+                });
+            }
+        }
         let mut ml = s.margin_side(3, avail_w);
         let mr = s.margin_side(1, avail_w);
         let mt = s.margin_side(0, avail_w);
@@ -5856,23 +5902,8 @@ impl<'a> LayoutEngine<'a> {
             let id = cur?;
             if self.doc.element_name(id) == Some("a") {
                 if let Some(raw) = self.doc.attr(id, "href") {
-                    // WHATWG URL parsing strips leading/trailing C0 controls + spaces and removes
-                    // every ASCII tab/newline, so `jav&#9;ascript:` is still `javascript:`.
-                    let cleaned: String = raw
-                        .trim_matches(|c: char| c <= ' ')
-                        .chars()
-                        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-                        .collect();
-                    let trimmed = cleaned.as_str();
-                    let low = trimmed.to_ascii_lowercase();
-                    let valid_anchor = trimmed.starts_with('#') && trimmed.len() > 1;
-                    let valid_uri = !trimmed.is_empty()
-                        && !trimmed.starts_with('#')
-                        && !low.starts_with("javascript:")
-                        && !low.starts_with("vbscript:")
-                        && !low.starts_with("data:");
-                    if valid_anchor || valid_uri {
-                        return Some(trimmed.to_string());
+                    if let Some(safe) = crate::pdf::sanitize_link_href(raw) {
+                        return Some(safe);
                     }
                 }
             }

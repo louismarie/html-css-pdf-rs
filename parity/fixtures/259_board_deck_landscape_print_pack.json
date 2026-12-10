@@ -1,0 +1,39 @@
+{
+  "page_size": "A4 landscape",
+  "expected_width_pt": 841.89,
+  "expected_height_pt": 595.28,
+  "expected_pages": 4,
+  "expected_page_boxes": [
+    [
+      841.89,
+      595.28
+    ],
+    [
+      841.89,
+      595.28
+    ],
+    [
+      841.89,
+      595.28
+    ],
+    [
+      841.89,
+      595.28
+    ]
+  ],
+  "expect_vector_ops": true,
+  "expected_min_outlines": 4,
+  "expected_outline_titles": [
+    "Q4 2026 Board of Directors Deck",
+    "Slide 2 — ARR Trajectory & Net Retention",
+    "Slide 3 — Gross Margin & Unit Economics",
+    "Slide 4 — FY2027 Strategic Priorities"
+  ],
+  "expected_text_snippets": [
+    "Q4 2026 Board of Directors Deck",
+    "Slide 2 — ARR Trajectory & Net Retention",
+    "Slide 3 — Gross Margin & Unit Economics",
+    "Slide 4 — FY2027 Strategic Priorities"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Q4 2026 Board of Directors Deck</title>\n<style>\n@page { size: A4 landscape; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.48; color: #0f172a; margin: 0; }\nh1 { font-size: 15.5pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 12pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 9pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.3pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13.5pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.info { background: #dbeafe; color: #1e40af; }\n.pb { page-break-before: always; }\n.wide { page: wide; }\n.compact { page: compact; }\n.slide-cover { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0f766e 100%); color: #ffffff; border-radius: 8pt; padding: 48pt 36pt; margin-top: 28pt; }\n.slide-cover h1 { color: #ffffff; font-size: 26pt; margin: 0 0 10pt 0; }\n.slide-cover p { color: #e2e8f0; font-size: 11.5pt; }\n</style></head><body>\n<div class=\"slide-cover\">\n  <div style=\"font-size:9pt;text-transform:uppercase;letter-spacing:1.2pt;color:#93c5fd;margin-bottom:8pt;\">Confidential · Board Package · December 2026</div>\n  <h1>Q4 2026 Board of Directors Deck</h1>\n  <p>Full-Year Financial Performance, Enterprise Expansion Metrics, and FY2027 Operating Plan</p>\n  <div style=\"margin-top:34pt;font-size:9.5pt;color:#cbd5e1;\">Presented by Executive Leadership · Paris &amp; New York</div>\n</div>\n<div class=\"pb\">\n  <h2 style=\"margin-top:0;\">Slide 2 — ARR Trajectory &amp; Net Retention</h2>\n  <div class=\"grid4\">\n    <div class=\"kpi\"><div class=\"lbl\">Ending ARR</div><div class=\"val\">28.4 M€</div></div>\n    <div class=\"kpi\"><div class=\"lbl\">YoY Growth</div><div class=\"val\">+41.2%</div></div>\n    <div class=\"kpi\"><div class=\"lbl\">Net Dollar Retention</div><div class=\"val\">124%</div></div>\n    <div class=\"kpi\"><div class=\"lbl\">Enterprise Logos</div><div class=\"val\">194</div></div>\n  </div>\n  <svg width=\"720\" height=\"190\" viewBox=\"0 0 720 190\" xmlns=\"http://www.w3.org/2000/svg\">\n    <rect x=\"0\" y=\"0\" width=\"720\" height=\"190\" fill=\"#f8fafc\" stroke=\"#cbd5e1\"/>\n    <line x1=\"50\" y1=\"155\" x2=\"690\" y2=\"155\" stroke=\"#94a3b8\" stroke-width=\"1\"/>\n    <rect x=\"85\" y=\"105\" width=\"75\" height=\"50\" fill=\"#93c5fd\"/>\n    <rect x=\"200\" y=\"85\" width=\"75\" height=\"70\" fill=\"#60a5fa\"/>\n    <rect x=\"315\" y=\"65\" width=\"75\" height=\"90\" fill=\"#3b82f6\"/>\n    <rect x=\"430\" y=\"45\" width=\"75\" height=\"110\" fill=\"#2563eb\"/>\n    <rect x=\"545\" y=\"25\" width=\"75\" height=\"130\" fill=\"#1e3a8a\"/>\n    <text x=\"102\" y=\"172\" font-size=\"9\" fill=\"#334155\">Q4 25</text>\n    <text x=\"217\" y=\"172\" font-size=\"9\" fill=\"#334155\">Q1 26</text>\n    <text x=\"332\" y=\"172\" font-size=\"9\" fill=\"#334155\">Q2 26</text>\n    <text x=\"447\" y=\"172\" font-size=\"9\" fill=\"#334155\">Q3 26</text>\n    <text x=\"562\" y=\"172\" font-size=\"9\" fill=\"#0f172a\" font-weight=\"bold\">Q4 26</text>\n    <text x=\"556\" y=\"18\" font-size=\"9.5\" fill=\"#1e3a8a\" font-weight=\"bold\">28.4 M€</text>\n  </svg>\n</div>\n<div class=\"pb\">\n  <h2 style=\"margin-top:0;\">Slide 3 — Gross Margin &amp; Unit Economics</h2>\n  <table>\n    <thead><tr><th>Metric</th><th class=\"num\">Q1 2026</th><th class=\"num\">Q2 2026</th><th class=\"num\">Q3 2026</th><th class=\"num\">Q4 2026</th><th class=\"num\">FY27 Plan</th></tr></thead>\n    <tbody>\n      <tr><td>Cloud Gross Margin</td><td class=\"num\">81.2%</td><td class=\"num\">82.6%</td><td class=\"num\">83.9%</td><td class=\"num\">84.8%</td><td class=\"num\">86.0%</td></tr>\n      <tr class=\"zebra\"><td>CAC Payback (Months)</td><td class=\"num\">14.2</td><td class=\"num\">13.1</td><td class=\"num\">12.0</td><td class=\"num\">11.2</td><td class=\"num\">10.0</td></tr>\n      <tr><td>Rule of 40 Score</td><td class=\"num\">46%</td><td class=\"num\">51%</td><td class=\"num\">55%</td><td class=\"num\">59%</td><td class=\"num\">62%</td></tr>\n      <tr class=\"zebra\"><td>Cash &amp; Equivalents (M€)</td><td class=\"num\">18.4</td><td class=\"num\">19.1</td><td class=\"num\">20.8</td><td class=\"num\">23.5</td><td class=\"num\">31.0</td></tr>\n    </tbody>\n  </table>\n</div>\n<div class=\"pb\">\n  <h2 style=\"margin-top:0;\">Slide 4 — FY2027 Strategic Priorities</h2>\n  <div class=\"grid3\">\n    <div class=\"card\"><h3 style=\"margin-top:0;\">1. European Compliance</h3><p>Full Factur-X / ZUGFeRD e-invoicing and EAA PDF/UA-1 accessibility across all EU enterprise accounts.</p></div>\n    <div class=\"card\"><h3 style=\"margin-top:0;\">2. North America Scale</h3><p>Expand enterprise field sales team from 8 to 18 AEs with dedicated solutions engineering pods.</p></div>\n    <div class=\"card\"><h3 style=\"margin-top:0;\">3. Zero-Ops Cloud</h3><p>Launch multi-region serverless rendering endpoints delivering sub-15ms p95 latency at 12 MB RSS.</p></div>\n  </div>\n</div>\n</body></html>"
+}

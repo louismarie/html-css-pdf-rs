@@ -457,13 +457,12 @@ fn collect_struct_children(
             "a" => {
                 if let Some(href) = doc
                     .attr(child, "href")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .and_then(crate::pdf::sanitize_link_href)
                 {
                     flush_inline_text(&mut loose_text, &mut out);
                     let mut node = StructElemNode::new("Link");
                     node.lang = extract_lang_attr(doc, child);
-                    node.link_href = Some(href.to_string());
+                    node.link_href = Some(href);
                     node.alt = doc
                         .attr(child, "aria-label")
                         .or_else(|| doc.attr(child, "title"))
