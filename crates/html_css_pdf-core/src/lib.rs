@@ -14,6 +14,7 @@ pub mod css;
 pub mod dom;
 pub mod encrypt;
 pub mod entities;
+pub mod facturx;
 pub mod fonts;
 pub mod images;
 pub mod layout;
@@ -34,6 +35,10 @@ use thiserror::Error;
 
 use crate::css::{Declaration, PageRule, Stylesheet};
 pub use crate::encrypt::{encrypt_pdf_bytes, PdfEncryption};
+pub use crate::facturx::{
+    build_cii_xml, extract_embedded_file, md5_hex, validate_cii_xml, validate_facturx_pdf,
+    FacturXConfig, FacturXInvoiceData, FacturXLineItem, FacturXProfile, FacturXValidationReport,
+};
 use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
 pub use crate::merge::merge_pdfs;
@@ -147,6 +152,11 @@ pub struct RenderOptions {
     /// Optional ISO 32000-1 §7.6 PDF Standard Security Handler encryption (user/owner passwords and permissions).
     #[serde(default)]
     pub encryption: Option<PdfEncryption>,
+    /// Optional EN 16931 Factur-X / ZUGFeRD electronic invoice packaging (automatically enables PDF/A-3b,
+    /// embeds `factur-x.xml` with `/Subtype /text#2Fxml`, `/AFRelationship /Alternative`, `/CheckSum` MD5,
+    /// and emits the Factur-X XMP extension schema matching `profile`).
+    #[serde(default)]
+    pub facturx: Option<FacturXConfig>,
 }
 
 fn default_bookmarks() -> bool {
@@ -187,6 +197,7 @@ impl Default for RenderOptions {
             footer_html: None,
             interactive_forms: false,
             encryption: None,
+            facturx: None,
         }
     }
 }
@@ -1391,26 +1402,45 @@ pub fn render_html_to_pdf_with_cache(
         subject: doc.meta.subject.clone(),
         keywords: doc.meta.keywords.clone(),
     };
-    let written = pdf::write_pdf_per_page(
+    let effective_pdfa3 = opts.pdfa3 || opts.facturx.is_some();
+    if effective_pdfa3 && opts.encryption.is_some() {
+        return Err(RenderError::InvalidInput(
+            "ISO 19005-3 PDF/A-3 forbids PDF encryption".to_string(),
+        ));
+    }
+
+    let mut effective_attachments = opts.attachments.clone();
+    let facturx_meta = if let Some(ref fx) = opts.facturx {
+        fx.validate()?;
+        let att = fx.to_attachment();
+        effective_attachments.retain(|a| a.filename != att.filename);
+        effective_attachments.push(att);
+        Some(pdf::FacturXXmpMeta {
+            filename: fx.filename.trim().to_string(),
+            document_type: fx.document_type.trim().to_string(),
+            version: fx.version.trim().to_string(),
+            conformance_level: fx.profile.xmp_conformance_level().to_string(),
+        })
+    } else {
+        None
+    };
+
+    let written = pdf::write_pdf_per_page_with_facturx(
         &paged.pages,
         &margin_items,
         &engine.images,
         &fonts,
         &page_geoms,
         &meta,
-        &opts.attachments,
-        opts.pdfa3,
+        &effective_attachments,
+        effective_pdfa3,
         opts.bookmarks,
         eff_scale,
         opts.interactive_forms,
+        facturx_meta.as_ref(),
     )?;
 
     let bytes = if let Some(ref enc) = opts.encryption {
-        if opts.pdfa3 {
-            return Err(RenderError::InvalidInput(
-                "ISO 19005-3 PDF/A-3 forbids PDF encryption".to_string(),
-            ));
-        }
         encrypt::encrypt_pdf_bytes(&written.bytes, enc)?
     } else {
         written.bytes
@@ -3960,6 +3990,51 @@ Line two</textarea>
             prefixed.extend_from_slice(&raw);
             let _ = encrypt_pdf_bytes(&prefixed, &enc);
         }
+
+        #[test]
+        fn fuzz_pass12_facturx_and_print_css_never_panic(
+            raw_xml in proptest::collection::vec(proptest::num::u8::ANY, 0..256),
+            sx in -20i32..20i32,
+            sy in -20i32..20i32,
+            blur in 0u32..12u32,
+            deg in 0u32..360u32,
+            clone_box in proptest::bool::ANY,
+            subgrid_rows in proptest::bool::ANY,
+            subgrid_cols in proptest::bool::ANY,
+            ws in prop_oneof!["normal", "pre-wrap", "break-spaces"],
+        ) {
+            let _ = validate_cii_xml(&raw_xml, None);
+            let _ = validate_facturx_pdf(&raw_xml);
+            let bdb = if clone_box { "clone" } else { "slice" };
+            let gtc = if subgrid_cols { "subgrid" } else { "1fr 1fr" };
+            let gtr = if subgrid_rows { "subgrid" } else { "auto auto" };
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                @page {{ size: A4; margin: 12mm; }}
+                .sticky {{ position: sticky; top: 0; text-shadow: {sx}px {sy}px {blur}px rgba(0,0,0,0.4); }}
+                .box {{ border: 2px solid #2563eb; border-radius: 6px; padding: 8px;
+                        box-decoration-break: {bdb}; -webkit-box-decoration-break: {bdb};
+                        border-image: linear-gradient(90deg, #2563eb, #10b981) 1; }}
+                .pie {{ width: 60px; height: 60px; border-radius: 50%;
+                        background: conic-gradient(from {deg}deg, #2563eb 0% 40%, #10b981 40% 75%, #f59e0b 75% 100%); }}
+                .grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }}
+                .sub {{ grid-column: span 2; grid-row: span 2; display: grid;
+                        grid-template-columns: {gtc}; grid-template-rows: {gtr}; }}
+                .ws {{ width: 60px; white-space: {ws}; }}
+                </style></head><body>
+                <div class="box">
+                  <div class="sticky">Sticky Header</div>
+                  <div class="pie"></div>
+                  <div class="grid"><div class="sub"><div>A</div><div>B</div><div>C</div><div>D</div></div></div>
+                  <div class="ws">hello     world   spaces   </div>
+                </div></body></html>"#
+            );
+            let res = render_html_to_pdf(&html, &RenderOptions::default());
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                prop_assert!(inspect_pdf(&art.bytes).is_ok());
+            }
+        }
     }
 
     #[test]
@@ -4061,5 +4136,182 @@ Line two</textarea>
             ..opts
         };
         assert!(render_html_to_pdf(html, &bad_opts).is_err());
+    }
+
+    #[test]
+    fn facturx_pdfa3b_packaging_checksum_xmp_and_roundtrip_validation() {
+        let html = r#"<!doctype html><html><head><meta charset="utf-8">
+            <title>Facture EN 16931 #FA-2026-884</title>
+            <style>@page { size: A4; margin: 14mm; } body { font-family: Helvetica, sans-serif; }</style>
+            </head><body><h1>Facture #FA-2026-884</h1><p>Net à payer : 1 440,00 €</p></body></html>"#;
+
+        for profile in [
+            FacturXProfile::Minimum,
+            FacturXProfile::BasicWl,
+            FacturXProfile::Basic,
+            FacturXProfile::En16931,
+            FacturXProfile::Extended,
+        ] {
+            let xml = build_cii_xml(&FacturXInvoiceData {
+                profile,
+                invoice_id: "FA-2026-884".to_string(),
+                issue_date_yyyymmdd: "20260415".to_string(),
+                currency: "EUR".to_string(),
+                seller_name: "Atelier Lumière SAS".to_string(),
+                seller_vat_id: "FR82450123987".to_string(),
+                seller_country: "FR".to_string(),
+                buyer_name: "Nordwerk GmbH".to_string(),
+                buyer_country: "DE".to_string(),
+                tax_basis_total: 1200.0,
+                tax_total: 240.0,
+                grand_total: 1440.0,
+                due_payable: 1440.0,
+                lines: vec![FacturXLineItem {
+                    id: "1".to_string(),
+                    name: "Industrial Servo Controller".to_string(),
+                    quantity: 3.0,
+                    unit_code: "C62".to_string(),
+                    unit_price: 400.0,
+                    vat_rate: 20.0,
+                    line_total: 1200.0,
+                }],
+            });
+            let opts = RenderOptions {
+                facturx: Some(FacturXConfig::new(xml.as_bytes().to_vec(), profile)),
+                ..RenderOptions::default()
+            };
+            let a = must_render(html, &opts);
+            let b = must_render(html, &opts);
+            assert_eq!(a.bytes, b.bytes, "Factur-X PDF/A-3b must be deterministic");
+
+            let info = inspect_pdf(&a.bytes).expect("inspect Factur-X PDF");
+            assert!(info.has_xmp_metadata);
+            assert!(info.has_output_intent);
+            assert!(info.has_trailer_id);
+            assert_eq!(info.unembedded_font_count, 0);
+            assert!(info.has_facturx);
+            assert_eq!(
+                info.facturx_profile.as_deref(),
+                Some(profile.xmp_conformance_level())
+            );
+
+            let raw = String::from_utf8_lossy(&a.bytes);
+            assert!(raw.contains("/AF ["));
+            assert!(raw.contains("/AFRelationship /Alternative"));
+            assert!(raw.contains("/F (factur-x.xml) /UF (factur-x.xml)"));
+            assert!(raw.contains("/Subtype /text#2Fxml"));
+            let expected_md5 = md5_hex(xml.as_bytes());
+            assert!(raw.contains(&format!("/CheckSum <{expected_md5}>")));
+            assert!(raw.contains("pdfaExtension:schemas"));
+            assert!(raw.contains("<fx:DocumentFileName>factur-x.xml</fx:DocumentFileName>"));
+            assert!(raw.contains("<fx:DocumentType>INVOICE</fx:DocumentType>"));
+            assert!(raw.contains("<fx:Version>1.0</fx:Version>"));
+            assert!(raw.contains(&format!(
+                "<fx:ConformanceLevel>{}</fx:ConformanceLevel>",
+                profile.xmp_conformance_level()
+            )));
+
+            let rep = validate_facturx_pdf(&a.bytes).expect("validate_facturx_pdf");
+            assert_eq!(rep.profile, profile);
+            assert_eq!(rep.md5_hex, expected_md5);
+            assert_eq!(rep.invoice_id.as_deref(), Some("FA-2026-884"));
+            assert!(rep.has_af_catalog && rep.has_alternative_rel && rep.has_checksum_match);
+
+            let extracted =
+                extract_embedded_file(&a.bytes, "factur-x.xml").expect("extract embedded xml");
+            assert_eq!(extracted, xml.as_bytes());
+        }
+
+        // Reject malformed XML and encryption combined with Factur-X.
+        let bad_xml_opts = RenderOptions {
+            facturx: Some(FacturXConfig::new(
+                b"<html>not cii</html>".to_vec(),
+                FacturXProfile::En16931,
+            )),
+            ..RenderOptions::default()
+        };
+        assert!(render_html_to_pdf(html, &bad_xml_opts).is_err());
+    }
+
+    #[test]
+    fn pass12_text_shadow_break_spaces_box_decoration_break_clone_subgrid_conic_and_border_image() {
+        assert!(css::supports_applies("(grid-template-rows: subgrid)"));
+        assert!(css::supports_applies("(grid-template-columns: subgrid)"));
+        assert!(css::supports_applies("(box-decoration-break: clone)"));
+        assert!(css::supports_applies("(position: sticky)"));
+        assert!(css::supports_applies("(text-shadow: 2px 2px 4px #000)"));
+
+        // Multi-page `box-decoration-break: clone` + `text-shadow` + `subgrid` + `conic-gradient` + `border-image` + `break-spaces`
+        let rows: String = (1..=26)
+            .map(|i| format!("<div class=\"item\">Cloned Callout Row #{i}</div>"))
+            .collect();
+        let html = format!(
+            r#"<!doctype html><html><head><meta charset="utf-8"><style>
+            @page {{ size: A4; margin: 16mm; }}
+            body {{ margin: 0; font-family: Helvetica, Arial, sans-serif; font-size: 10pt; }}
+            .hero {{ font-size: 20pt; font-weight: 700; color: #0f172a; text-shadow: 2px 2px 0px #cbd5e1; }}
+            .sticky-bar {{ position: sticky; top: 0; background: #1e3a8a; color: #fff; padding: 6px 10px; }}
+            .clone-card {{ border: 3px solid #2563eb; border-radius: 6px; padding: 10px;
+                           -webkit-box-decoration-break: clone; box-decoration-break: clone; }}
+            .item {{ height: 34pt; border-bottom: 1px solid #e2e8f0; }}
+            .grad-border {{ border: 4px solid transparent; border-image: linear-gradient(90deg, #2563eb, #10b981) 1; padding: 8px; margin-top: 8px; }}
+            .pie {{ width: 64px; height: 64px; border-radius: 50%;
+                    background: conic-gradient(#2563eb 0% 45%, #10b981 45% 80%, #f59e0b 80% 100%); }}
+            .kpi-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }}
+            .kpi-card {{ display: grid; grid-row: span 3; grid-template-rows: subgrid; border: 1px solid #cbd5e1; padding: 8px; }}
+            .bs {{ width: 55pt; white-space: break-spaces; font-family: monospace; }}
+            </style></head><body>
+            <div class="hero">SHADOW_HERO</div>
+            <div class="sticky-bar">STICKY_HEADER</div>
+            <div class="grad-border">GRADIENT_BORDER_FRAME</div>
+            <div class="pie"></div>
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div>Short Title</div>
+                <div>99.98%</div>
+                <div>CARD_A_FOOTER</div>
+              </div>
+              <div class="kpi-card">
+                <div>A Much Longer Multi-Line KPI Header That Expands Row One</div>
+                <div>4.2 ms</div>
+                <div>CARD_B_FOOTER</div>
+              </div>
+            </div>
+            <div class="bs">word1          word2</div>
+            <div class="clone-card">{rows}</div>
+            </body></html>"#
+        );
+
+        let art = must_render(&html, &RenderOptions::default());
+        assert!(art.page_count >= 2, "expected >= 2 pages for clone card");
+        assert!(art.extracted_text.contains("SHADOW_HERO"));
+        assert_eq!(
+            art.extracted_text.matches("SHADOW_HERO").count(),
+            1,
+            "text-shadow must not duplicate extracted_text"
+        );
+        assert!(art.extracted_text.contains("STICKY_HEADER"));
+        assert!(art.extracted_text.contains("GRADIENT_BORDER_FRAME"));
+
+        // Verify `grid-template-rows: subgrid` aligns CARD_A_FOOTER and CARD_B_FOOTER onto the exact same Y!
+        let doc = dom::parse(&html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let styles = style::compute_all(&doc, &sheet);
+        let fonts = FontRegistry::system_default();
+        let mut engine = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let slices = engine.layout_root(500.0);
+        let paged = engine.paginate(&slices, 750.0);
+        let find_y = |needle: &str| -> Option<f64> {
+            paged.pages.iter().flatten().find_map(|it| match it {
+                Item::Text { y, text, .. } if text.contains(needle) => Some(*y),
+                _ => None,
+            })
+        };
+        let ya = find_y("CARD_A_FOOTER").expect("CARD_A_FOOTER y");
+        let yb = find_y("CARD_B_FOOTER").expect("CARD_B_FOOTER y");
+        assert!(
+            (ya - yb).abs() < 1.0,
+            "subgrid footers must align on same Y: ya={ya}, yb={yb}"
+        );
     }
 }

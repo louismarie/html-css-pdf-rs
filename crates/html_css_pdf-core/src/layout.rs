@@ -20,11 +20,12 @@ use crate::fonts::{Family, FontKey, FontStack};
 use crate::images::{self, DecodedImage};
 use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
-    Align, BackgroundRepeat, BackgroundSize, BorderStyle, BoxShadow, CaptionSide, Clear,
-    ClipCircleRadius, ClipPath, ComputedStyle, CssGradient, Direction, Display, Float,
-    GradientStop, GridLinePlacement, GridTrack, Justify, LineHeight, LinearDirection, ListStyle,
-    OverflowWrap, Position, PseudoStyles, RadialShape, RadialSize, TextAlign, TextTransform,
-    TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak, WritingMode,
+    Align, BackgroundRepeat, BackgroundSize, BorderStyle, BoxDecorationBreak, BoxShadow,
+    CaptionSide, Clear, ClipCircleRadius, ClipPath, ComputedStyle, CssGradient, Direction, Display,
+    Float, GradientStop, GridLinePlacement, GridTrack, Justify, LineHeight, LinearDirection,
+    ListStyle, OverflowWrap, Position, PseudoStyles, RadialShape, RadialSize, TextAlign,
+    TextShadow, TextTransform, TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak,
+    WritingMode,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -223,6 +224,19 @@ pub enum Item {
         text: String,
         letter_spacing: f64,
     },
+    /// Offset shadow pass for CSS `text-shadow` (ignored by plain `extracted_text`).
+    TextShadow {
+        x: f64,
+        y: f64,
+        font: FontKey,
+        fallbacks: [Option<Family>; 3],
+        size: f64,
+        color: Color,
+        alpha: f64,
+        blur: f64,
+        text: String,
+        letter_spacing: f64,
+    },
     /// Interactive PDF URI or internal anchor link annotation rectangle (y downwards, pt).
     Link {
         x: f64,
@@ -280,6 +294,7 @@ impl Item {
             | Item::BoxShadow { x, y, .. }
             | Item::PushClip { x, y, .. }
             | Item::Text { x, y, .. }
+            | Item::TextShadow { x, y, .. }
             | Item::Link { x, y, .. }
             | Item::FormField { x, y, .. } => {
                 *x += dx;
@@ -463,6 +478,10 @@ pub struct Deco {
     pub widths: [f64; 4],
     pub colors: [Color; 4],
     pub styles: [BorderStyle; 4],
+    pub border_image_gradient: Option<CssGradient>,
+    pub box_decoration_break: BoxDecorationBreak,
+    pub pad_top: f64,
+    pub pad_bottom: f64,
     pub radius: f64,
     pub radius_pct: Option<f64>,
     pub outline_width: f64,
@@ -635,7 +654,8 @@ fn apply_page_grayscale_filters(items: &mut Vec<Item>) {
                 | Item::RoundStroke { color, .. }
                 | Item::Line { color, .. }
                 | Item::Circle { color, .. }
-                | Item::Text { color, .. } => {
+                | Item::Text { color, .. }
+                | Item::TextShadow { color, .. } => {
                     *color = color.apply_grayscale(g);
                 }
                 Item::BoxShadow { shadow, .. } => {
@@ -999,7 +1019,159 @@ fn push_css_gradient(
                 stops: rg.stops.clone(),
             });
         }
+        CssGradient::Conic(cg) => {
+            if cg.stops.len() < 2 {
+                return;
+            }
+            let cx = x + cg.center_x.resolve_or(w, w * 0.5);
+            let cy = y + cg.center_y.resolve_or(h, h * 0.5);
+            let max_dx = (cx - x).abs().max((x + w - cx).abs());
+            let max_dy = (cy - y).abs().max((y + h - cy).abs());
+            let rad = max_dx.hypot(max_dy) * 1.15 + 2.0;
+
+            let sample_stop_at = |t: f64, from_right: bool| -> Color {
+                let first = cg.stops.first().map_or(Color::WHITE, |s| s.color);
+                let last = cg.stops.last().map_or(first, |s| s.color);
+                if t <= cg.stops.first().map_or(0.0, |s| s.pos) {
+                    return first;
+                }
+                if t >= cg.stops.last().map_or(1.0, |s| s.pos) {
+                    return last;
+                }
+                for pair in cg.stops.windows(2) {
+                    if let [a, b] = pair {
+                        let in_span = if from_right {
+                            t >= a.pos && t < b.pos
+                        } else {
+                            t > a.pos && t <= b.pos
+                        };
+                        if in_span {
+                            let d = b.pos - a.pos;
+                            if d <= 1e-6 {
+                                return if from_right { b.color } else { a.color };
+                            }
+                            let f = ((t - a.pos) / d).clamp(0.0, 1.0);
+                            return Color {
+                                r: a.color.r + (b.color.r - a.color.r) * f,
+                                g: a.color.g + (b.color.g - a.color.g) * f,
+                                b: a.color.b + (b.color.b - a.color.b) * f,
+                            };
+                        }
+                    }
+                }
+                last
+            };
+
+            let mut breaks: Vec<f64> = Vec::with_capacity(cg.stops.len() + 2);
+            breaks.push(0.0);
+            for s in &cg.stops {
+                breaks.push(s.pos.clamp(0.0, 1.0));
+            }
+            breaks.push(1.0);
+            breaks.sort_by(|a, b| a.total_cmp(b));
+            breaks.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+
+            let from_rad = cg.from_angle_deg.to_radians();
+            let two_pi = std::f64::consts::TAU;
+            out.push(Item::PushClip { x, y, w, h, r });
+            for pair in breaks.windows(2) {
+                if let [t0, t1] = *pair {
+                    let span = t1 - t0;
+                    if span <= 1e-6 {
+                        continue;
+                    }
+                    let c0 = sample_stop_at(t0, true);
+                    let c1 = sample_stop_at(t1, false);
+                    let is_solid = (c0.r - c1.r).abs() < 1e-3
+                        && (c0.g - c1.g).abs() < 1e-3
+                        && (c0.b - c1.b).abs() < 1e-3;
+                    let step_turn = if is_solid { 1.0 / 24.0 } else { 1.0 / 240.0 };
+                    let steps = ((span / step_turn).ceil() as usize).clamp(1, 360);
+                    for s_i in 0..steps {
+                        let a_t = t0 + span * (s_i as f64) / (steps as f64);
+                        let b_t = t0 + span * ((s_i + 1) as f64) / (steps as f64);
+                        let mid_t = (a_t + b_t) * 0.5;
+                        let col = if is_solid {
+                            c0
+                        } else {
+                            let f = ((mid_t - t0) / span).clamp(0.0, 1.0);
+                            Color {
+                                r: c0.r + (c1.r - c0.r) * f,
+                                g: c0.g + (c1.g - c0.g) * f,
+                                b: c0.b + (c1.b - c0.b) * f,
+                            }
+                        };
+                        let ang0 = from_rad + a_t * two_pi;
+                        let overlap = if b_t < t1 - 1e-6 { 0.002 } else { 0.0 };
+                        let ang1 = from_rad + b_t * two_pi + overlap;
+                        let x1 = cx + rad * ang0.sin();
+                        let y1 = cy - rad * ang0.cos();
+                        let x2 = cx + rad * ang1.sin();
+                        let y2 = cy - rad * ang1.cos();
+                        out.push(Item::Path {
+                            ops: vec![
+                                PathOp::MoveTo(cx, cy),
+                                PathOp::LineTo(x1, y1),
+                                PathOp::LineTo(x2, y2),
+                                PathOp::Close,
+                            ],
+                            fill: Some(col),
+                            fill_opacity: 1.0,
+                            fill_gradient: None,
+                            fill_even_odd: false,
+                            stroke: None,
+                            clip: None,
+                        });
+                    }
+                }
+            }
+            out.push(Item::PopState);
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_border_image_gradient(
+    out: &mut Vec<Item>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    widths: [f64; 4],
+    sides: [bool; 4],
+    grad: &CssGradient,
+) {
+    let bt = if sides[0] { widths[0].max(0.0) } else { 0.0 };
+    let br = if sides[1] { widths[1].max(0.0) } else { 0.0 };
+    let bb = if sides[2] { widths[2].max(0.0) } else { 0.0 };
+    let bl = if sides[3] { widths[3].max(0.0) } else { 0.0 };
+    if w <= 0.0 || h <= 0.0 || (bt + br + bb + bl) <= 1e-4 {
+        return;
+    }
+    let mut ops = vec![
+        PathOp::MoveTo(x, y),
+        PathOp::LineTo(x + w, y),
+        PathOp::LineTo(x + w, y + h),
+        PathOp::LineTo(x, y + h),
+        PathOp::Close,
+    ];
+    let ix = x + bl;
+    let iy = y + bt;
+    let iw = (w - bl - br).max(0.0);
+    let ih = (h - bt - bb).max(0.0);
+    if iw > 0.0 && ih > 0.0 {
+        ops.push(PathOp::MoveTo(ix, iy));
+        ops.push(PathOp::LineTo(ix + iw, iy));
+        ops.push(PathOp::LineTo(ix + iw, iy + ih));
+        ops.push(PathOp::LineTo(ix, iy + ih));
+        ops.push(PathOp::Close);
+    }
+    out.push(Item::PushPathClip {
+        ops,
+        even_odd: true,
+    });
+    push_css_gradient(out, x, y, w, h, 0.0, grad);
+    out.push(Item::PopState);
 }
 
 // ---------------------------------------------------------------- Flow
@@ -1279,13 +1451,18 @@ impl<'a> Pager<'a> {
     fn new_page_with_name(&mut self, name: Option<String>) {
         let next_idx = self.pages.len();
         let next_h = self.height_for(next_idx, name.as_deref());
+        let (clone_top, _) = self.clone_reserves();
         self.pages.push(Vec::new());
         self.page_names.push(name.clone());
         self.page_heights.push(next_h);
         self.page_strings.push(self.active_strings.clone());
         self.current_page_name = name;
         self.page_h = next_h;
-        self.y = 0.0;
+        self.y = if clone_top > 0.0 && clone_top < next_h {
+            clone_top
+        } else {
+            0.0
+        };
         self.placed = false;
         self.after_forced = false;
     }
@@ -1311,6 +1488,20 @@ impl<'a> Pager<'a> {
         }
     }
 
+    fn clone_reserves(&self) -> (f64, f64) {
+        let mut top = 0.0;
+        let mut bottom = 0.0;
+        for &d in self.open.keys() {
+            if let Some(deco) = self.decos.get(d) {
+                if deco.box_decoration_break == BoxDecorationBreak::Clone {
+                    top += deco.widths[0] + deco.pad_top;
+                    bottom += deco.widths[2] + deco.pad_bottom;
+                }
+            }
+        }
+        (top, bottom)
+    }
+
     fn place_content(&mut self, h: f64, items: &[Item], table: Option<usize>, allow_header: bool) {
         let footer_reserve = if allow_header {
             table
@@ -1319,7 +1510,8 @@ impl<'a> Pager<'a> {
         } else {
             0.0
         };
-        if self.placed && self.y + h + footer_reserve > self.page_h + EPS {
+        let (_, clone_bottom_reserve) = self.clone_reserves();
+        if self.placed && self.y + h + footer_reserve + clone_bottom_reserve > self.page_h + EPS {
             if allow_header {
                 if let Some(t) = table {
                     if let Some((_, ftr)) = self.footers.get(&t) {
@@ -1457,6 +1649,7 @@ impl<'a> Pager<'a> {
             None => vec![(i32::MAX, 2, self.next_seq(), 3)],
         };
 
+        let is_clone = deco.box_decoration_break == BoxDecorationBreak::Clone;
         for p in p0..=p1 {
             let ph = self.page_heights.get(p).copied().unwrap_or(self.page_h);
             let raw_top = if p == p0 { y0 } else { 0.0 };
@@ -1464,7 +1657,7 @@ impl<'a> Pager<'a> {
             let top = raw_top + deco.rel_dy;
             let bottom = raw_bottom + deco.rel_dy;
             let h = (bottom - top).max(0.0);
-            let r = if p0 == p1 {
+            let r = if p0 == p1 || is_clone {
                 match deco.radius_pct {
                     Some(pct) => (deco.w.min(h) * pct / 100.0)
                         .min(deco.w.min(h) * 0.5)
@@ -1474,6 +1667,7 @@ impl<'a> Pager<'a> {
             } else {
                 0.0
             };
+            let sides_mask = [p == p0 || is_clone, true, p == p1 || is_clone, true];
             let mut start_items = Vec::new();
             let mut end_items = Vec::new();
 
@@ -1666,8 +1860,8 @@ impl<'a> Pager<'a> {
 
             // Inset box-shadows paint over the background inside the padding box.
             if h > 0.0 && deco.w > 0.0 {
-                let bt = if p == p0 { deco.widths[0] } else { 0.0 };
-                let bb = if p == p1 { deco.widths[2] } else { 0.0 };
+                let bt = if sides_mask[0] { deco.widths[0] } else { 0.0 };
+                let bb = if sides_mask[2] { deco.widths[2] } else { 0.0 };
                 let bl = deco.widths[3];
                 let br = deco.widths[1];
                 let pw = (deco.w - bl - br).max(0.0);
@@ -1691,8 +1885,8 @@ impl<'a> Pager<'a> {
 
             let clip_active = needs_clip && h > 0.0;
             if clip_active {
-                let bt = if p == p0 { deco.widths[0] } else { 0.0 };
-                let bb = if p == p1 { deco.widths[2] } else { 0.0 };
+                let bt = if sides_mask[0] { deco.widths[0] } else { 0.0 };
+                let bb = if sides_mask[2] { deco.widths[2] } else { 0.0 };
                 let bl = deco.widths[3];
                 let br = deco.widths[1];
                 let cx = deco.x + bl;
@@ -1708,17 +1902,41 @@ impl<'a> Pager<'a> {
                     r: cr,
                 });
                 end_items.push(Item::PopState);
-                push_borders(
-                    &mut end_items,
+                if let Some(ref bgrad) = deco.border_image_gradient {
+                    push_border_image_gradient(
+                        &mut end_items,
+                        deco.x,
+                        top,
+                        deco.w,
+                        h,
+                        deco.widths,
+                        sides_mask,
+                        bgrad,
+                    );
+                } else {
+                    push_borders(
+                        &mut end_items,
+                        deco.x,
+                        top,
+                        deco.w,
+                        h,
+                        deco.widths,
+                        deco.colors,
+                        deco.styles,
+                        r,
+                        sides_mask,
+                    );
+                }
+            } else if let Some(ref bgrad) = deco.border_image_gradient {
+                push_border_image_gradient(
+                    &mut start_items,
                     deco.x,
                     top,
                     deco.w,
                     h,
                     deco.widths,
-                    deco.colors,
-                    deco.styles,
-                    r,
-                    [p == p0, true, p == p1, true],
+                    sides_mask,
+                    bgrad,
                 );
             } else {
                 push_borders(
@@ -1731,7 +1949,7 @@ impl<'a> Pager<'a> {
                     deco.colors,
                     deco.styles,
                     r,
-                    [p == p0, true, p == p1, true],
+                    sides_mask,
                 );
             }
 
@@ -1757,7 +1975,7 @@ impl<'a> Pager<'a> {
                     [deco.outline_color; 4],
                     [deco.outline_style; 4],
                     or,
-                    [p == p0, true, p == p1, true],
+                    sides_mask,
                 );
             }
 
@@ -1914,7 +2132,11 @@ impl<'a> Pager<'a> {
                         self.ensure_page_name();
                     }
                     let g = glue.get(i).copied().unwrap_or(0.0);
-                    if self.placed && self.y + g > self.page_h + EPS && g <= self.page_h {
+                    let (_, clone_bot) = self.clone_reserves();
+                    if self.placed
+                        && self.y + g + clone_bot > self.page_h + EPS
+                        && g + clone_bot <= self.page_h
+                    {
                         self.new_page();
                     }
                     let open_seq = self.next_seq();
@@ -2068,6 +2290,8 @@ struct RunStyle {
     break_word: bool,
     break_all: bool,
     min_break_chars: bool,
+    break_spaces: bool,
+    text_shadows: Vec<TextShadow>,
     href: Option<String>,
 }
 
@@ -2100,6 +2324,14 @@ impl RunStyle {
             wraps && (s.overflow_wrap != OverflowWrap::Normal || s.word_break != WordBreak::Normal);
         let min_break_chars = wraps
             && (s.overflow_wrap == OverflowWrap::Anywhere || s.word_break == WordBreak::BreakAll);
+        let text_shadows = s
+            .text_shadows
+            .iter()
+            .map(|sh| TextShadow {
+                color: sh.color.apply_grayscale(s.own_grayscale),
+                ..sh.clone()
+            })
+            .collect();
         RunStyle {
             font: s.font(),
             fallbacks: s.family_fallbacks,
@@ -2120,6 +2352,8 @@ impl RunStyle {
             break_word,
             break_all,
             min_break_chars,
+            break_spaces: s.white_space.preserves_trailing_spaces(),
+            text_shadows,
             href,
         }
     }
@@ -2622,6 +2856,17 @@ fn distribute_columns_fixed(
 
 // ---------------------------------------------------------------- engine
 
+/// Parent grid track metrics inherited by nested `grid-template-columns: subgrid`
+/// and `grid-template-rows: subgrid` containers.
+#[derive(Debug, Clone)]
+struct SubgridContext {
+    col_widths: Vec<f64>,
+    col_gap: f64,
+    row_tracks: Vec<GridTrack>,
+    row_heights: Option<Vec<f64>>,
+    row_gap: f64,
+}
+
 pub struct LayoutEngine<'a> {
     doc: &'a Document,
     styles: &'a [ComputedStyle],
@@ -2661,6 +2906,8 @@ pub struct LayoutEngine<'a> {
     parent_content_h: Option<f64>,
     /// `true` while laying out children inside a `writing-mode: vertical-*` local coordinate frame.
     in_vertical: bool,
+    /// Optional parent grid track context for CSS Grid Level 2 `subgrid`.
+    subgrid_ctx: Option<SubgridContext>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -2729,6 +2976,7 @@ impl<'a> LayoutEngine<'a> {
             uncleared_float_r: 0.0,
             parent_content_h: None,
             in_vertical: false,
+            subgrid_ctx: None,
         }
     }
 
@@ -4017,6 +4265,7 @@ impl<'a> LayoutEngine<'a> {
         };
         let has_effects = eff_grad.is_some()
             || bg_image.is_some()
+            || s.border_image_gradient.is_some()
             || has_outline
             || !s.box_shadows.is_empty()
             || !s.transform.is_empty()
@@ -4043,6 +4292,14 @@ impl<'a> LayoutEngine<'a> {
             widths: if visible { s.border_width } else { [0.0; 4] },
             colors: s.border_color,
             styles: s.border_style,
+            border_image_gradient: if visible {
+                s.border_image_gradient.clone()
+            } else {
+                None
+            },
+            box_decoration_break: s.box_decoration_break,
+            pad_top: s.padding_side(0, w),
+            pad_bottom: s.padding_side(2, w),
             radius: s.border_radius,
             radius_pct: s.border_radius_pct,
             outline_width: if visible { s.outline_width } else { 0.0 },
@@ -6173,8 +6430,18 @@ impl<'a> LayoutEngine<'a> {
                 last_break = None;
                 continue;
             }
+            let is_break_space = matches!(
+                p,
+                Piece::Space {
+                    st,
+                    breakable: true,
+                    collapsible: false,
+                    ..
+                } if inl.runs.get(st).is_some_and(|r| r.break_spaces)
+            );
             let pw = inl.piece_width(&p);
-            let is_content = matches!(p, Piece::Word { .. } | Piece::Atomic { .. });
+            let is_content =
+                matches!(p, Piece::Word { .. } | Piece::Atomic { .. }) || is_break_space;
             let breakable = matches!(
                 p,
                 Piece::Space {
@@ -6465,6 +6732,20 @@ impl<'a> LayoutEngine<'a> {
                         if let Some(rs) = inl.runs.get(st) {
                             let t = text.trim_end().to_string();
                             if rs.visible && !t.is_empty() {
+                                for sh in rs.text_shadows.iter().rev() {
+                                    fg.push(Item::TextShadow {
+                                        x: sx + sh.offset_x,
+                                        y: baseline + rs.shift + sh.offset_y,
+                                        font: rs.font,
+                                        fallbacks: rs.fallbacks,
+                                        size: rs.size,
+                                        color: sh.color,
+                                        alpha: sh.alpha,
+                                        blur: sh.blur,
+                                        text: t.clone(),
+                                        letter_spacing: rs.letter_spacing,
+                                    });
+                                }
                                 fg.push(Item::Text {
                                     x: sx,
                                     y: baseline + rs.shift,
@@ -7145,8 +7426,17 @@ impl<'a> LayoutEngine<'a> {
         // CSS Grid & Flexbox `order` (stable sort preserving DOM order on ties).
         items.sort_by_key(|(el, _)| el.map_or(0, |e| self.style(e).order));
 
-        let col_gap = s.column_gap;
-        let row_gap = s.row_gap;
+        let parent_sub = self.subgrid_ctx.take();
+        let col_gap = if s.grid_subgrid_cols && !s.column_gap_specified {
+            parent_sub.as_ref().map_or(s.column_gap, |ps| ps.col_gap)
+        } else {
+            s.column_gap
+        };
+        let row_gap = if s.grid_subgrid_rows && !s.row_gap_specified {
+            parent_sub.as_ref().map_or(s.row_gap, |ps| ps.row_gap)
+        } else {
+            s.row_gap
+        };
 
         fn grid_track_fixed_min(tr: &GridTrack, container: f64) -> Option<f64> {
             match tr {
@@ -7159,52 +7449,114 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
-        // Expand `repeat(auto-fit, ...)` and `repeat(auto-fill, ...)` column tracks.
+        // Expand `repeat(auto-fit, ...)` and `repeat(auto-fill, ...)` column tracks,
+        // or inherit resolved parent column tracks when `grid-template-columns: subgrid`.
         let mut tracks: Vec<GridTrack> = Vec::new();
         let mut is_auto_fit: Vec<bool> = Vec::new();
-        let mut non_repeat_fixed = 0.0f64;
-        let mut non_repeat_count = 0usize;
-        for tr in &s.grid_template_columns {
-            if !matches!(tr, GridTrack::AutoRepeat { .. }) {
-                non_repeat_count += 1;
-                non_repeat_fixed += grid_track_fixed_min(tr, w).unwrap_or(0.0);
-            }
-        }
-        for tr in &s.grid_template_columns {
-            if let GridTrack::AutoRepeat {
-                fit,
-                tracks: pattern,
-            } = tr
-            {
-                if pattern.is_empty() {
-                    continue;
-                }
-                let pat_min: f64 = pattern
-                    .iter()
-                    .map(|p| grid_track_fixed_min(p, w).unwrap_or(0.0))
-                    .sum::<f64>()
-                    + col_gap * pattern.len().saturating_sub(1) as f64;
-                let rem_w = (w - non_repeat_fixed - col_gap * non_repeat_count as f64).max(0.0);
-                let reps = if pat_min > EPS {
-                    ((rem_w + col_gap) / (pat_min + col_gap)).floor() as usize
-                } else {
-                    1
-                }
-                .clamp(1, 64);
-                for _ in 0..reps {
-                    for pt in pattern {
-                        if tracks.len() >= 128 {
-                            break;
+        if s.grid_subgrid_cols {
+            if let Some(ref ps) = parent_sub {
+                if !ps.col_widths.is_empty() {
+                    let adj_l = s.padding_side(3, w) + s.bw(3);
+                    let adj_r = s.padding_side(1, w) + s.bw(1);
+                    let n = ps.col_widths.len();
+                    for (idx, &cw) in ps.col_widths.iter().enumerate() {
+                        let mut tw = cw;
+                        if idx == 0 {
+                            tw = (tw - adj_l).max(0.0);
                         }
-                        tracks.push(pt.clone());
-                        is_auto_fit.push(*fit);
+                        if idx + 1 == n {
+                            tw = (tw - adj_r).max(0.0);
+                        }
+                        tracks.push(GridTrack::Pt(tw));
+                        is_auto_fit.push(false);
                     }
                 }
-            } else if tracks.len() < 128 {
-                tracks.push(tr.clone());
-                is_auto_fit.push(false);
             }
         }
+        if tracks.is_empty() {
+            let mut non_repeat_fixed = 0.0f64;
+            let mut non_repeat_count = 0usize;
+            for tr in &s.grid_template_columns {
+                if !matches!(tr, GridTrack::AutoRepeat { .. }) {
+                    non_repeat_count += 1;
+                    non_repeat_fixed += grid_track_fixed_min(tr, w).unwrap_or(0.0);
+                }
+            }
+            for tr in &s.grid_template_columns {
+                if let GridTrack::AutoRepeat {
+                    fit,
+                    tracks: pattern,
+                } = tr
+                {
+                    if pattern.is_empty() {
+                        continue;
+                    }
+                    let pat_min: f64 = pattern
+                        .iter()
+                        .map(|p| grid_track_fixed_min(p, w).unwrap_or(0.0))
+                        .sum::<f64>()
+                        + col_gap * pattern.len().saturating_sub(1) as f64;
+                    let rem_w = (w - non_repeat_fixed - col_gap * non_repeat_count as f64).max(0.0);
+                    let reps = if pat_min > EPS {
+                        ((rem_w + col_gap) / (pat_min + col_gap)).floor() as usize
+                    } else {
+                        1
+                    }
+                    .clamp(1, 64);
+                    for _ in 0..reps {
+                        for pt in pattern {
+                            if tracks.len() >= 128 {
+                                break;
+                            }
+                            tracks.push(pt.clone());
+                            is_auto_fit.push(*fit);
+                        }
+                    }
+                } else if tracks.len() < 128 {
+                    tracks.push(tr.clone());
+                    is_auto_fit.push(false);
+                }
+            }
+        }
+
+        let inherited_row_tracks: Option<Vec<GridTrack>> = if s.grid_subgrid_rows {
+            parent_sub.as_ref().and_then(|ps| {
+                if let Some(ref rh) = ps.row_heights {
+                    let adj_t = s.padding_side(0, w) + s.bw(0);
+                    let adj_b = s.padding_side(2, w) + s.bw(2);
+                    let gap_delta = (ps.row_gap - row_gap) * 0.5;
+                    let n = rh.len();
+                    Some(
+                        rh.iter()
+                            .enumerate()
+                            .map(|(idx, &h)| {
+                                let mut hh = h;
+                                if idx == 0 {
+                                    hh -= adj_t;
+                                } else {
+                                    hh += gap_delta;
+                                }
+                                if idx + 1 == n {
+                                    hh -= adj_b;
+                                } else {
+                                    hh += gap_delta;
+                                }
+                                GridTrack::Pt(hh.max(0.0))
+                            })
+                            .collect(),
+                    )
+                } else if !ps.row_tracks.is_empty() {
+                    Some(ps.row_tracks.clone())
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let effective_row_tracks: &[GridTrack] = inherited_row_tracks
+            .as_deref()
+            .unwrap_or(&s.grid_template_rows);
 
         // Build named areas map: name -> (row0, row_span, col0, col_span).
         let mut area_bounds: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
@@ -7240,8 +7592,7 @@ impl<'a> LayoutEngine<'a> {
             is_auto_fit.extend(std::iter::repeat_n(false, extra));
         }
         let explicit_ncols = tracks.len().max(1);
-        let explicit_nrows = s
-            .grid_template_rows
+        let explicit_nrows = effective_row_tracks
             .len()
             .max(s.grid_template_areas.len())
             .max(1);
@@ -7749,6 +8100,8 @@ impl<'a> LayoutEngine<'a> {
         struct LaidGridItem {
             row: usize,
             row_span: usize,
+            col: usize,
+            col_span: usize,
             x: f64,
             bw: f64,
             mt: f64,
@@ -7759,10 +8112,11 @@ impl<'a> LayoutEngine<'a> {
             h: f64,
             align: Align,
             auto_h: bool,
+            is_row_subgrid: bool,
+            sub_row_heights: Vec<f64>,
         }
         let mut laid_all: Vec<LaidGridItem> = Vec::with_capacity(placed.len());
-        let mut nrows = s
-            .grid_template_rows
+        let mut nrows = effective_row_tracks
             .len()
             .max(s.grid_template_areas.len())
             .max(1);
@@ -7834,10 +8188,104 @@ impl<'a> LayoutEngine<'a> {
                 }
                 None => (cell_x, cell_w, 0.0, 0.0, s.align_items, true),
             };
+            let child_col_widths: Vec<f64> = col_w.get(p.col..end_c).unwrap_or(&[]).to_vec();
+            let child_row_tracks: Vec<GridTrack> = (p.row..(p.row + p.row_span))
+                .map(|r| {
+                    effective_row_tracks
+                        .get(r)
+                        .cloned()
+                        .or_else(|| s.grid_auto_rows.clone())
+                        .unwrap_or(GridTrack::Auto)
+                })
+                .collect();
+            let is_row_subgrid = p.el.is_some_and(|e| {
+                let cs = self.style(e);
+                cs.display == Display::Grid && cs.grid_subgrid_rows && p.row_span >= 2
+            });
+            let mut sub_row_heights = Vec::new();
+            if is_row_subgrid {
+                if let Some(e) = p.el {
+                    let cs = self.style(e);
+                    let inner_x = ix + cs.bw(3) + cs.padding_side(3, bw);
+                    let inner_w = (bw
+                        - cs.bw(1)
+                        - cs.bw(3)
+                        - cs.padding_side(1, bw)
+                        - cs.padding_side(3, bw))
+                    .max(0.0);
+                    let sub_kids: Vec<NodeId> = self
+                        .doc
+                        .children(e)
+                        .iter()
+                        .copied()
+                        .filter(|&c| {
+                            self.doc.element_name(c).is_some()
+                                && self.display(c) != Display::None
+                                && !self.is_out_of_flow(c)
+                        })
+                        .collect();
+                    let sub_ncols = if cs.grid_subgrid_cols {
+                        child_col_widths.len().max(1)
+                    } else {
+                        cs.grid_template_columns.len().max(1)
+                    };
+                    let mut sub_h = vec![0.0f64; p.row_span];
+                    for (k_idx, kid) in sub_kids.iter().enumerate() {
+                        let r_slot = k_idx / sub_ncols;
+                        if r_slot >= p.row_span {
+                            break;
+                        }
+                        let col_slot = k_idx % sub_ncols;
+                        let kw = if cs.grid_subgrid_cols {
+                            child_col_widths.get(col_slot).copied().unwrap_or(inner_w)
+                        } else {
+                            (inner_w - cs.column_gap * sub_ncols.saturating_sub(1) as f64).max(0.0)
+                                / sub_ncols as f64
+                        };
+                        let (_, kh) = self.layout_flex_item(e, Some(*kid), &[], inner_x, kw, None);
+                        if let Some(slot) = sub_h.get_mut(r_slot) {
+                            *slot = slot.max(kh);
+                        }
+                    }
+                    let top_extra = cs.bw(0) + cs.padding_side(0, bw) + mt;
+                    let bot_extra = cs.bw(2) + cs.padding_side(2, bw) + mb;
+                    let sub_rg = if cs.row_gap_specified {
+                        cs.row_gap
+                    } else {
+                        row_gap
+                    };
+                    let gap_delta = (row_gap - sub_rg) * 0.5;
+                    let n_sub = sub_h.len();
+                    for (idx, slot) in sub_h.iter_mut().enumerate() {
+                        if idx == 0 {
+                            *slot += top_extra;
+                        } else {
+                            *slot -= gap_delta;
+                        }
+                        if idx + 1 == n_sub {
+                            *slot += bot_extra;
+                        } else {
+                            *slot -= gap_delta;
+                        }
+                        *slot = slot.max(0.0);
+                    }
+                    sub_row_heights = sub_h;
+                }
+            }
+            self.subgrid_ctx = Some(SubgridContext {
+                col_widths: child_col_widths,
+                col_gap,
+                row_tracks: child_row_tracks,
+                row_heights: None,
+                row_gap,
+            });
             let (items, h) = self.layout_flex_item(node, p.el, &p.texts, ix, bw, None);
+            self.subgrid_ctx = None;
             laid_all.push(LaidGridItem {
                 row: p.row,
                 row_span: p.row_span,
+                col: p.col,
+                col_span: p.col_span,
                 x: ix,
                 bw,
                 mt,
@@ -7848,10 +8296,13 @@ impl<'a> LayoutEngine<'a> {
                 h,
                 align,
                 auto_h,
+                is_row_subgrid,
+                sub_row_heights,
             });
         }
 
-        // Resolve row track heights (explicit `grid-template-rows`, `grid-auto-rows`, single-row, multi-row spans).
+        // Resolve row track heights (explicit `grid-template-rows`, inherited `subgrid` rows,
+        // `grid-auto-rows`, single-row, multi-row spans, and subgrid child track contributions).
         let container_h = match s.height {
             Len::Pt(h) => Some(if s.border_box {
                 (h - s.bw(0) - s.bw(2) - s.padding_side(0, w) - s.padding_side(2, w)).max(0.0)
@@ -7864,7 +8315,7 @@ impl<'a> LayoutEngine<'a> {
         let mut row_fixed = vec![false; nrows];
         let mut row_fr = vec![0.0f64; nrows];
         for r in 0..nrows {
-            let tr = s.grid_template_rows.get(r).or(s.grid_auto_rows.as_ref());
+            let tr = effective_row_tracks.get(r).or(s.grid_auto_rows.as_ref());
             if let Some(tr) = tr {
                 match tr {
                     GridTrack::Pt(pt) => {
@@ -7907,7 +8358,16 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         for it in &laid_all {
-            if it.row_span == 1 && !row_fixed.get(it.row).copied().unwrap_or(false) {
+            if it.is_row_subgrid && !it.sub_row_heights.is_empty() {
+                for (k, &sh) in it.sub_row_heights.iter().enumerate() {
+                    let r = it.row + k;
+                    if !row_fixed.get(r).copied().unwrap_or(false) {
+                        if let Some(slot) = row_h.get_mut(r) {
+                            *slot = slot.max(sh);
+                        }
+                    }
+                }
+            } else if it.row_span == 1 && !row_fixed.get(it.row).copied().unwrap_or(false) {
                 if let Some(slot) = row_h.get_mut(it.row) {
                     *slot = slot.max(it.h);
                 }
@@ -8001,18 +8461,41 @@ impl<'a> LayoutEngine<'a> {
                 let r_end = (it.row + it.row_span).min(b_end);
                 let cell_h: f64 = row_h.get(it.row..r_end).unwrap_or(&[]).iter().sum::<f64>()
                     + row_gap * (r_end.saturating_sub(it.row).saturating_sub(1)) as f64;
-                let (items, h) = if it.align == Align::Stretch && it.auto_h && it.h + EPS < cell_h {
+                let needs_relayout = it.is_row_subgrid
+                    || (it.align == Align::Stretch && it.auto_h && it.h + EPS < cell_h);
+                let (items, h) = if needs_relayout {
                     match it.el {
                         Some(_) => {
-                            let target_bb = (cell_h - it.mt - it.mb).max(0.0);
-                            self.layout_flex_item(
-                                node,
-                                it.el,
-                                &it.texts,
-                                it.x,
-                                it.bw,
-                                Some(target_bb),
-                            )
+                            let end_c = (it.col + it.col_span).min(ncols);
+                            let child_col_widths: Vec<f64> =
+                                col_w.get(it.col..end_c).unwrap_or(&[]).to_vec();
+                            let child_row_heights: Vec<f64> =
+                                row_h.get(it.row..r_end).unwrap_or(&[]).to_vec();
+                            let child_row_tracks: Vec<GridTrack> = (it.row..r_end)
+                                .map(|r| {
+                                    effective_row_tracks
+                                        .get(r)
+                                        .cloned()
+                                        .or_else(|| s.grid_auto_rows.clone())
+                                        .unwrap_or(GridTrack::Auto)
+                                })
+                                .collect();
+                            self.subgrid_ctx = Some(SubgridContext {
+                                col_widths: child_col_widths,
+                                col_gap,
+                                row_tracks: child_row_tracks,
+                                row_heights: Some(child_row_heights),
+                                row_gap,
+                            });
+                            let target_bb = if it.align == Align::Stretch && it.auto_h {
+                                Some((cell_h - it.mt - it.mb).max(0.0))
+                            } else {
+                                None
+                            };
+                            let res = self
+                                .layout_flex_item(node, it.el, &it.texts, it.x, it.bw, target_bb);
+                            self.subgrid_ctx = None;
+                            res
                         }
                         None => (it.items.clone(), it.h),
                     }

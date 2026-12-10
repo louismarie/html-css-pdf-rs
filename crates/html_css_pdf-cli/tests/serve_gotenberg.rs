@@ -6,7 +6,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use html_css_pdf_core::{inspect_pdf, render_html_to_pdf, RenderOptions};
+use html_css_pdf_core::{
+    build_cii_xml, extract_embedded_file, inspect_pdf, md5_hex, render_html_to_pdf,
+    validate_facturx_pdf, FacturXInvoiceData, FacturXLineItem, FacturXProfile, RenderOptions,
+};
 
 fn free_port() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -749,6 +752,207 @@ fn cli_render_merge_and_gotenberg_serve_iso32000_encryption_poppler_live() {
         assert!(h_txt.status.success());
         assert!(String::from_utf8_lossy(&h_txt.stderr).trim().is_empty());
         assert!(String::from_utf8_lossy(&h_txt.stdout).contains("Clara Lindqvist"));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_render_and_gotenberg_serve_facturx_pdfa3b_poppler_and_roundtrip() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let port = free_port();
+    let tmp = std::env::temp_dir().join(format!("html_css_pdf_facturx_test_{port}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+    let html_path = tmp.join("invoice.html");
+    let xml_path = tmp.join("factur-x.xml");
+    let cli_pdf = tmp.join("facturx_cli.pdf");
+    let http_pdf = tmp.join("facturx_http.pdf");
+
+    let html = r#"<!doctype html><html><head><meta charset="utf-8"><title>Facture EN 16931 #FX-2026-100</title>
+        <style>@page { size: A4; margin: 14mm; } body { font-family: Helvetica, Arial, sans-serif; }</style>
+        </head><body><h1>Facture #FX-2026-100</h1><p>Total TTC : 2 400,00 €</p></body></html>"#;
+    let xml = build_cii_xml(&FacturXInvoiceData {
+        profile: FacturXProfile::En16931,
+        invoice_id: "FX-2026-100".to_string(),
+        issue_date_yyyymmdd: "20260415".to_string(),
+        currency: "EUR".to_string(),
+        seller_name: "Atelier Lumière SAS".to_string(),
+        seller_vat_id: "FR82450123987".to_string(),
+        seller_country: "FR".to_string(),
+        buyer_name: "Nordwerk GmbH".to_string(),
+        buyer_country: "DE".to_string(),
+        tax_basis_total: 2000.0,
+        tax_total: 400.0,
+        grand_total: 2400.0,
+        due_payable: 2400.0,
+        lines: vec![FacturXLineItem {
+            id: "1".to_string(),
+            name: "Annual Cloud License".to_string(),
+            quantity: 1.0,
+            unit_code: "C62".to_string(),
+            unit_price: 2000.0,
+            vat_rate: 20.0,
+            line_total: 2000.0,
+        }],
+    });
+    std::fs::write(&html_path, html).expect("write html");
+    std::fs::write(&xml_path, &xml).expect("write xml");
+
+    // 1. CLI `--facturx-xml` + `--facturx-profile EN16931`
+    let out = Command::new(bin)
+        .args([
+            "render",
+            html_path.to_str().expect("utf8"),
+            "-o",
+            cli_pdf.to_str().expect("utf8"),
+            "--facturx-xml",
+            xml_path.to_str().expect("utf8"),
+            "--facturx-profile",
+            "EN16931",
+        ])
+        .output()
+        .expect("run cli facturx");
+    assert!(
+        out.status.success(),
+        "cli facturx failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cli_bytes = std::fs::read(&cli_pdf).expect("read cli pdf");
+    let rep = validate_facturx_pdf(&cli_bytes).expect("validate cli facturx pdf");
+    assert_eq!(rep.profile, FacturXProfile::En16931);
+    assert_eq!(rep.md5_hex, md5_hex(xml.as_bytes()));
+    assert_eq!(
+        extract_embedded_file(&cli_bytes, "factur-x.xml").expect("extract xml"),
+        xml.as_bytes()
+    );
+
+    // Inspect CLI output prints Factur-X metadata
+    let insp = Command::new(bin)
+        .args(["inspect", cli_pdf.to_str().expect("utf8")])
+        .output()
+        .expect("inspect cli");
+    assert!(insp.status.success());
+    let insp_out = String::from_utf8_lossy(&insp.stdout);
+    assert!(
+        insp_out.contains("Factur-X:   yes (profile=EN 16931)"),
+        "{insp_out}"
+    );
+
+    // 2. Gotenberg `POST /forms/chromium/convert/html` with `facturxXml`, `facturxProfile=EXTENDED`, `pdfa=PDF/A-3b`
+    let mut child = Command::new(bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve for facturx");
+
+    let mut ready = false;
+    for _ in 0..80 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = Vec::new();
+            if s.read_to_end(&mut buf).is_ok()
+                && String::from_utf8_lossy(&buf).contains(r#"{"status":"up"}"#)
+            {
+                ready = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(ready, "serve binary failed to become healthy");
+
+    let boundary = "----GotenbergFacturXBoundary123";
+    let mut mp_body: Vec<u8> = Vec::new();
+    mp_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    mp_body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\nContent-Type: text/html\r\n\r\n",
+    );
+    mp_body.extend_from_slice(html.as_bytes());
+    mp_body.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    mp_body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"facturxXml\"; filename=\"factur-x.xml\"\r\nContent-Type: text/xml\r\n\r\n",
+    );
+    mp_body.extend_from_slice(xml.as_bytes());
+    mp_body.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    mp_body.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"facturxProfile\"\r\n\r\nEXTENDED",
+    );
+    mp_body.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    mp_body.extend_from_slice(b"Content-Disposition: form-data; name=\"pdfa\"\r\n\r\nPDF/A-3b");
+    mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("connect serve");
+    let req_head = format!(
+        "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        mp_body.len()
+    );
+    conn.write_all(req_head.as_bytes()).expect("write head");
+    conn.write_all(&mp_body).expect("write body");
+    let mut resp = Vec::new();
+    conn.read_to_end(&mut resp).expect("read resp");
+    let sep = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("http header sep");
+    let head = String::from_utf8_lossy(&resp[..sep]);
+    assert!(head.contains("200 OK"), "unexpected status: {head}");
+    let http_bytes = &resp[sep + 4..];
+    std::fs::write(&http_pdf, http_bytes).expect("write http pdf");
+
+    let http_rep = validate_facturx_pdf(http_bytes).expect("validate http facturx pdf");
+    assert_eq!(http_rep.profile, FacturXProfile::Extended);
+    assert_eq!(
+        extract_embedded_file(http_bytes, "factur-x.xml").expect("extract http xml"),
+        xml.as_bytes()
+    );
+
+    // 3. Poppler zero-stderr (`pdfinfo`, `pdftotext`, `pdfdetach`) on both CLI and HTTP PDFs
+    if Command::new("which")
+        .arg("pdfinfo")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        for pdf_p in [&cli_pdf, &http_pdf] {
+            let pi = Command::new("pdfinfo")
+                .arg(pdf_p)
+                .output()
+                .expect("pdfinfo");
+            assert!(pi.status.success());
+            assert!(String::from_utf8_lossy(&pi.stderr).trim().is_empty());
+            let pt = Command::new("pdftotext")
+                .arg(pdf_p)
+                .arg("-")
+                .output()
+                .expect("pdftotext");
+            assert!(pt.status.success());
+            assert!(String::from_utf8_lossy(&pt.stderr).trim().is_empty());
+            assert!(String::from_utf8_lossy(&pt.stdout).contains("FX-2026-100"));
+        }
+    }
+    if Command::new("which")
+        .arg("pdfdetach")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let detached = tmp.join("detached.xml");
+        let pd = Command::new("pdfdetach")
+            .args(["-save", "1", "-o"])
+            .arg(&detached)
+            .arg(&cli_pdf)
+            .output()
+            .expect("pdfdetach");
+        assert!(pd.status.success());
+        assert!(String::from_utf8_lossy(&pd.stderr).trim().is_empty());
+        assert_eq!(
+            std::fs::read(&detached).expect("read detached"),
+            xml.as_bytes()
+        );
     }
 
     let _ = child.kill();

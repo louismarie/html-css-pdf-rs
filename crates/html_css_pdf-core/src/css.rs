@@ -1081,7 +1081,11 @@ fn supports_declaration(raw_prop: &str, raw_val: &str) -> bool {
                 || vlow.starts_with("polygon(")
         }
         "filter" => vlow == "none" || vlow.contains("grayscale(") || vlow.contains("opacity("),
-        "grid-template-columns" | "grid-template-rows" => vlow != "subgrid" && vlow != "masonry",
+        "grid-template-columns" | "grid-template-rows" => vlow != "masonry",
+        "box-decoration-break" | "-webkit-box-decoration-break" => {
+            matches!(vlow.as_str(), "slice" | "clone")
+        }
+        "text-shadow" => !vlow.is_empty(),
         "object-fit" => matches!(
             vlow.as_str(),
             "fill" | "contain" | "cover" | "none" | "scale-down"
@@ -1183,6 +1187,10 @@ fn is_supported_property(prop: &str) -> bool {
             | "border-block-end"
             | "border-collapse"
             | "border-spacing"
+            | "border-image"
+            | "border-image-source"
+            | "box-decoration-break"
+            | "-webkit-box-decoration-break"
             | "outline"
             | "outline-width"
             | "outline-style"
@@ -1196,6 +1204,7 @@ fn is_supported_property(prop: &str) -> bool {
             | "background-position"
             | "background-repeat"
             | "box-shadow"
+            | "text-shadow"
             | "opacity"
             | "filter"
             | "clip-path"

@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>White-Space Break-Spaces Spec</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 10pt 0; font-size: 13.5pt; color: #1e3a8a; }\n.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12pt; }\n.panel { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 10pt; background: #f8fafc; }\n.bs { font-family: \"Liberation Mono\", monospace; font-size: 8.2pt; background: #ffffff; border: 1px dashed #94a3b8; padding: 6pt; white-space: break-spaces; }\n.pw { font-family: \"Liberation Mono\", monospace; font-size: 8.2pt; background: #ffffff; border: 1px dashed #94a3b8; padding: 6pt; white-space: pre-wrap; }\n</style></head><body>\n<h1>Protocol Wire-Format — Preserved Whitespace &amp; Break-Spaces</h1>\n<div class=\"grid\">\n  <div class=\"panel\">\n    <h3 style=\"margin:0 0 6pt 0;font-size:9.5pt;\">white-space: break-spaces</h3>\n    <div class=\"bs\">HDR01   FIELD_A     FIELD_B   END\nREC02     ALPHA       BETA      OK</div>\n  </div>\n  <div class=\"panel\">\n    <h3 style=\"margin:0 0 6pt 0;font-size:9.5pt;\">white-space: pre-wrap</h3>\n    <div class=\"pw\">fn parse_frame(buf: &amp;[u8]) -&gt; usize {\n    buf.len()\n}</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Protocol Wire-Format",
+    "HDR01",
+    "FIELD_A",
+    "fn parse_frame"
+  ]
+}

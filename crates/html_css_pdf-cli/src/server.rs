@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use html_css_pdf_core::{
-    merge_pdfs_with_encryption, render_html_to_pdf_with_cache, FileAccess, FontCache,
-    PdfEncryption, RenderOptions,
+    merge_pdfs_with_encryption, render_html_to_pdf_with_cache, FacturXConfig, FacturXProfile,
+    FileAccess, FontCache, PdfEncryption, RenderOptions,
 };
 
 /// Maximum accepted HTTP request body size (64 MiB).
@@ -614,11 +614,20 @@ fn handle_gotenberg_html(
     let mut enc_owner_password: Option<String> = None;
     let mut enc_no_print = false;
     let mut enc_no_copy = false;
+    let mut facturx_xml_bytes: Option<Vec<u8>> = None;
+    let mut facturx_profile: Option<FacturXProfile> = None;
 
     for part in parts {
         if let Some(ref fname) = part.filename {
             let low = fname.to_ascii_lowercase();
-            if low == "index.html" || low.ends_with("/index.html") {
+            if part.name == "facturxXml"
+                || low == "factur-x.xml"
+                || low.ends_with("/factur-x.xml")
+                || low == "zugferd-invoice.xml"
+                || low.ends_with("/zugferd-invoice.xml")
+            {
+                facturx_xml_bytes = Some(part.body);
+            } else if low == "index.html" || low.ends_with("/index.html") {
                 index_html = Some(part.body);
             } else if low == "header.html" || low.ends_with("/header.html") {
                 header_bytes = Some(part.body);
@@ -636,6 +645,17 @@ fn handle_gotenberg_html(
             "index.html" => index_html = Some(part.body),
             "header.html" => header_bytes = Some(part.body),
             "footer.html" => footer_bytes = Some(part.body),
+            "facturxXml" if !part.body.is_empty() => facturx_xml_bytes = Some(part.body),
+            "facturxProfile" if !val.is_empty() => match FacturXProfile::parse(&val) {
+                Some(p) => facturx_profile = Some(p),
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'facturxProfile' form field (expected MINIMUM, BASIC WL, BASIC, EN16931, or EXTENDED)",
+                    );
+                }
+            },
             "landscape" => {
                 opts.landscape = parse_gotenberg_bool(&val);
             }
@@ -761,6 +781,22 @@ fn handle_gotenberg_html(
             }
             _ => {}
         }
+    }
+
+    if let Some(xml_bytes) = facturx_xml_bytes {
+        let profile = facturx_profile
+            .or_else(|| {
+                std::str::from_utf8(&xml_bytes)
+                    .ok()
+                    .and_then(FacturXProfile::detect_from_xml)
+            })
+            .unwrap_or(FacturXProfile::En16931);
+        let cfg = FacturXConfig::new(xml_bytes, profile);
+        if let Err(e) = cfg.validate() {
+            return write_json_error(stream, "400 Bad Request", &e.to_string());
+        }
+        opts.pdfa3 = true;
+        opts.facturx = Some(cfg);
     }
 
     if enc_user_password.is_some() || enc_owner_password.is_some() || enc_no_print || enc_no_copy {

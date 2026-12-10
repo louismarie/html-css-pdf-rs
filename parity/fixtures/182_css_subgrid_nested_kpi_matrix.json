@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Subgrid KPI Matrix</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 8.8pt; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 10pt 0; font-size: 14pt; color: #1e3a8a; }\n.board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; margin-bottom: 14pt; }\n.kpi-card {\n  display: grid;\n  grid-row: span 3;\n  grid-template-rows: subgrid;\n  row-gap: 6pt;\n  border: 1.5px solid #cbd5e1;\n  border-radius: 5pt;\n  padding: 10pt;\n  background: #f8fafc;\n}\n.kpi-head { font-weight: 700; color: #1e3a8a; font-size: 9.5pt; border-bottom: 1px solid #e2e8f0; padding-bottom: 4pt; }\n.kpi-val { font-size: 18pt; font-weight: 700; color: #0f172a; }\n.kpi-foot { font-size: 8pt; color: #475569; border-top: 1px solid #e2e8f0; padding-top: 4pt; }\n.outer-cols { display: grid; grid-template-columns: 120pt 1fr 90pt 90pt; gap: 6pt; border: 1px solid #cbd5e1; padding: 8pt; border-radius: 4pt; }\n.sub-row { grid-column: span 4; display: grid; grid-template-columns: subgrid; padding: 5pt 0; border-bottom: 1px solid #e2e8f0; }\n.sub-hdr { font-weight: 700; color: #1e3a8a; border-bottom: 2px solid #1e3a8a; }\n.r { text-align: right; }\n</style></head><body>\n<h1>Q4 Platform Reliability — CSS Subgrid KPI Matrix</h1>\n<div class=\"board\">\n  <div class=\"kpi-card\">\n    <div class=\"kpi-head\">API Availability</div>\n    <div class=\"kpi-val\">99.985%</div>\n    <div class=\"kpi-foot\">SLO Target: 99.95% · Status: Healthy</div>\n  </div>\n  <div class=\"kpi-card\">\n    <div class=\"kpi-head\">Global Multi-Region P99 Render Latency Across All Workers</div>\n    <div class=\"kpi-val\">6.42 ms</div>\n    <div class=\"kpi-foot\">SLO Target: &lt; 25 ms · -18% QoQ</div>\n  </div>\n  <div class=\"kpi-card\">\n    <div class=\"kpi-head\">Peak Worker Memory</div>\n    <div class=\"kpi-val\">11.4 MB</div>\n    <div class=\"kpi-foot\">SLO Target: &lt; 64 MB · Zero OOM</div>\n  </div>\n</div>\n<div class=\"outer-cols\">\n  <div class=\"sub-row sub-hdr\"><div>Region Cluster</div><div>Primary Workload</div><div class=\"r\">Throughput</div><div class=\"r\">Error Rate</div></div>\n  <div class=\"sub-row\"><div>eu-central-1</div><div>Factur-X &amp; Invoice Batch</div><div class=\"r\">412 pdf/s</div><div class=\"r\">0.000%</div></div>\n  <div class=\"sub-row\"><div>us-east-1</div><div>Healthcare Statements</div><div class=\"r\">388 pdf/s</div><div class=\"r\">0.001%</div></div>\n  <div class=\"sub-row\"><div>ap-northeast-1</div><div>Logistics Shipping Labels</div><div class=\"r\">510 pdf/s</div><div class=\"r\">0.000%</div></div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "CSS Subgrid KPI Matrix",
+    "99.985%",
+    "6.42 ms",
+    "eu-central-1",
+    "510 pdf/s"
+  ]
+}

@@ -61,9 +61,34 @@ pub struct RadialGradient {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ConicGradient {
+    pub from_angle_deg: f64,
+    pub center_x: Len,
+    pub center_y: Len,
+    pub stops: Vec<GradientStop>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum CssGradient {
     Linear(LinearGradient),
     Radial(RadialGradient),
+    Conic(ConicGradient),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextShadow {
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub blur: f64,
+    pub color: Color,
+    pub alpha: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxDecorationBreak {
+    #[default]
+    Slice,
+    Clone,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +132,7 @@ pub enum Position {
     Relative,
     Absolute,
     Fixed,
+    Sticky,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -233,6 +259,7 @@ pub enum WhiteSpace {
     Pre,
     PreWrap,
     PreLine,
+    BreakSpaces,
 }
 
 impl WhiteSpace {
@@ -244,6 +271,9 @@ impl WhiteSpace {
     }
     pub fn wraps(self) -> bool {
         !matches!(self, WhiteSpace::NoWrap | WhiteSpace::Pre)
+    }
+    pub fn preserves_trailing_spaces(self) -> bool {
+        matches!(self, WhiteSpace::BreakSpaces)
     }
 }
 
@@ -388,6 +418,9 @@ pub struct ComputedStyle {
     pub background_position: (Len, Len),
     pub background_repeat: BackgroundRepeat,
     pub box_shadows: Vec<BoxShadow>,
+    pub text_shadows: Vec<TextShadow>,
+    pub box_decoration_break: BoxDecorationBreak,
+    pub border_image_gradient: Option<CssGradient>,
     pub outline_width: f64,
     pub outline_style: BorderStyle,
     pub outline_color: Option<Color>,
@@ -452,6 +485,7 @@ pub struct ComputedStyle {
     pub flex_shrink: f64,
     pub flex_basis: Len,
     pub row_gap: f64,
+    pub row_gap_specified: bool,
     pub column_gap: f64,
     pub column_gap_specified: bool,
     pub column_count: Option<usize>,
@@ -461,6 +495,8 @@ pub struct ComputedStyle {
     pub column_span_all: bool,
     pub grid_template_columns: Vec<GridTrack>,
     pub grid_template_rows: Vec<GridTrack>,
+    pub grid_subgrid_cols: bool,
+    pub grid_subgrid_rows: bool,
     pub grid_auto_rows: Option<GridTrack>,
     pub grid_template_areas: Vec<Vec<Option<String>>>,
     pub grid_column: GridLinePlacement,
@@ -513,6 +549,9 @@ impl Default for ComputedStyle {
             background_position: (Len::Percent(0.0), Len::Percent(0.0)),
             background_repeat: BackgroundRepeat::Repeat,
             box_shadows: Vec::new(),
+            text_shadows: Vec::new(),
+            box_decoration_break: BoxDecorationBreak::Slice,
+            border_image_gradient: None,
             outline_width: 0.0,
             outline_style: BorderStyle::None,
             outline_color: None,
@@ -574,6 +613,7 @@ impl Default for ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Len::Auto,
             row_gap: 0.0,
+            row_gap_specified: false,
             column_gap: 0.0,
             column_gap_specified: false,
             column_count: None,
@@ -583,6 +623,8 @@ impl Default for ComputedStyle {
             column_span_all: false,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
+            grid_subgrid_cols: false,
+            grid_subgrid_rows: false,
             grid_auto_rows: None,
             grid_template_areas: Vec::new(),
             grid_column: GridLinePlacement::default(),
@@ -820,6 +862,7 @@ const INHERITED: &[&str] = &[
     "widows",
     "writing-mode",
     "direction",
+    "text-shadow",
 ];
 
 /// Expand a shorthand or logical declaration into physical longhands (unknown
@@ -943,6 +986,8 @@ fn expand_for_dir(name: &str, value: &str, dir: Direction) -> Vec<(String, Strin
                 }
                 if (cl.starts_with("linear-gradient(")
                     || cl.starts_with("radial-gradient(")
+                    || cl.starts_with("conic-gradient(")
+                    || cl.starts_with("repeating-conic-gradient(")
                     || cl.starts_with("url("))
                     && cl.ends_with(')')
                 {
@@ -2609,6 +2654,227 @@ fn parse_radial_gradient(v: &str, current: Color, em: f64, rem: f64) -> Option<R
     })
 }
 
+fn parse_conic_angle_deg(tok: &str) -> Option<f64> {
+    let l = tok.trim().to_ascii_lowercase();
+    if let Some(d) = l.strip_suffix("deg") {
+        d.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    } else if let Some(t) = l.strip_suffix("turn") {
+        t.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * 360.0)
+    } else if let Some(r) = l.strip_suffix("rad") {
+        r.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(f64::to_degrees)
+    } else if let Some(g) = l.strip_suffix("grad") {
+        g.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * 0.9)
+    } else if l == "0" {
+        Some(0.0)
+    } else {
+        None
+    }
+}
+
+fn parse_conic_stop_pos(tok: &str) -> Option<f64> {
+    let l = tok.trim().to_ascii_lowercase();
+    if let Some(pct) = l.strip_suffix('%') {
+        pct.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v / 100.0)
+    } else {
+        parse_conic_angle_deg(&l).map(|deg| deg / 360.0)
+    }
+}
+
+fn parse_conic_gradient(v: &str, current: Color, em: f64, rem: f64) -> Option<ConicGradient> {
+    let low = v.to_ascii_lowercase();
+    let (prefix_len, repeating) = if let Some(pos) = low.find("repeating-conic-gradient(") {
+        (pos + "repeating-conic-gradient(".len(), true)
+    } else {
+        let pos = low.find("conic-gradient(")?;
+        (pos + "conic-gradient(".len(), false)
+    };
+    let rest = v.get(prefix_len..)?;
+    let mut depth = 1i32;
+    let mut end = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let inner = rest.get(..end?)?;
+    let raw_parts: Vec<String> = split_commas(inner)
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw_parts.len() < 2 {
+        return None;
+    }
+
+    let mut from_angle_deg = 0.0f64;
+    let mut center_x = Len::Percent(50.0);
+    let mut center_y = Len::Percent(50.0);
+    let mut stop_start = 0usize;
+
+    if let Some(first) = raw_parts.first() {
+        let comps = split_components(first);
+        let first_low = comps.first().map(|s| s.to_ascii_lowercase());
+        if matches!(first_low.as_deref(), Some("from" | "at")) {
+            let mut idx = 0usize;
+            while let Some(tok) = comps.get(idx) {
+                let tl = tok.to_ascii_lowercase();
+                if tl == "from" {
+                    if let Some(ang) = comps.get(idx + 1).and_then(|a| parse_conic_angle_deg(a)) {
+                        from_angle_deg = ang;
+                        idx += 2;
+                        continue;
+                    }
+                } else if tl == "at" {
+                    let pos_slice = comps.get(idx + 1..).unwrap_or(&[]);
+                    if !pos_slice.is_empty() {
+                        let pos_str = pos_slice.join(" ");
+                        if let Some(o) = parse_transform_origin(&pos_str, em, rem) {
+                            center_x = o.x;
+                            center_y = o.y;
+                        }
+                    }
+                    break;
+                }
+                idx += 1;
+            }
+            stop_start = 1;
+        }
+    }
+
+    let mut raw_stops: Vec<(Color, Option<f64>)> = Vec::new();
+    for part in raw_parts.get(stop_start..).unwrap_or(&[]) {
+        let comps = split_components(part);
+        if comps.is_empty() {
+            continue;
+        }
+        let mut color_opt: Option<Color> = None;
+        let mut positions: Vec<f64> = Vec::new();
+        for c in &comps {
+            if color_opt.is_none() {
+                if let Some(col) = parse_color(c, current) {
+                    color_opt = Some(col.unwrap_or(Color::WHITE));
+                    continue;
+                }
+            }
+            if let Some(p) = parse_conic_stop_pos(c) {
+                positions.push(p);
+            }
+        }
+        if let Some(col) = color_opt {
+            if positions.is_empty() {
+                raw_stops.push((col, None));
+            } else {
+                for p in positions {
+                    raw_stops.push((col, Some(p)));
+                }
+            }
+        }
+    }
+    if raw_stops.len() < 2 {
+        return None;
+    }
+    let last_idx = raw_stops.len() - 1;
+    if let Some(first) = raw_stops.first_mut() {
+        if first.1.is_none() {
+            first.1 = Some(0.0);
+        }
+    }
+    if let Some(last) = raw_stops.last_mut() {
+        if last.1.is_none() {
+            last.1 = Some(1.0);
+        }
+    }
+    // Fill missing intermediate positions linearly.
+    let mut i = 0usize;
+    while i < raw_stops.len() {
+        if raw_stops.get(i).is_some_and(|s| s.1.is_none()) {
+            let start_i = i.saturating_sub(1);
+            let mut end_i = i + 1;
+            while end_i < raw_stops.len() && raw_stops.get(end_i).is_some_and(|s| s.1.is_none()) {
+                end_i += 1;
+            }
+            let p0 = raw_stops.get(start_i).and_then(|s| s.1).unwrap_or(0.0);
+            let p1 = raw_stops.get(end_i).and_then(|s| s.1).unwrap_or(1.0);
+            let span = (end_i.saturating_sub(start_i)).max(1) as f64;
+            for k in (start_i + 1)..end_i {
+                if let Some(slot) = raw_stops.get_mut(k) {
+                    slot.1 = Some(p0 + (p1 - p0) * ((k - start_i) as f64) / span);
+                }
+            }
+            i = end_i;
+        } else {
+            i += 1;
+        }
+    }
+
+    let mut stops: Vec<GradientStop> = Vec::with_capacity(raw_stops.len());
+    let mut prev_pos = 0.0f64;
+    for (idx, (color, pos)) in raw_stops.into_iter().enumerate() {
+        let p = pos
+            .unwrap_or(if idx == last_idx { 1.0 } else { 0.0 })
+            .clamp(0.0, 1.0)
+            .max(prev_pos);
+        prev_pos = p;
+        stops.push(GradientStop { pos: p, color });
+    }
+    if repeating {
+        let period = stops.last().map_or(1.0, |s| s.pos);
+        if period > 0.01 && period < 0.99 {
+            let base = stops.clone();
+            let mut tiled = Vec::new();
+            let mut offset = 0.0f64;
+            let mut guard = 0usize;
+            while offset < 1.0 - 1e-4 && guard < 36 {
+                guard += 1;
+                for st in &base {
+                    let np = (offset + st.pos).clamp(0.0, 1.0);
+                    tiled.push(GradientStop {
+                        pos: np,
+                        color: st.color,
+                    });
+                    if np >= 1.0 - 1e-4 {
+                        break;
+                    }
+                }
+                offset += period;
+            }
+            if tiled.len() >= 2 {
+                stops = tiled;
+            }
+        }
+    }
+    Some(ConicGradient {
+        from_angle_deg,
+        center_x,
+        center_y,
+        stops,
+    })
+}
+
 fn parse_css_gradient(v: &str, current: Color, em: f64, rem: f64) -> Option<CssGradient> {
     if let Some(lg) = parse_linear_gradient(v, current) {
         return Some(CssGradient::Linear(lg));
@@ -2616,7 +2882,55 @@ fn parse_css_gradient(v: &str, current: Color, em: f64, rem: f64) -> Option<CssG
     if let Some(rg) = parse_radial_gradient(v, current, em, rem) {
         return Some(CssGradient::Radial(rg));
     }
+    if let Some(cg) = parse_conic_gradient(v, current, em, rem) {
+        return Some(CssGradient::Conic(cg));
+    }
     None
+}
+
+fn parse_text_shadows(v: &str, em: f64, rem: f64, current: Color) -> Vec<TextShadow> {
+    let trimmed = v.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for raw in split_commas(trimmed) {
+        let mut lengths: Vec<f64> = Vec::new();
+        let mut color_alpha: Option<(Color, f64)> = None;
+        let mut valid = true;
+        for comp in split_components(raw.trim()) {
+            let low = comp.to_ascii_lowercase();
+            if let Some(Len::Pt(pt)) = parse_length(&low, em, rem) {
+                lengths.push(pt);
+            } else if let Some(ca) = parse_color_alpha(&comp, current) {
+                color_alpha = ca;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if !valid || lengths.len() < 2 || lengths.len() > 3 {
+            continue;
+        }
+        let blur = lengths.get(2).copied().unwrap_or(0.0);
+        if blur < 0.0 {
+            continue;
+        }
+        let Some((color, alpha)) = color_alpha.or(Some((current, 1.0))) else {
+            continue;
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        out.push(TextShadow {
+            offset_x: lengths.first().copied().unwrap_or(0.0),
+            offset_y: lengths.get(1).copied().unwrap_or(0.0),
+            blur,
+            color,
+            alpha: alpha.clamp(0.0, 1.0),
+        });
+    }
+    out
 }
 
 fn parse_box_shadows(v: &str, em: f64, rem: f64, current: Color) -> Vec<BoxShadow> {
@@ -2857,6 +3171,7 @@ fn compute(
         writing_mode: parent.writing_mode,
         direction: parent.direction,
         filter_grayscale: parent.filter_grayscale,
+        text_shadows: parent.text_shadows.clone(),
         ..initial.clone()
     };
     if sp.is_empty() {
@@ -3044,7 +3359,8 @@ fn compute(
             "inherit" => parent.white_space,
             "nowrap" => WhiteSpace::NoWrap,
             "pre" => WhiteSpace::Pre,
-            "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,
+            "pre-wrap" => WhiteSpace::PreWrap,
+            "break-spaces" => WhiteSpace::BreakSpaces,
             "pre-line" => WhiteSpace::PreLine,
             _ => WhiteSpace::Normal,
         };
@@ -3408,6 +3724,8 @@ fn compute(
                 *slot = p.max(0.0);
                 if name == "column-gap" {
                     cs.column_gap_specified = true;
+                } else if name == "row-gap" {
+                    cs.row_gap_specified = true;
                 }
             }
         }
@@ -3470,10 +3788,22 @@ fn compute(
         }
     }
     if let Some(v) = get("grid-template-columns") {
-        cs.grid_template_columns = parse_grid_tracks(&v, em, rem);
+        if v.trim().eq_ignore_ascii_case("subgrid") {
+            cs.grid_subgrid_cols = true;
+            cs.grid_template_columns.clear();
+        } else {
+            cs.grid_subgrid_cols = false;
+            cs.grid_template_columns = parse_grid_tracks(&v, em, rem);
+        }
     }
     if let Some(v) = get("grid-template-rows") {
-        cs.grid_template_rows = parse_grid_tracks(&v, em, rem);
+        if v.trim().eq_ignore_ascii_case("subgrid") {
+            cs.grid_subgrid_rows = true;
+            cs.grid_template_rows.clear();
+        } else {
+            cs.grid_subgrid_rows = false;
+            cs.grid_template_rows = parse_grid_tracks(&v, em, rem);
+        }
     }
     if let Some(v) = get("grid-auto-rows") {
         cs.grid_auto_rows = parse_grid_tracks(&v, em, rem).into_iter().next();
@@ -3561,6 +3891,7 @@ fn compute(
             "relative" => Position::Relative,
             "absolute" => Position::Absolute,
             "fixed" => Position::Fixed,
+            "sticky" | "-webkit-sticky" => Position::Sticky,
             _ => Position::Static,
         };
     }
@@ -3806,6 +4137,45 @@ fn compute(
             cs.box_shadows = parent.box_shadows.clone();
         } else {
             cs.box_shadows = parse_box_shadows(&v, em, rem, cs.color);
+        }
+    }
+    if let Some(v) = get("text-shadow") {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.text_shadows.clear();
+        } else if low == "inherit" {
+            cs.text_shadows = parent.text_shadows.clone();
+        } else {
+            cs.text_shadows = parse_text_shadows(&v, em, rem, cs.color);
+        }
+    }
+    if let Some(v) = get("box-decoration-break").or_else(|| get("-webkit-box-decoration-break")) {
+        cs.box_decoration_break = match v.trim().to_ascii_lowercase().as_str() {
+            "clone" => BoxDecorationBreak::Clone,
+            "inherit" => parent.box_decoration_break,
+            _ => BoxDecorationBreak::Slice,
+        };
+    }
+    if let Some(v) = get("border-image").or_else(|| get("border-image-source")) {
+        let low = v.trim().to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.border_image_gradient = None;
+        } else if low == "inherit" {
+            cs.border_image_gradient = parent.border_image_gradient.clone();
+        } else {
+            let grad_str = split_components(&v)
+                .into_iter()
+                .find(|c| {
+                    let cl = c.to_ascii_lowercase();
+                    cl.starts_with("linear-gradient(")
+                        || cl.starts_with("radial-gradient(")
+                        || cl.starts_with("conic-gradient(")
+                        || cl.starts_with("repeating-conic-gradient(")
+                })
+                .unwrap_or(v);
+            if let Some(grad) = parse_css_gradient(&grad_str, cs.color, em, rem) {
+                cs.border_image_gradient = Some(grad);
+            }
         }
     }
     if let Some(v) = get("transform") {

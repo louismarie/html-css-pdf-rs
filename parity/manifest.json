@@ -882,6 +882,136 @@
       "id": "176_comprehensive_pass11_enterprise_release_dossier",
       "description": "Comprehensive Pass 11 enterprise dossier unifying @supports feature queries, clip-path polygon/circle/inset, filter: grayscale/opacity, ISO 32000-1 password encryption, SVG chart, CSS Grid, and clickable links",
       "fixture": "fixtures/176_comprehensive_pass11_enterprise_release_dossier.json"
+    },
+    {
+      "id": "177_facturx_en16931_french_german_b2b_einvoice",
+      "description": "Factur-X EN 16931 PDF/A-3b French/German B2B e-invoice with embedded factur-x.xml, /AF, /AFRelationship /Alternative, /Subtype /text#2Fxml, MD5 /CheckSum, XMP fx: schema, and Poppler pdfdetach round-trip",
+      "fixture": "fixtures/177_facturx_en16931_french_german_b2b_einvoice.json"
+    },
+    {
+      "id": "178_zugferd_extended_german_industrial_einvoice",
+      "description": "German ZUGFeRD 2.x EXTENDED PDF/A-3b industrial invoice with split 19%/7% MwSt rates, embedded factur-x.xml, MD5 /CheckSum, and XMP EXTENDED conformance level",
+      "fixture": "fixtures/178_zugferd_extended_german_industrial_einvoice.json"
+    },
+    {
+      "id": "179_facturx_basic_utility_billing_einvoice",
+      "description": "Factur-X BASIC PDF/A-3b electricity utility bill with embedded factur-x.xml, XMP BASIC conformance level, and meter breakdown",
+      "fixture": "fixtures/179_facturx_basic_utility_billing_einvoice.json"
+    },
+    {
+      "id": "180_box_decoration_break_clone_multipage_callout",
+      "description": "Multi-page box-decoration-break: clone bordered compliance callout & code block repeating top/bottom borders, radius, and padding across page splits",
+      "fixture": "fixtures/180_box_decoration_break_clone_multipage_callout.json"
+    },
+    {
+      "id": "181_text_shadow_poster_cover_typography",
+      "description": "Editorial cover & poster typography with crisp offset and layered CSS text-shadow over dark gradient hero",
+      "fixture": "fixtures/181_text_shadow_poster_cover_typography.json"
+    },
+    {
+      "id": "182_css_subgrid_nested_kpi_matrix",
+      "description": "Nested CSS Grid Level 2 grid-template-rows: subgrid & grid-template-columns: subgrid KPI comparison matrix with aligned sibling rows",
+      "fixture": "fixtures/182_css_subgrid_nested_kpi_matrix.json"
+    },
+    {
+      "id": "183_position_sticky_section_headers_report",
+      "description": "Multi-page operational compliance report with CSS position: sticky section banners and repeating table headers",
+      "fixture": "fixtures/183_position_sticky_section_headers_report.json"
+    },
+    {
+      "id": "184_conic_gradient_and_border_image_analytics",
+      "description": "Portfolio allocation brief combining multi-stop CSS conic-gradient pie/donut charts and border-image gradient accent frames",
+      "fixture": "fixtures/184_conic_gradient_and_border_image_analytics.json"
+    },
+    {
+      "id": "185_whitespace_break_spaces_code_diff_sheet",
+      "description": "Technical formatting specification showcasing CSS white-space: break-spaces preserved-space wrapping alongside pre-wrap and monospace code blocks",
+      "fixture": "fixtures/185_whitespace_break_spaces_code_diff_sheet.json"
+    },
+    {
+      "id": "186_saas_annual_subscription_renewal_quote",
+      "description": "Enterprise SaaS annual subscription renewal quote with tiered seat pricing, multi-year discount schedule, and acceptance signature box",
+      "fixture": "fixtures/186_saas_annual_subscription_renewal_quote.json"
+    },
+    {
+      "id": "187_multipage_audit_compliance_matrix",
+      "description": "Multi-page SOC 2 / ISO 27001 audit compliance matrix with 36 control tests, repeating thead, and status badges",
+      "fixture": "fixtures/187_multipage_audit_compliance_matrix.json"
+    },
+    {
+      "id": "188_clinical_lab_hematology_chart",
+      "description": "Clinical laboratory CBC hematology report with inline SVG reference-range charts and abnormal value highlighting",
+      "fixture": "fixtures/188_clinical_lab_hematology_chart.json"
+    },
+    {
+      "id": "189_freight_commercial_invoice_and_packing_list",
+      "description": "Two-page international freight commercial invoice and container packing list with HS tariff codes, Incoterms CIF, weights, and CBM totals",
+      "fixture": "fixtures/189_freight_commercial_invoice_and_packing_list.json"
+    },
+    {
+      "id": "190_real_estate_commercial_lease_agreement",
+      "description": "Two-page commercial real-estate lease agreement with break-after: avoid headings, rent escalation table, and dual execution blocks",
+      "fixture": "fixtures/190_real_estate_commercial_lease_agreement.json"
+    },
+    {
+      "id": "191_academic_ieee_two_column_paper_math_refs",
+      "description": "Academic two-column IEEE-style research paper with column-span: all title/abstract, Unicode mathematical notation, and numbered references",
+      "fixture": "fixtures/191_academic_ieee_two_column_paper_math_refs.json"
+    },
+    {
+      "id": "192_restaurant_allergen_matrix_menu",
+      "description": "Fine-dining restaurant tasting menu paired with a 10-allergen EU compliance matrix table and dietary badges",
+      "fixture": "fixtures/192_restaurant_allergen_matrix_menu.json"
+    },
+    {
+      "id": "193_payroll_payslip_plain_standard",
+      "description": "European monthly payroll payslip with base salary, social security deductions, withholding tax, and YTD summary",
+      "fixture": "fixtures/193_payroll_payslip_plain_standard.json"
+    },
+    {
+      "id": "194_payroll_payslip_password_encrypted",
+      "description": "ISO 32000-1 128-bit RC4 password-encrypted confidential payroll payslip with no_copy restriction verified live via Poppler -upw",
+      "fixture": "fixtures/194_payroll_payslip_password_encrypted.json"
+    },
+    {
+      "id": "195_museum_gallery_floorplan_svg",
+      "description": "Architectural museum exhibition floorplan with detailed inline SVG galleries, visitor circulation path, and legend",
+      "fixture": "fixtures/195_museum_gallery_floorplan_svg.json"
+    },
+    {
+      "id": "196_dark_mode_telemetry_observability_report",
+      "description": "Dark-mode cloud SRE observability & telemetry report with high-contrast KPI tiles, SVG latency chart, and incident table",
+      "fixture": "fixtures/196_dark_mode_telemetry_observability_report.json"
+    },
+    {
+      "id": "197_airline_boarding_pass_pair_cutlines",
+      "description": "Dual-leg airline boarding pass pair with dashed tear-off stubs, inline SVG Code128 and QR barcodes, and flight metadata",
+      "fixture": "fixtures/197_airline_boarding_pass_pair_cutlines.json"
+    },
+    {
+      "id": "198_insurance_commercial_policy_schedule",
+      "description": "Two-page commercial property and cyber insurance policy schedule with coverage limits, deductibles, and 30-row repeating thead endorsements",
+      "fixture": "fixtures/198_insurance_commercial_policy_schedule.json"
+    },
+    {
+      "id": "199_pharma_cold_chain_temperature_excursion_log",
+      "description": "Pharmaceutical GDP cold-chain shipment excursion log with inline SVG 2-8C sensor chart and QA batch release table",
+      "fixture": "fixtures/199_pharma_cold_chain_temperature_excursion_log.json"
+    },
+    {
+      "id": "200_construction_boq_cost_estimate_multipage",
+      "description": "Two-page construction Bill of Quantities (BOQ) cost estimate with 34 line items, repeating thead and tfoot",
+      "fixture": "fixtures/200_construction_boq_cost_estimate_multipage.json"
+    },
+    {
+      "id": "201_eu_energy_efficiency_building_certificate",
+      "description": "EU Building Energy Performance Certificate (EPC) with A-G efficiency ladder, SVG consumption gauge, and retrofit table",
+      "fixture": "fixtures/201_eu_energy_efficiency_building_certificate.json"
+    },
+    {
+      "id": "202_comprehensive_pass12_facturx_subgrid_print_showcase",
+      "description": "Comprehensive Pass 12 showcase uniting Factur-X EN 16931 PDF/A-3b, text-shadow, subgrid, conic-gradient, border-image, position: sticky, white-space: break-spaces, and box-decoration-break: clone",
+      "fixture": "fixtures/202_comprehensive_pass12_facturx_subgrid_print_showcase.json"
     }
   ]
 }

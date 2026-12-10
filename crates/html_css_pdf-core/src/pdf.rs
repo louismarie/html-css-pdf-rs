@@ -128,6 +128,19 @@ pub struct PdfInfo {
     pub form_field_count: usize,
     #[serde(default)]
     pub is_encrypted: bool,
+    #[serde(default)]
+    pub has_facturx: bool,
+    #[serde(default)]
+    pub facturx_profile: Option<String>,
+}
+
+/// Optional Factur-X / ZUGFeRD XMP extension metadata emitted in PDF/A-3b `/Metadata`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FacturXXmpMeta {
+    pub filename: String,
+    pub document_type: String,
+    pub version: String,
+    pub conformance_level: String,
 }
 
 /// Largest magnitude emitted for any PDF number operand. Anything beyond ±10^7 pt (≈3.5 km)
@@ -698,7 +711,12 @@ fn xml_escape(s: &str) -> String {
 /// `dc:description`), `pdf:Producer`, `pdf:Keywords`, and `xmp:CreatorTool`.
 /// When `pdfa3` is `true`, also includes ISO 19005-3 (`pdfaid:part=3`, `pdfaid:conformance=B`)
 /// and the Factur-X / ZUGFeRD PDF/A extension schema.
-fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment], pdfa3: bool) -> String {
+fn build_xmp_metadata(
+    meta: &PdfMetadata,
+    attachments: &[&Attachment],
+    pdfa3: bool,
+    facturx_meta: Option<&FacturXXmpMeta>,
+) -> String {
     let title = xml_escape(
         meta.title
             .as_deref()
@@ -814,8 +832,30 @@ fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment], pdfa3: bo
         xmp.push_str("      </pdfaExtension:schemas>\n");
         xmp.push_str("    </rdf:Description>\n");
 
-        if let Some(att) = xml_att {
+        if let Some(fx) = facturx_meta {
+            let fname = xml_escape(&fx.filename);
+            let dtype = xml_escape(&fx.document_type);
+            let ver = xml_escape(&fx.version);
+            let level = xml_escape(&fx.conformance_level);
+            xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n");
+            let _ = writeln!(xmp, "      <fx:DocumentType>{dtype}</fx:DocumentType>");
+            let _ = writeln!(
+                xmp,
+                "      <fx:DocumentFileName>{fname}</fx:DocumentFileName>"
+            );
+            let _ = writeln!(xmp, "      <fx:Version>{ver}</fx:Version>");
+            let _ = writeln!(
+                xmp,
+                "      <fx:ConformanceLevel>{level}</fx:ConformanceLevel>"
+            );
+            xmp.push_str("    </rdf:Description>\n");
+        } else if let Some(att) = xml_att {
             let fname = xml_escape(&att.filename);
+            let detected = std::str::from_utf8(&att.data)
+                .ok()
+                .and_then(crate::facturx::FacturXProfile::detect_from_xml)
+                .unwrap_or(crate::facturx::FacturXProfile::En16931);
+            let level = detected.xmp_conformance_level();
             xmp.push_str("    <rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n");
             xmp.push_str("      <fx:DocumentType>INVOICE</fx:DocumentType>\n");
             let _ = writeln!(
@@ -823,7 +863,10 @@ fn build_xmp_metadata(meta: &PdfMetadata, attachments: &[&Attachment], pdfa3: bo
                 "      <fx:DocumentFileName>{fname}</fx:DocumentFileName>"
             );
             xmp.push_str("      <fx:Version>1.0</fx:Version>\n");
-            xmp.push_str("      <fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>\n");
+            let _ = writeln!(
+                xmp,
+                "      <fx:ConformanceLevel>{level}</fx:ConformanceLevel>"
+            );
             xmp.push_str("    </rdf:Description>\n");
         }
     }
@@ -1209,6 +1252,103 @@ fn render_item(
                 cur_x += run.advance_pt + (char_count as f64) * (*letter_spacing);
             }
         }
+        Item::TextShadow {
+            x,
+            y,
+            font,
+            fallbacks,
+            size,
+            color,
+            alpha,
+            blur,
+            text,
+            letter_spacing,
+        } => {
+            if text.is_empty() || *size <= 0.0 {
+                return;
+            }
+            let base_alpha = (cur_alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            if base_alpha <= 0.001 {
+                return;
+            }
+            let snapped_y = (*y / crate::values::PX).round() * crate::values::PX - 0.002;
+            let runs = fonts.shape_runs_stack(FontStack::new(*font, *fallbacks), text, *size);
+            let has_ls = letter_spacing.abs() > 1e-4;
+            let (tc_set, tc_reset) = if has_ls {
+                (format!("{} Tc ", fmt_num(*letter_spacing)), " 0 Tc")
+            } else {
+                (String::new(), "")
+            };
+            let passes: Vec<(f64, f64, f64)> = if *blur <= 0.5 {
+                vec![(0.0, 0.0, base_alpha)]
+            } else {
+                let d = (*blur * 0.28).clamp(0.25, 3.0);
+                vec![
+                    (-d, 0.0, base_alpha * 0.22),
+                    (d, 0.0, base_alpha * 0.22),
+                    (0.0, -d, base_alpha * 0.22),
+                    (0.0, d, base_alpha * 0.22),
+                    (0.0, 0.0, base_alpha * 0.42),
+                ]
+            };
+            for (ox_off, oy_off, pa) in passes {
+                if pa <= 0.001 {
+                    continue;
+                }
+                let use_gs = pa < 1.0 - 1e-4;
+                if use_gs {
+                    let ak = alpha_key(pa);
+                    if let Some(&gs_idx) = gs_map.get(&(ak, ak)) {
+                        let _ = writeln!(stream, "q /GS{gs_idx} gs");
+                    } else {
+                        stream.push_str("q\n");
+                    }
+                }
+                let mut cur_x = *x + ox_off;
+                let py = snapped_y + oy_off;
+                for run in &runs {
+                    let fid = font_map.get(&run.font_ref).copied().unwrap_or(0);
+                    let char_count = match &run.payload {
+                        ShapedPayload::Glyphs(g) => g.len(),
+                        ShapedPayload::WinAnsi(b) => b.len(),
+                    };
+                    match &run.payload {
+                        ShapedPayload::Glyphs(gids) => {
+                            let remap = font_remaps.get(&run.font_ref);
+                            let op = match fonts.get(run.font_ref) {
+                                Some(tf) => ttf::encode_gids_pdf_op(gids, tf, remap),
+                                None => format!("{} Tj", ttf::encode_gids_hex(gids)),
+                            };
+                            let _ = writeln!(
+                                stream,
+                                "BT {} rg /F{} {} Tf {tc_set}1 0 0 1 {} {} Tm {op}{tc_reset} ET",
+                                fmt_color(*color),
+                                fid,
+                                fmt_num(*size),
+                                fmt_num(tx(cur_x)),
+                                fmt_num(ty(py)),
+                            );
+                        }
+                        ShapedPayload::WinAnsi(encoded) => {
+                            let escaped = pdf_escape_winansi(encoded);
+                            let _ = writeln!(
+                                stream,
+                                "BT {} rg /F{} {} Tf {tc_set}1 0 0 1 {} {} Tm ({escaped}) Tj{tc_reset} ET",
+                                fmt_color(*color),
+                                fid,
+                                fmt_num(*size),
+                                fmt_num(tx(cur_x)),
+                                fmt_num(ty(py)),
+                            );
+                        }
+                    }
+                    cur_x += run.advance_pt + (char_count as f64) * (*letter_spacing);
+                }
+                if use_gs {
+                    stream.push_str("Q\n");
+                }
+            }
+        }
         Item::LinearGradient {
             x,
             y,
@@ -1550,6 +1690,38 @@ pub fn write_pdf_per_page(
     scale: f64,
     interactive_forms: bool,
 ) -> Result<WrittenPdf, RenderError> {
+    write_pdf_per_page_with_facturx(
+        pages,
+        margin_items,
+        images,
+        fonts,
+        page_geoms,
+        meta,
+        attachments,
+        pdfa3,
+        emit_bookmarks,
+        scale,
+        interactive_forms,
+        None,
+    )
+}
+
+/// Serialize laid-out pages with optional explicit Factur-X / ZUGFeRD XMP extension metadata.
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdf_per_page_with_facturx(
+    pages: &[Vec<Item>],
+    margin_items: &[Vec<Item>],
+    images: &[DecodedImage],
+    fonts: &FontRegistry,
+    page_geoms: &[PageGeometry],
+    meta: &PdfMetadata,
+    attachments: &[Attachment],
+    pdfa3: bool,
+    emit_bookmarks: bool,
+    scale: f64,
+    interactive_forms: bool,
+    facturx_meta: Option<&FacturXXmpMeta>,
+) -> Result<WrittenPdf, RenderError> {
     let fallback_geom = page_geoms.first().copied().unwrap_or(PageGeometry {
         width_pt: 595.28,
         height_pt: 841.89,
@@ -1614,6 +1786,42 @@ pub fn write_pdf_per_page(
                                 let entry = used_gids.entry(run.font_ref).or_default();
                                 for (gid, ch) in gids {
                                     entry.entry(gid).or_insert(ch);
+                                }
+                            }
+                        }
+                    }
+                    Item::TextShadow {
+                        font,
+                        fallbacks,
+                        size,
+                        alpha,
+                        blur,
+                        text,
+                        ..
+                    } if !text.is_empty() && *size > 0.0 => {
+                        for run in
+                            fonts.shape_runs_stack(FontStack::new(*font, *fallbacks), text, *size)
+                        {
+                            used_fonts.insert(run.font_ref);
+                            if let ShapedPayload::Glyphs(gids) = run.payload {
+                                let entry = used_gids.entry(run.font_ref).or_default();
+                                for (gid, ch) in gids {
+                                    entry.entry(gid).or_insert(ch);
+                                }
+                            }
+                        }
+                        let base_alpha = (cur_alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                        if *blur <= 0.5 {
+                            if base_alpha < 1.0 - 1e-4 {
+                                let ak = alpha_key(base_alpha);
+                                used_alphas.insert((ak, ak));
+                            }
+                        } else {
+                            for mult in [0.22, 0.42] {
+                                let pa = (base_alpha * mult).clamp(0.0, 1.0);
+                                if pa < 1.0 - 1e-4 {
+                                    let ak = alpha_key(pa);
+                                    used_alphas.insert((ak, ak));
                                 }
                             }
                         }
@@ -2714,13 +2922,17 @@ pub fn write_pdf_per_page(
 
             let mime_name = encode_pdf_name(&ao.att.mime_type);
             let compressed = ttf::zlib_compress(&ao.att.data).unwrap_or_default();
+            let checksum_hex = crate::facturx::md5_hex(&ao.att.data);
             let params_dict = if pdfa3 {
                 format!(
-                    "<< /Size {} /ModDate (D:20260101000000Z) >>",
+                    "<< /Size {} /CheckSum <{checksum_hex}> /CreationDate (D:20260101000000Z) /ModDate (D:20260101000000Z) >>",
                     ao.att.data.len()
                 )
             } else {
-                format!("<< /Size {} >>", ao.att.data.len())
+                format!(
+                    "<< /Size {} /CheckSum <{checksum_hex}> >>",
+                    ao.att.data.len()
+                )
             };
             let mut ef_obj = Vec::with_capacity(compressed.len() + 180);
             ef_obj.extend_from_slice(
@@ -2738,7 +2950,7 @@ pub fn write_pdf_per_page(
 
     // XMP Metadata stream (uncompressed XML per ISO 19005-3 / PDF 1.7)
     if let Some(mid) = metadata_id {
-        let xmp = build_xmp_metadata(meta, &sorted_attachments, pdfa3);
+        let xmp = build_xmp_metadata(meta, &sorted_attachments, pdfa3, facturx_meta);
         let xmp_bytes = xmp.as_bytes();
         let mut xmp_obj = Vec::with_capacity(xmp_bytes.len() + 96);
         xmp_obj.extend_from_slice(
@@ -3203,6 +3415,23 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
     let is_encrypted = lossy.contains("/Encrypt ")
         || lossy.contains("/Encrypt<")
         || lossy.contains("/Filter /Standard");
+    let facturx_profile = lossy.find("<fx:ConformanceLevel>").and_then(|start| {
+        let rest = lossy.get(start + "<fx:ConformanceLevel>".len()..)?;
+        let end = rest.find("</fx:ConformanceLevel>")?;
+        let val = rest.get(..end)?.trim();
+        if val.is_empty() {
+            None
+        } else {
+            Some(val.to_string())
+        }
+    });
+    let has_facturx = has_xmp_metadata
+        && has_output_intent
+        && attachment_count > 0
+        && lossy.contains("/AF [")
+        && lossy.contains("/AFRelationship /Alternative")
+        && lossy.contains("pdfaExtension:schemas")
+        && facturx_profile.is_some();
 
     Ok(PdfInfo {
         version,
@@ -3228,6 +3457,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         has_acroform,
         form_field_count,
         is_encrypted,
+        has_facturx,
+        facturx_profile,
     })
 }
 

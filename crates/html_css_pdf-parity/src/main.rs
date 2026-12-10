@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache, Attachment, FontCache,
-    PdfEncryption, RenderOptions,
+    extract_embedded_file, inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache,
+    validate_facturx_pdf, Attachment, FacturXConfig, FacturXProfile, FontCache, PdfEncryption,
+    RenderOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +122,10 @@ struct Fixture {
     expected_pdfinfo_snippets: Vec<String>,
     #[serde(default)]
     attachments: Vec<FixtureAttachment>,
+    #[serde(default)]
+    facturx_xml: Option<String>,
+    #[serde(default)]
+    facturx_profile: Option<String>,
 }
 
 fn default_pages() -> usize {
@@ -228,39 +233,48 @@ fn run_chromium_with_metrics(
 import os, pathlib, resource, subprocess, sys, tempfile, time
 bin_path, html_path, pdf_path = sys.argv[1], sys.argv[2], sys.argv[3]
 html_uri = pathlib.Path(html_path).resolve().as_uri()
-with tempfile.TemporaryDirectory(prefix="chrome-prof-") as prof:
-    t0 = time.perf_counter()
-    proc = subprocess.Popen(
-        [
-            bin_path,
-            "--headless=new",
-            "--disable-gpu",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--no-first-run",
-            "--disable-extensions",
-            "--disable-background-networking",
-            "--disable-sync",
-            "--disable-default-apps",
-            "--disable-component-update",
-            "--disable-breakpad",
-            "--no-pdf-header-footer",
-            f"--user-data-dir={prof}",
-            f"--print-to-pdf={pdf_path}",
-            html_uri,
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    _, err = proc.communicate(timeout=45)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    if proc.returncode != 0:
-        sys.stderr.write(err.decode("utf-8", errors="replace"))
-        sys.exit(proc.returncode)
-ru = resource.getrusage(resource.RUSAGE_CHILDREN)
-# On Linux ru_maxrss is in KiB.
-rss_mb = ru.ru_maxrss / 1024.0
-print(f"{elapsed_ms:.3f} {rss_mb:.2f}")
+last_err = ""
+for attempt in range(2):
+    with tempfile.TemporaryDirectory(prefix="chrome-prof-") as prof:
+        t0 = time.perf_counter()
+        proc = subprocess.Popen(
+            [
+                bin_path,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--no-first-run",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-default-apps",
+                "--disable-component-update",
+                "--disable-breakpad",
+                "--no-pdf-header-footer",
+                f"--user-data-dir={prof}",
+                f"--print-to-pdf={pdf_path}",
+                html_uri,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            _, err = proc.communicate(timeout=45)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            last_err = f"timeout on attempt {attempt + 1}"
+            continue
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if proc.returncode == 0 and os.path.exists(pdf_path):
+            ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+            rss_mb = ru.ru_maxrss / 1024.0
+            print(f"{elapsed_ms:.3f} {rss_mb:.2f}")
+            sys.exit(0)
+        last_err = err.decode("utf-8", errors="replace")
+sys.stderr.write(last_err)
+sys.exit(1)
 "#;
     let out = SysCommand::new("python3")
         .arg("-c")
@@ -547,10 +561,22 @@ fn eval_fixture(
     } else {
         None
     };
+    let facturx = if let Some(ref xml) = fixture.facturx_xml {
+        let profile = fixture
+            .facturx_profile
+            .as_deref()
+            .and_then(FacturXProfile::parse)
+            .or_else(|| FacturXProfile::detect_from_xml(xml))
+            .unwrap_or(FacturXProfile::En16931);
+        Some(FacturXConfig::new(xml.as_bytes().to_vec(), profile))
+    } else {
+        None
+    };
     let mut opts = RenderOptions {
-        pdfa3: fixture.pdfa3,
+        pdfa3: fixture.pdfa3 || facturx.is_some(),
         interactive_forms: fixture.interactive_forms,
         encryption,
+        facturx,
         ..RenderOptions::default()
     };
     for att in &fixture.attachments {
@@ -688,7 +714,7 @@ fn eval_fixture(
             ));
         }
     }
-    if fixture.pdfa3 {
+    if fixture.pdfa3 || fixture.facturx_xml.is_some() {
         if !info.has_xmp_metadata {
             failures.push("PDF/A-3b missing XMP /Metadata with pdfaid:part=3".to_string());
         }
@@ -703,6 +729,42 @@ fn eval_fixture(
                 "PDF/A-3b has {} unembedded Type1 font(s)",
                 info.unembedded_font_count
             ));
+        }
+    }
+    if let Some(ref expected_xml) = fixture.facturx_xml {
+        match validate_facturx_pdf(&art.bytes) {
+            Ok(rep) => {
+                if !rep.has_af_catalog
+                    || !rep.has_alternative_rel
+                    || !rep.has_pdfa3_xmp
+                    || !rep.has_fx_xmp_schema
+                    || !rep.has_checksum_match
+                {
+                    failures.push("Factur-X validation report missing mandatory flags".to_string());
+                }
+                if let Some(ref want_p) = fixture.facturx_profile {
+                    if let Some(parsed) = FacturXProfile::parse(want_p) {
+                        if rep.profile != parsed {
+                            failures.push(format!(
+                                "Factur-X profile mismatch: got {:?}, expected {:?}",
+                                rep.profile, parsed
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(e) => failures.push(format!("validate_facturx_pdf failed: {e}")),
+        }
+        match extract_embedded_file(&art.bytes, "factur-x.xml") {
+            Ok(extracted) => {
+                if extracted != expected_xml.as_bytes() {
+                    failures.push(
+                        "Factur-X round-trip extracted XML bytes differ from source XML"
+                            .to_string(),
+                    );
+                }
+            }
+            Err(e) => failures.push(format!("Factur-X round-trip extract failed: {e}")),
         }
     }
     if let Some(exp_att) = fixture.expected_attachments {
@@ -804,6 +866,29 @@ fn eval_fixture(
                 }
             }
         }
+        if let Some(ref expected_xml) = fixture.facturx_xml {
+            if has_tool("pdfdetach") {
+                let detached_xml = work_dir.join("detached-factur-x.xml");
+                let out = SysCommand::new("pdfdetach")
+                    .args(["-save", "1", "-o"])
+                    .arg(&detached_xml)
+                    .arg(&rust_pdf)
+                    .output()?;
+                let err = String::from_utf8_lossy(&out.stderr);
+                if !out.status.success() || !err.trim().is_empty() {
+                    failures.push(format!("pdfdetach(rust.pdf) error/stderr: {}", err.trim()));
+                } else {
+                    match fs::read(&detached_xml) {
+                        Ok(bytes) if bytes == expected_xml.as_bytes() => {}
+                        Ok(_) => failures.push(
+                            "pdfdetach extracted XML bytes differ from input factur-x.xml"
+                                .to_string(),
+                        ),
+                        Err(e) => failures.push(format!("failed reading detached XML: {e}")),
+                    }
+                }
+            }
+        }
         let text_recall_pct = if fixture.skip_oracle_margin_box_text {
             // Margin boxes exist in Rust Paged Media output even when headless Chromium omits them
             token_recall_pct(&rust_pdftotext, &chrome_pdftotext)
@@ -892,6 +977,29 @@ fn eval_fixture(
             for pat in &fixture.expected_pdfinfo_snippets {
                 if !info_out.contains(pat.as_str()) {
                     failures.push(format!("pdfinfo(rust.pdf) missing snippet: '{pat}'"));
+                }
+            }
+        }
+        if let Some(ref expected_xml) = fixture.facturx_xml {
+            if has_tool("pdfdetach") {
+                let detached_xml = work_dir.join("detached-factur-x.xml");
+                let out = SysCommand::new("pdfdetach")
+                    .args(["-save", "1", "-o"])
+                    .arg(&detached_xml)
+                    .arg(&rust_pdf)
+                    .output()?;
+                let err = String::from_utf8_lossy(&out.stderr);
+                if !out.status.success() || !err.trim().is_empty() {
+                    failures.push(format!("pdfdetach(rust.pdf) error/stderr: {}", err.trim()));
+                } else {
+                    match fs::read(&detached_xml) {
+                        Ok(bytes) if bytes == expected_xml.as_bytes() => {}
+                        Ok(_) => failures.push(
+                            "pdfdetach extracted XML bytes differ from input factur-x.xml"
+                                .to_string(),
+                        ),
+                        Err(e) => failures.push(format!("failed reading detached XML: {e}")),
+                    }
                 }
             }
         }

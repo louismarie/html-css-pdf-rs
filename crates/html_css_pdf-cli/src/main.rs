@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf, Attachment, FileAccess, FontCache,
-    PageSize, PdfEncryption, RenderOptions,
+    inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf, Attachment, FacturXConfig,
+    FacturXProfile, FileAccess, FontCache, PageSize, PdfEncryption, RenderOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -67,6 +67,14 @@ enum Command {
         /// Emit ISO 19005-3 PDF/A-3b compliant output (XMP Metadata, sRGB ICC OutputIntent, /MarkInfo, /ID, 100% embedded fonts)
         #[arg(long = "pdfa3")]
         pdfa3: bool,
+
+        /// Embed a Factur-X / ZUGFeRD Cross-Industry Invoice XML file into an ISO 19005-3 PDF/A-3b e-invoice (implies --pdfa3)
+        #[arg(long = "facturx-xml")]
+        facturx_xml: Option<PathBuf>,
+
+        /// Factur-X / ZUGFeRD conformance profile: MINIMUM, BASIC WL, BASIC, EN16931, or EXTENDED (default: EN16931)
+        #[arg(long = "facturx-profile")]
+        facturx_profile: Option<String>,
 
         /// Generate hierarchical PDF /Outlines bookmarks from <h1>-<h3> headings (default: true; pass --bookmarks=false or --no-bookmarks to disable)
         #[arg(
@@ -220,6 +228,38 @@ fn build_encryption(
     })
 }
 
+fn load_facturx(
+    xml_path: Option<&Path>,
+    profile_str: Option<&str>,
+) -> Result<Option<FacturXConfig>, String> {
+    let profile_opt = match profile_str {
+        Some(raw) => Some(FacturXProfile::parse(raw).ok_or_else(|| {
+            format!(
+                "unsupported --facturx-profile '{raw}' (expected MINIMUM, BASIC WL, BASIC, EN16931, or EXTENDED)"
+            )
+        })?),
+        None => None,
+    };
+    let Some(path) = xml_path else {
+        if profile_opt.is_some() {
+            return Err("--facturx-profile requires --facturx-xml <file>".to_string());
+        }
+        return Ok(None);
+    };
+    let xml_bytes = fs::read(path)
+        .map_err(|e| format!("failed to read Factur-X XML {}: {e}", path.display()))?;
+    let profile = profile_opt
+        .or_else(|| {
+            std::str::from_utf8(&xml_bytes)
+                .ok()
+                .and_then(FacturXProfile::detect_from_xml)
+        })
+        .unwrap_or(FacturXProfile::En16931);
+    let cfg = FacturXConfig::new(xml_bytes, profile);
+    cfg.validate().map_err(|e| e.to_string())?;
+    Ok(Some(cfg))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_options(
     page_size: Option<&str>,
@@ -233,6 +273,7 @@ fn build_options(
     file_access: Option<&str>,
     interactive_forms: bool,
     encryption: Option<PdfEncryption>,
+    facturx: Option<FacturXConfig>,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -267,10 +308,11 @@ fn build_options(
     opts.font_dir = font_dir;
     opts.base_dir = base_dir;
     opts.attachments = attachments;
-    opts.pdfa3 = pdfa3;
+    opts.pdfa3 = pdfa3 || facturx.is_some();
     opts.bookmarks = bookmarks;
     opts.interactive_forms = interactive_forms;
     opts.encryption = encryption;
+    opts.facturx = facturx;
 
     Ok(opts)
 }
@@ -295,6 +337,8 @@ fn run(cli: Cli) -> Result<(), String> {
             attach,
             attach_mime,
             pdfa3,
+            facturx_xml,
+            facturx_profile,
             bookmarks,
             no_bookmarks,
             file_access,
@@ -321,6 +365,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
 
             let attachments = load_attachments(&attach, &attach_mime)?;
+            let facturx = load_facturx(facturx_xml.as_deref(), facturx_profile.as_deref())?;
             let encryption = build_encryption(user_password, owner_password, no_print, no_copy);
             let opts = build_options(
                 page_size.as_deref(),
@@ -334,6 +379,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 file_access.as_deref(),
                 interactive_forms,
                 encryption,
+                facturx,
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -452,6 +498,12 @@ fn run(cli: Cli) -> Result<(), String> {
                     info.has_trailer_id,
                     info.unembedded_font_count
                 );
+                if info.has_facturx {
+                    println!(
+                        "Factur-X:   yes (profile={})",
+                        info.facturx_profile.as_deref().unwrap_or("EN 16931")
+                    );
+                }
                 for (i, mb) in info.media_boxes.iter().enumerate() {
                     println!(
                         "MediaBox[{}]: [{:.2} {:.2} {:.2} {:.2}] ({:.2} x {:.2} pt)",
@@ -506,6 +558,7 @@ mod tests {
             Some("base-dir"),
             true,
             None,
+            None,
         );
         assert!(opts.is_ok());
         if let Ok(o) = opts {
@@ -536,6 +589,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .is_err());
         assert!(build_options(
@@ -550,6 +604,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .is_err());
         assert!(build_options(
@@ -563,6 +618,7 @@ mod tests {
             true,
             Some("bogus"),
             false,
+            None,
             None,
         )
         .is_err());

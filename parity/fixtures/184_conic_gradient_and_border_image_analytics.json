@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Conic Gradient &amp; Border Image Analytics</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 8.8pt; color: #0f172a; margin: 0; }\n.framed { border: 4pt solid transparent; border-image: linear-gradient(90deg, #1d4ed8, #06b6d4, #10b981) 1; padding: 12pt; margin-bottom: 14pt; background: #f8fafc; }\n.charts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt; }\n.card { border: 1px solid #cbd5e1; border-radius: 5pt; padding: 10pt; text-align: center; }\n.pie { width: 88pt; height: 88pt; border-radius: 50%; margin: 6pt auto 10pt auto; }\n.p1 { background: conic-gradient(#2563eb 0% 45%, #10b981 45% 75%, #f59e0b 75% 90%, #ef4444 90% 100%); }\n.p2 { background: conic-gradient(from 45deg, #0f172a 0deg 120deg, #3b82f6 120deg 260deg, #a855f7 260deg 360deg); }\n.p3 { background: conic-gradient(#10b981 0% 62%, #e2e8f0 62% 100%); }\n.leg { font-size: 8pt; color: #475569; text-align: left; }\n</style></head><body>\n<div class=\"framed\">\n  <h1 style=\"margin:0 0 4pt 0;font-size:14pt;color:#0f172a;\">ASSET ALLOCATION &amp; TELEMETRY MIX</h1>\n  <div style=\"font-size:8.5pt;color:#475569;\">Native vector conic-gradient charts and linear-gradient border-image framing</div>\n</div>\n<div class=\"charts\">\n  <div class=\"card\"><strong>Portfolio Mix</strong><div class=\"pie p1\"></div><div class=\"leg\">Equities 45% · Bonds 30%<br>Real Assets 15% · Cash 10%</div></div>\n  <div class=\"card\"><strong>Compute Spend</strong><div class=\"pie p2\"></div><div class=\"leg\">Inference 33% · Storage 39%<br>Network &amp; Edge 28%</div></div>\n  <div class=\"card\"><strong>Renewable Grid Share</strong><div class=\"pie p3\"></div><div class=\"leg\">Zero-Carbon 62%<br>Conventional Backup 38%</div></div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "ASSET ALLOCATION & TELEMETRY MIX",
+    "Portfolio Mix",
+    "Renewable Grid Share",
+    "Zero-Carbon 62%"
+  ]
+}

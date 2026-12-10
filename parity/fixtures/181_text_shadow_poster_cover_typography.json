@@ -1,0 +1,13 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>Annual Engineering Summit Poster</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; margin: 0; color: #0f172a; }\n.poster { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 55%, #0ea5e9 100%); color: #ffffff; padding: 28pt 24pt; border-radius: 8pt; margin-bottom: 16pt; }\n.poster h1 { margin: 0 0 8pt 0; font-size: 26pt; font-weight: 700; text-shadow: 2pt 2pt 0 #020617; }\n.poster .sub { font-size: 11.5pt; color: #e0f2fe; text-shadow: 1pt 1pt 0 #0c4a6e; }\n.light-title { font-size: 16pt; font-weight: 700; color: #1e293b; text-shadow: 1.5pt 1.5pt 0 #cbd5e1; margin: 0 0 10pt 0; }\n.tracks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; }\n.track { border: 1px solid #cbd5e1; border-radius: 5pt; padding: 10pt; background: #f8fafc; }\n.track h3 { margin: 0 0 4pt 0; font-size: 10pt; color: #1e3a8a; }\n.track p { margin: 0; font-size: 8.5pt; color: #475569; line-height: 1.4; }\n</style></head><body>\n<div class=\"poster\">\n  <h1>SYSTEMS DESIGN SUMMIT 2026</h1>\n  <div class=\"sub\">Zero-Copy Rendering · Deterministic Cryptography · Formal Verification · Paris &amp; Berlin</div>\n</div>\n<h2 class=\"light-title\">Keynote Tracks &amp; Workshop Schedule</h2>\n<div class=\"tracks\">\n  <div class=\"track\"><h3>Track A — Compilers</h3><p>Deterministic build pipelines, IR verification, and polyhedral loop optimization for embedded targets.</p></div>\n  <div class=\"track\"><h3>Track B — Print Engines</h3><p>Sub-4ms pure-Rust HTML/CSS Paged Media rendering, PDF/A-3b archival standards, and glyph subsetting.</p></div>\n  <div class=\"track\"><h3>Track C — Security</h3><p>Memory-safe parsers, fuzzing harnesses, and zero-unsafe protocol implementations in production.</p></div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "SYSTEMS DESIGN SUMMIT 2026",
+    "Keynote Tracks & Workshop Schedule",
+    "Track B — Print Engines"
+  ]
+}
