@@ -10,7 +10,7 @@ use html_css_pdf_core::{
     apply_gotenberg_markdown_template, encrypt_pdf_document, markdown_to_html,
     merge_pdfs_with_encryption, render_html_to_pdf_with_cache, split_pdf_with_encryption,
     wrap_markdown_html_document, FacturXConfig, FacturXProfile, FileAccess, FontCache,
-    PdfEncryption, RenderOptions,
+    PdfEncryption, PdfSealOptions, RenderOptions,
 };
 
 /// Maximum accepted HTTP request body size (64 MiB).
@@ -968,6 +968,12 @@ fn handle_gotenberg_markdown(
             },
             "pdfa3" => opts.pdfa3 = parse_gotenberg_bool(&val),
             "pdfa" => opts.pdfa3 = val.to_ascii_lowercase().contains("3b"),
+            "pdfua" | "tagged" => opts.pdfua = parse_gotenberg_bool(&val),
+            "seal" => {
+                if parse_gotenberg_bool(&val) {
+                    opts.seal = Some(PdfSealOptions::default());
+                }
+            }
             "bookmarks" => opts.bookmarks = !(val.eq_ignore_ascii_case("false") || val == "0"),
             "userPassword" if !val.is_empty() => enc_user_password = Some(val),
             "ownerPassword" if !val.is_empty() => enc_owner_password = Some(val),
@@ -1256,6 +1262,14 @@ fn handle_gotenberg_html(
             }
             "pdfa" => {
                 opts.pdfa3 = val.to_ascii_lowercase().contains("3b");
+            }
+            "pdfua" | "tagged" => {
+                opts.pdfua = parse_gotenberg_bool(&val);
+            }
+            "seal" => {
+                if parse_gotenberg_bool(&val) {
+                    opts.seal = Some(PdfSealOptions::default());
+                }
             }
             "interactiveforms" => {
                 opts.interactive_forms = parse_gotenberg_bool(&val);

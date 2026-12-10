@@ -1,0 +1,27 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfua": true,
+  "expected_min_links": 1,
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/MarkInfo << /Marked true >>",
+    "/Lang (en-US)",
+    "/DisplayDocTitle true",
+    "/StructTreeRoot",
+    "pdfuaid:part>1<",
+    "/Alt (Annual renewable energy share chart 2024 to 2026)"
+  ],
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>Accessible Annual Sustainability Report 2026</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.5; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 4pt 0; color: #0f172a; }\nh2 { font-size: 11.25pt; margin: 11pt 0 4pt 0; color: #1e3a8a; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2pt; }\nh3 { font-size: 9.75pt; margin: 8pt 0 3pt 0; color: #0f766e; }\np { margin: 0 0 6pt 0; }\n.meta { font-size: 8.25pt; color: #475569; margin: 0 0 10pt 0; }\n.banner { background: #0f172a; color: #ffffff; padding: 11pt 14pt; border-radius: 4pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 2pt 0; }\n.banner .meta { color: #cbd5e1; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.25pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\ntbody.grp { break-inside: avoid; }\n.num { text-align: right; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.zebra { background: #f8fafc; }\n.cat { background: #eff6ff; color: #1e3a8a; font-weight: bold; vertical-align: middle; }\nfigure { margin: 8pt 0; padding: 8pt; border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; }\nfigcaption { font-size: 8.25pt; color: #475569; margin-top: 4pt; }\na { color: #1d4ed8; text-decoration: underline; }\n</style></head>\n<body>\n  <div class=\"banner\">\n    <h1>Annual Sustainability &amp; Impact Report 2026</h1>\n    <p class=\"meta\">Prepared in full conformance with ISO 14289-1 (PDF/UA-1) · European Accessibility Act Ready</p>\n  </div>\n  <h2>1. Executive Overview</h2>\n  <p>Meridian Green Systems reduced operational carbon intensity by 38.4% year-over-year while expanding pure-renewable data centers across six European regions. Full methodology tables are published at <a href=\"https://example.org/sustainability-2026\">example.org/sustainability-2026</a>.</p>\n  <h3>1.1 Core Accessibility &amp; Governance Highlights</h3>\n  <ul>\n    <li>Complete logical reading order encoded in PDF/UA-1 structure elements.</li>\n    <li>Monotonic heading hierarchy from Document title through section subsections.</li>\n    <li>Descriptive alternative text embedded on every visual figure and chart.</li>\n  </ul>\n  <h2>2. Audited Emissions Summary</h2>\n  <table>\n    <thead><tr><th scope=\"col\">Emission Scope</th><th scope=\"col\" class=\"num\">FY 2024 (tCO2e)</th><th scope=\"col\" class=\"num\">FY 2025 (tCO2e)</th><th scope=\"col\" class=\"num\">FY 2026 (tCO2e)</th><th scope=\"col\" class=\"num\">YoY Delta</th></tr></thead>\n    <tbody>\n      <tr><td>Scope 1 — Direct Fleet</td><td class=\"num\">1 420</td><td class=\"num\">1 190</td><td class=\"num\">860</td><td class=\"num\">-27.7%</td></tr>\n      <tr class=\"zebra\"><td>Scope 2 — Electricity</td><td class=\"num\">4 850</td><td class=\"num\">3 210</td><td class=\"num\">1 640</td><td class=\"num\">-48.9%</td></tr>\n      <tr><td>Scope 3 — Supply Chain</td><td class=\"num\">6 120</td><td class=\"num\">5 480</td><td class=\"num\">4 110</td><td class=\"num\">-25.0%</td></tr>\n      <tr class=\"tot\"><td>Total Consolidated</td><td class=\"num\">12 390</td><td class=\"num\">9 880</td><td class=\"num\">6 610</td><td class=\"num\">-33.1%</td></tr>\n    </tbody>\n  </table>\n  <h2>3. Renewable Energy Adoption</h2>\n  <figure>\n    <img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAcCAIAAACoDqudAAAAOklEQVR4nO3OoQHAIADAMOCBfYrk/vmZSiaSCzKfs8efrNuBL6EiVISKUBEqQkWoCBWhIlSEilARKi/YawErkdkoHgAAAABJRU5ErkJggg==\" width=\"48\" height=\"28\" alt=\"Annual renewable energy share chart 2024 to 2026\">\n    <figcaption>Figure 1: Verified renewable power coverage rising from 62% (2024) to 94% (2026).</figcaption>\n  </figure>\n</body></html>",
+  "expected_text_snippets": [
+    "Annual Sustainability & Impact Report 2026",
+    "Scope 2",
+    "6 610",
+    "Figure 1:"
+  ]
+}

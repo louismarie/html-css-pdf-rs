@@ -3,6 +3,8 @@
 //! dropped), and `@page` rules including margin-box at-rules such as
 //! `@bottom-center { content: "Page " counter(page) }`.
 
+use std::collections::BTreeMap;
+
 use crate::dom::{Document, NodeId};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,11 +98,39 @@ pub struct FontFaceRule {
     pub italic: bool,
 }
 
+/// W3C CSS Counter Styles Level 3 `system` algorithm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CounterSystem {
+    Cyclic,
+    Numeric,
+    Alphabetic,
+    Symbolic,
+    Fixed(i64),
+    Additive,
+    Extends(String),
+}
+
+/// Parsed CSS `@counter-style <name> { ... }` rule (CSS Counter Styles Level 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterStyleRule {
+    pub name: String,
+    pub system: CounterSystem,
+    pub symbols: Vec<String>,
+    pub additive_symbols: Vec<(i64, String)>,
+    pub prefix: Option<String>,
+    pub suffix: Option<String>,
+    pub negative: Option<(String, String)>,
+    pub pad: Option<(usize, String)>,
+    pub fallback: Option<String>,
+    pub range: Option<(Option<i64>, Option<i64>)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub pages: Vec<PageRule>,
     pub font_faces: Vec<FontFaceRule>,
+    pub counter_styles: BTreeMap<String, CounterStyleRule>,
 }
 
 fn strip_comments(css: &str) -> String {
@@ -670,6 +700,281 @@ pub fn extract_first_url(val: &str) -> Option<String> {
     extract_all_urls(val).into_iter().next()
 }
 
+fn unescape_css_quoted_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            None => break,
+            Some(h) if h.is_ascii_hexdigit() => {
+                let mut hex = String::new();
+                for _ in 0..6 {
+                    if let Some(&d) = chars.peek() {
+                        if d.is_ascii_hexdigit() {
+                            hex.push(d);
+                            chars.next();
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if chars.peek().is_some_and(|w| w.is_whitespace()) {
+                    chars.next();
+                }
+                if let Ok(cp) = u32::from_str_radix(&hex, 16) {
+                    if let Some(ch) = char::from_u32(cp) {
+                        out.push(ch);
+                    }
+                }
+            }
+            Some(esc) => {
+                chars.next();
+                out.push(esc);
+            }
+        }
+    }
+    out
+}
+
+fn split_counter_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while let Some(&b) = bytes.get(i) {
+            if b.is_ascii_whitespace() {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        let Some(&first) = bytes.get(i) else {
+            break;
+        };
+        if first == b'"' || first == b'\'' {
+            let q = first;
+            i += 1;
+            let start = i;
+            let mut end = bytes.len();
+            while let Some(&b) = bytes.get(i) {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    end = i;
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let inner = s.get(start..end).unwrap_or("");
+            out.push(unescape_css_quoted_token(inner));
+        } else {
+            let start = i;
+            while let Some(&b) = bytes.get(i) {
+                if b.is_ascii_whitespace() || b == b',' {
+                    break;
+                }
+                i += 1;
+            }
+            if let Some(tok) = s.get(start..i) {
+                if !tok.is_empty() {
+                    out.push(unescape_css_quoted_token(tok));
+                }
+            }
+            if bytes.get(i) == Some(&b',') {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn parse_counter_style_string(val: &str) -> Option<String> {
+    let t = val.trim();
+    if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+        || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+    {
+        return Some(unescape_css_quoted_token(
+            t.get(1..t.len() - 1).unwrap_or(""),
+        ));
+    }
+    None
+}
+
+fn parse_counter_style_block(name_raw: &str, body: &str, sheet: &mut Stylesheet) {
+    let name = name_raw.trim().to_ascii_lowercase();
+    if name.is_empty()
+        || matches!(
+            name.as_str(),
+            "none" | "initial" | "inherit" | "unset" | "decimal" | "disc" | "circle" | "square"
+        )
+    {
+        return;
+    }
+    let decls = parse_declarations(body);
+    let mut system = CounterSystem::Symbolic;
+    let mut symbols: Vec<String> = Vec::new();
+    let mut additive_symbols: Vec<(i64, String)> = Vec::new();
+    let mut prefix: Option<String> = None;
+    let mut suffix: Option<String> = None;
+    let mut negative: Option<(String, String)> = None;
+    let mut pad: Option<(usize, String)> = None;
+    let mut fallback: Option<String> = None;
+    let mut range: Option<(Option<i64>, Option<i64>)> = None;
+
+    for d in &decls {
+        match d.name.as_str() {
+            "system" => {
+                let parts: Vec<&str> = d.value.split_whitespace().collect();
+                match parts.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+                    Some("cyclic") => system = CounterSystem::Cyclic,
+                    Some("numeric") => system = CounterSystem::Numeric,
+                    Some("alphabetic") => system = CounterSystem::Alphabetic,
+                    Some("symbolic") => system = CounterSystem::Symbolic,
+                    Some("fixed") => {
+                        let start = parts
+                            .get(1)
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .unwrap_or(1);
+                        system = CounterSystem::Fixed(start);
+                    }
+                    Some("additive") => system = CounterSystem::Additive,
+                    Some("extends") => {
+                        if let Some(base) = parts.get(1) {
+                            let b = base.trim().to_ascii_lowercase();
+                            if !b.is_empty() {
+                                system = CounterSystem::Extends(b);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "symbols" => {
+                let syms = split_counter_tokens(&d.value);
+                if !syms.is_empty() {
+                    symbols = syms;
+                }
+            }
+            "additive-symbols" => {
+                let mut pairs: Vec<(i64, String)> = Vec::new();
+                for entry in split_top(&d.value, b',') {
+                    let toks = split_counter_tokens(entry);
+                    if toks.len() >= 2 {
+                        if let (Ok(w), Some(sym)) = (
+                            toks.first().map_or("", String::as_str).parse::<i64>(),
+                            toks.get(1),
+                        ) {
+                            if w >= 0 {
+                                pairs.push((w, sym.clone()));
+                            }
+                        }
+                    }
+                }
+                pairs.sort_by_key(|a| std::cmp::Reverse(a.0));
+                if !pairs.is_empty() {
+                    additive_symbols = pairs;
+                }
+            }
+            "prefix" => {
+                if let Some(s) = parse_counter_style_string(&d.value) {
+                    prefix = Some(s);
+                } else {
+                    let toks = split_counter_tokens(&d.value);
+                    if let Some(first) = toks.first() {
+                        prefix = Some(first.clone());
+                    }
+                }
+            }
+            "suffix" => {
+                if let Some(s) = parse_counter_style_string(&d.value) {
+                    suffix = Some(s);
+                } else {
+                    let toks = split_counter_tokens(&d.value);
+                    if let Some(first) = toks.first() {
+                        suffix = Some(first.clone());
+                    }
+                }
+            }
+            "negative" => {
+                let toks = split_counter_tokens(&d.value);
+                if let Some(neg_pre) = toks.first() {
+                    let neg_suf = toks.get(1).cloned().unwrap_or_default();
+                    negative = Some((neg_pre.clone(), neg_suf));
+                }
+            }
+            "pad" => {
+                let toks = split_counter_tokens(&d.value);
+                if toks.len() >= 2 {
+                    if let (Ok(min_len), Some(sym)) = (
+                        toks.first().map_or("", String::as_str).parse::<usize>(),
+                        toks.get(1),
+                    ) {
+                        pad = Some((min_len.min(32), sym.clone()));
+                    } else if let (Some(sym), Ok(min_len)) = (
+                        toks.first(),
+                        toks.get(1).map_or("", String::as_str).parse::<usize>(),
+                    ) {
+                        pad = Some((min_len.min(32), sym.clone()));
+                    }
+                }
+            }
+            "fallback" => {
+                let fb = d.value.trim().to_ascii_lowercase();
+                if !fb.is_empty() {
+                    fallback = Some(fb);
+                }
+            }
+            "range" => {
+                let low_v = d.value.trim().to_ascii_lowercase();
+                if low_v == "auto" {
+                    range = None;
+                } else {
+                    let parts: Vec<&str> = low_v.split_whitespace().collect();
+                    if parts.len() >= 2 {
+                        let parse_bound = |tok: &str| -> Option<Option<i64>> {
+                            if tok == "infinite" {
+                                Some(None)
+                            } else {
+                                tok.parse::<i64>().ok().map(Some)
+                            }
+                        };
+                        if let (Some(lo), Some(hi)) = (
+                            parts.first().and_then(|t| parse_bound(t)),
+                            parts.get(1).and_then(|t| parse_bound(t)),
+                        ) {
+                            range = Some((lo, hi));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    sheet.counter_styles.insert(
+        name.clone(),
+        CounterStyleRule {
+            name,
+            system,
+            symbols,
+            additive_symbols,
+            prefix,
+            suffix,
+            negative,
+            pad,
+            fallback,
+            range,
+        },
+    );
+}
+
 fn parse_font_face_block(body: &str, sheet: &mut Stylesheet) {
     let decls = parse_declarations(body);
     let mut family = String::new();
@@ -813,6 +1118,7 @@ fn parse_into(css: &str, sheet: &mut Stylesheet, depth: usize) {
                 "layer" | "document" => parse_into(body, sheet, depth + 1),
                 "page" => parse_page_block(args, body, sheet),
                 "font-face" => parse_font_face_block(body, sheet),
+                "counter-style" => parse_counter_style_block(args, body, sheet),
                 _ => {}
             }
             rest = rest.get(close + 1..).unwrap_or("");
@@ -1290,6 +1596,7 @@ fn is_supported_property(prop: &str) -> bool {
             | "direction"
             | "list-style"
             | "list-style-type"
+            | "list-style-position"
             | "table-layout"
             | "caption-side"
             | "object-fit"

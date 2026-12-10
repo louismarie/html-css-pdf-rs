@@ -1,0 +1,22 @@
+{
+  "page_size": "A4 landscape",
+  "expected_width_pt": 841.89,
+  "expected_height_pt": 595.28,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "seal": true,
+  "seal_signer": "Polytechnic Institute Registrar",
+  "seal_reason": "Official Digital Diploma Integrity Seal",
+  "expected_pdf_strings": [
+    "/Type /Sig",
+    "/ByteRange",
+    "/GTS_PDFA1"
+  ],
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>Master of Science Diploma</title><style>\n@page { size: A4 landscape; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Serif\", Georgia, serif; margin: 0; color: #0f172a; }\n.border { border: 4pt double #1e293b; padding: 28pt 36pt; text-align: center; background: #fffdf8; }\n.uni { font-size: 13pt; letter-spacing: 2pt; text-transform: uppercase; color: #334155; margin-bottom: 8pt; }\nh1 { font-size: 26pt; color: #1e3a8a; margin: 8pt 0; }\n.name { font-size: 22pt; font-weight: bold; color: #0f172a; margin: 14pt 0; border-bottom: 1pt solid #94a3b8; display: inline-block; padding: 0 24pt 4pt 24pt; }\n.degree { font-size: 15pt; font-style: italic; color: #0f766e; margin: 8pt 0 18pt 0; }\n.sigs { display: flex; justify-content: space-between; margin-top: 34pt; padding: 0 30pt; font-size: 9.5pt; }\n.sig-line { border-top: 0.75pt solid #475569; padding-top: 4pt; width: 170pt; }\n</style></head>\n<body>\n  <div class=\"border\">\n    <div class=\"uni\">Northern Institute of Technology</div>\n    <h1>Master of Science in Systems Engineering</h1>\n    <p>Upon the recommendation of the Faculty Senate, the Board of Trustees hereby confers upon</p>\n    <div class=\"name\">Lucas Henri Bernard</div>\n    <div class=\"degree\">With Highest Distinction (Summa Cum Laude)</div>\n    <p>all rights, honors, and privileges appertaining to this degree. Sealed cryptographically on December 10, 2026.</p>\n    <div class=\"sigs\">\n      <div class=\"sig-line\"><strong>Prof. H. Lindqvist</strong><br>Dean of Engineering</div>\n      <div class=\"sig-line\"><strong>Dr. S. Takahashi</strong><br>University Registrar</div>\n    </div>\n  </div>\n</body></html>",
+  "expected_text_snippets": [
+    "NORTHERN INSTITUTE OF TECHNOLOGY",
+    "Lucas Henri Bernard",
+    "Summa Cum Laude"
+  ]
+}

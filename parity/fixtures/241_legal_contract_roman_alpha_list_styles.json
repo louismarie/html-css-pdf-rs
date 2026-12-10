@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>Share Purchase Agreement</title><style>\n@page { size: A4; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Serif\", Georgia, serif; font-size: 9.4pt; line-height: 1.44; color: #0f172a; margin: 0; }\nh1 { font-size: 14.5pt; text-align: center; text-transform: uppercase; letter-spacing: 1pt; border-bottom: 1.5pt solid #0f172a; padding-bottom: 6pt; margin: 0 0 10pt 0; }\n@counter-style article-rom {\n  system: extends upper-roman;\n  prefix: \"Article \";\n  suffix: \" — \";\n}\nol.art { list-style-type: article-rom; padding-left: 62pt; }\nol.dlz { list-style-type: decimal-leading-zero; padding-left: 26pt; }\nol.ua { list-style-type: upper-alpha; padding-left: 22pt; }\nol.la { list-style-type: lower-alpha; padding-left: 22pt; }\nol.lr { list-style-type: lower-roman; padding-left: 22pt; }\nul.circ { list-style-type: circle; padding-left: 20pt; }\nul.sq { list-style-type: square; padding-left: 20pt; }\nli { margin-bottom: 3.5pt; }\n</style></head>\n<body>\n  <h1>Share Purchase &amp; Escrow Agreement</h1>\n  <ol class=\"art\">\n    <li><strong>Definitions and Interpretation</strong>\n      <ol class=\"dlz\">\n        <li>Capitalized terms have the meanings set forth in Schedule A.</li>\n        <li>Closing Deliverables required prior to wire release:\n          <ol class=\"ua\">\n            <li>Executed stock transfer certificates;</li>\n            <li>Board resolutions authorizing transfer:\n              <ol class=\"la\">\n                <li>Seller unanimous consent resolution;</li>\n                <li>Escrow release instruction letter:\n                  <ol class=\"lr\">\n                    <li>Primary signatory verification;</li>\n                    <li>Counter-signature by Escrow Agent.</li>\n                  </ol>\n                </li>\n              </ol>\n            </li>\n          </ol>\n        </li>\n      </ol>\n    </li>\n    <li><strong>Representations &amp; Covenants</strong>\n      <ul class=\"circ\">\n        <li>Clear and unencumbered title to all issued shares\n          <ul class=\"sq\">\n            <li>No pending litigation or tax liens</li>\n            <li>Full compliance with statutory filings</li>\n          </ul>\n        </li>\n      </ul>\n    </li>\n    <li><strong>Governing Law &amp; Arbitration</strong>\n      <ol class=\"dlz\">\n        <li>This Agreement is governed by the laws of Switzerland.</li>\n        <li>Disputes shall be resolved under ICC Arbitration Rules in Geneva.</li>\n      </ol>\n    </li>\n  </ol>\n</body></html>",
+  "expected_text_snippets": [
+    "SHARE PURCHASE & ESCROW AGREEMENT",
+    "Article I —",
+    "Article III —",
+    "01.",
+    "02.",
+    "A.",
+    "ii."
+  ]
+}

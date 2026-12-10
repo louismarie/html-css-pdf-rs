@@ -11,8 +11,9 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
     encrypt_pdf_document, inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf,
-    split_pdf_with_encryption, validate_pdfa3, Attachment, FacturXConfig, FacturXProfile,
-    FileAccess, FontCache, PageSize, PdfEncryption, RenderOptions,
+    seal_pdf_document, split_pdf_with_encryption, validate_pdfa3, validate_pdfua, verify_pdf_seal,
+    Attachment, FacturXConfig, FacturXProfile, FileAccess, FontCache, PageSize, PdfEncryption,
+    PdfSealOptions, RenderOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -31,6 +32,7 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Render an HTML/CSS file (or stdin with `-`) to PDF 1.7
     Render {
@@ -114,6 +116,22 @@ enum Command {
         /// Restrict copying/extracting text and graphics in the encrypted PDF permission flags
         #[arg(long = "no-copy")]
         no_copy: bool,
+
+        /// Emit ISO 14289-1 (PDF/UA-1) accessible tagged PDF structure (/StructTreeRoot, /MarkInfo, /Lang, /ViewerPreferences, XMP pdfuaid:part=1)
+        #[arg(long = "pdfua", alias = "tagged")]
+        pdfua: bool,
+
+        /// Embed an ISO 32000-1 SHA-256 /ByteRange tamper-evident integrity seal
+        #[arg(long = "seal")]
+        seal: bool,
+
+        /// Signer/issuer name recorded in the integrity seal (/Name)
+        #[arg(long = "seal-signer")]
+        seal_signer: Option<String>,
+
+        /// Reason recorded in the integrity seal (/Reason)
+        #[arg(long = "seal-reason")]
+        seal_reason: Option<String>,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -227,6 +245,50 @@ enum Command {
         /// Require a valid embedded Factur-X / ZUGFeRD CII XML e-invoice payload
         #[arg(long = "require-facturx")]
         require_facturx: bool,
+    },
+
+    /// Structural ISO 14289-1 (PDF/UA-1) accessibility preflight validator
+    #[command(name = "validate-pdfua")]
+    ValidatePdfua {
+        /// Path to PDF file to validate
+        file: PathBuf,
+
+        /// Emit JSON preflight report instead of human-readable text
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Embed a deterministic ISO 32000-1 SHA-256 /ByteRange tamper-evident integrity seal into a PDF
+    Seal {
+        /// Input PDF file to seal
+        input: PathBuf,
+
+        /// Output sealed PDF path
+        #[arg(short = 'o', long = "output")]
+        output: PathBuf,
+
+        /// Signer/issuer name written to /Name
+        #[arg(long = "signer")]
+        signer: Option<String>,
+
+        /// Purpose written to /Reason
+        #[arg(long = "reason")]
+        reason: Option<String>,
+
+        /// Optional location written to /Location
+        #[arg(long = "location")]
+        location: Option<String>,
+    },
+
+    /// Verify an ISO 32000-1 SHA-256 /ByteRange tamper-evident PDF integrity seal
+    #[command(name = "verify-seal")]
+    VerifySeal {
+        /// Path to PDF file to verify
+        file: PathBuf,
+
+        /// Emit JSON verification report instead of human-readable text
+        #[arg(long)]
+        json: bool,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -419,6 +481,10 @@ fn run(cli: Cli) -> Result<(), String> {
             owner_password,
             no_print,
             no_copy,
+            pdfua,
+            seal,
+            seal_signer,
+            seal_reason,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -439,7 +505,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let attachments = load_attachments(&attach, &attach_mime)?;
             let facturx = load_facturx(facturx_xml.as_deref(), facturx_profile.as_deref())?;
             let encryption = build_encryption(user_password, owner_password, no_print, no_copy);
-            let opts = build_options(
+            let mut opts = build_options(
                 page_size.as_deref(),
                 landscape,
                 margin.as_deref(),
@@ -453,6 +519,17 @@ fn run(cli: Cli) -> Result<(), String> {
                 encryption,
                 facturx,
             )?;
+            opts.pdfua = pdfua;
+            if seal || seal_signer.is_some() || seal_reason.is_some() {
+                let mut s = PdfSealOptions::default();
+                if let Some(signer) = seal_signer.filter(|v| !v.trim().is_empty()) {
+                    s.signer = signer;
+                }
+                if let Some(reason) = seal_reason.filter(|v| !v.trim().is_empty()) {
+                    s.reason = reason;
+                }
+                opts.seal = Some(s);
+            }
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
             if let Some(parent) = output.parent() {
@@ -666,6 +743,146 @@ fn run(cli: Cli) -> Result<(), String> {
                 ))
             }
         }
+        Some(Command::ValidatePdfua { file, json }) => {
+            let bytes =
+                fs::read(&file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+            let report = validate_pdfua(&bytes);
+            if json {
+                let text = serde_json::to_string_pretty(&report)
+                    .map_err(|e| format!("failed to serialize json: {e}"))?;
+                println!("{text}");
+            } else {
+                println!("File:       {}", file.display());
+                println!(
+                    "Verdict:    {}",
+                    if report.valid { "VALID" } else { "INVALID" }
+                );
+                println!("PDF/UA-1:   {}", report.is_pdfua1);
+                println!("Marked:     {}", report.marked);
+                println!(
+                    "Lang:       {}",
+                    report.lang.as_deref().unwrap_or("<missing>")
+                );
+                println!(
+                    "DocTitle:   {} (display={})",
+                    report.title.as_deref().unwrap_or("<missing>"),
+                    report.display_doc_title
+                );
+                println!(
+                    "StructTree: {} ({} element(s), {} figure(s), {} missing /Alt)",
+                    report.has_struct_tree,
+                    report.struct_elem_count,
+                    report.figure_count,
+                    report.figures_missing_alt
+                );
+                for chk in &report.checks {
+                    let tag = if chk.passed {
+                        "PASS"
+                    } else if chk.severity == "warning" {
+                        "WARN"
+                    } else {
+                        "FAIL"
+                    };
+                    println!("  [{tag}] {} — {}", chk.id, chk.detail);
+                }
+            }
+            if report.valid {
+                Ok(())
+            } else {
+                Err(format!(
+                    "PDF/UA-1 validation failed with {} error(s)",
+                    report.errors.len()
+                ))
+            }
+        }
+        Some(Command::Seal {
+            input,
+            output,
+            signer,
+            reason,
+            location,
+        }) => {
+            let data =
+                fs::read(&input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
+            let mut sopts = PdfSealOptions::default();
+            if let Some(s) = signer.filter(|v| !v.trim().is_empty()) {
+                sopts.signer = s;
+            }
+            if let Some(r) = reason.filter(|v| !v.trim().is_empty()) {
+                sopts.reason = r;
+            }
+            sopts.location = location.filter(|v| !v.trim().is_empty());
+            let art = seal_pdf_document(&data, &sopts).map_err(|e| e.to_string())?;
+            if let Some(parent) = output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+                }
+            }
+            fs::write(&output, &art.bytes)
+                .map_err(|e| format!("failed to write {}: {e}", output.display()))?;
+            let rep = verify_pdf_seal(&art.bytes);
+            println!(
+                "Sealed {} -> {} ({} page(s), {} bytes, SHA-256={})",
+                input.display(),
+                output.display(),
+                art.page_count,
+                art.bytes.len(),
+                rep.computed_sha256.as_deref().unwrap_or("?")
+            );
+            Ok(())
+        }
+        Some(Command::VerifySeal { file, json }) => {
+            let bytes =
+                fs::read(&file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+            let report = verify_pdf_seal(&bytes);
+            if json {
+                let text = serde_json::to_string_pretty(&report)
+                    .map_err(|e| format!("failed to serialize json: {e}"))?;
+                println!("{text}");
+            } else {
+                println!("File:       {}", file.display());
+                println!(
+                    "Verdict:    {}",
+                    if report.valid {
+                        "INTACT (VALID)"
+                    } else if report.tampered {
+                        "TAMPERED (INVALID)"
+                    } else {
+                        "UNSEALED (INVALID)"
+                    }
+                );
+                if let Some(ref signer) = report.signer {
+                    println!("Signer:     {signer}");
+                }
+                if let Some(ref reason) = report.reason {
+                    println!("Reason:     {reason}");
+                }
+                if let Some(br) = report.byte_range {
+                    println!(
+                        "ByteRange:  [{}, {}, {}, {}] ({}/{} bytes covered)",
+                        br[0], br[1], br[2], br[3], report.covered_bytes, report.file_size_bytes
+                    );
+                }
+                if let Some(ref exp) = report.expected_sha256 {
+                    println!("Expected:   {exp}");
+                }
+                if let Some(ref got) = report.computed_sha256 {
+                    println!("Computed:   {got}");
+                }
+                for err in &report.errors {
+                    println!("  [FAIL] {err}");
+                }
+            }
+            if report.valid {
+                Ok(())
+            } else {
+                Err(format!(
+                    "PDF integrity seal verification failed: {}",
+                    report.errors.join("; ")
+                ))
+            }
+        }
         Some(Command::Inspect { file, json }) => {
             let bytes =
                 fs::read(&file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
@@ -709,6 +926,18 @@ fn run(cli: Cli) -> Result<(), String> {
                         "Factur-X:   yes (profile={})",
                         info.facturx_profile.as_deref().unwrap_or("EN 16931")
                     );
+                }
+                if info.is_tagged || info.has_struct_tree {
+                    println!(
+                        "PDF/UA-1:   tagged={} struct_tree={} xmp={} lang={}",
+                        info.is_tagged,
+                        info.has_struct_tree,
+                        info.has_pdfua_xmp,
+                        info.doc_lang.as_deref().unwrap_or("-")
+                    );
+                }
+                if info.has_integrity_seal {
+                    println!("Sealed:     yes (ISO 32000 SHA-256 /ByteRange)");
                 }
                 for (i, mb) in info.media_boxes.iter().enumerate() {
                     println!(

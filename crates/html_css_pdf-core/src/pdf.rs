@@ -65,13 +65,15 @@ pub struct WrittenPdf {
     pub vector_op_count: usize,
 }
 
-/// PDF `/Info` document metadata extracted from `<title>` and `<meta>` tags.
+/// PDF `/Info` document metadata extracted from `<title>`, `<html lang>`, and `<meta>` tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfMetadata {
     pub title: Option<String>,
     pub author: Option<String>,
     pub subject: Option<String>,
     pub keywords: Option<String>,
+    #[serde(default)]
+    pub lang: Option<String>,
 }
 
 /// An embedded file attachment (PDF 1.7 `/EmbeddedFiles` + PDF/A-3 `/AF`),
@@ -132,6 +134,23 @@ pub struct PdfInfo {
     pub has_facturx: bool,
     #[serde(default)]
     pub facturx_profile: Option<String>,
+    #[serde(default)]
+    pub is_tagged: bool,
+    #[serde(default)]
+    pub has_struct_tree: bool,
+    #[serde(default)]
+    pub has_pdfua_xmp: bool,
+    #[serde(default)]
+    pub doc_lang: Option<String>,
+    #[serde(default)]
+    pub has_integrity_seal: bool,
+}
+
+/// Optional ISO 14289-1 (PDF/UA-1) logical structure tagging configuration.
+#[derive(Debug, Clone)]
+pub struct PdfTagging<'a> {
+    pub struct_tree: &'a crate::validate_pdfua::StructElemNode,
+    pub lang: String,
 }
 
 /// Optional Factur-X / ZUGFeRD XMP extension metadata emitted in PDF/A-3b `/Metadata`.
@@ -498,9 +517,13 @@ fn build_linear_gradient_shading_dict(
     build_axial_shading_dict(px0, py0, px1, py1, stops)
 }
 
-/// Deterministic pure-Rust SHA-256 returning the first 16 bytes formatted as 32 uppercase hex chars
-/// (for PDF trailer `/ID [<hex> <hex>]`).
-fn deterministic_pdf_id_hex(data: &[u8]) -> String {
+/// Compute FIPS 180-4 SHA-256 digest of `data` in pure Rust (`#![forbid(unsafe_code)]`).
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    sha256_slices(&[data])
+}
+
+/// Compute FIPS 180-4 SHA-256 over a sequence of byte slices without copying the entire payload.
+pub fn sha256_slices(slices: &[&[u8]]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -517,26 +540,21 @@ fn deterministic_pdf_id_hex(data: &[u8]) -> String {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
+    let total_len: usize = slices.iter().map(|s| s.len()).sum();
+    let bit_len = (total_len as u64).wrapping_mul(8);
+    let mut buf = [0u8; 64];
+    let mut buf_len = 0usize;
 
-    let mut off = 0usize;
-    while let Some(block) = padded.get(off..off + 64) {
-        off += 64;
+    let compress = |h: &mut [u32; 8], block: &[u8; 64]| {
         let mut w = [0u32; 64];
         for (i, slot) in w.iter_mut().enumerate().take(16) {
             let base = i * 4;
-            let b0 = block.get(base).copied().unwrap_or(0);
-            let b1 = block.get(base + 1).copied().unwrap_or(0);
-            let b2 = block.get(base + 2).copied().unwrap_or(0);
-            let b3 = block.get(base + 3).copied().unwrap_or(0);
-            *slot = u32::from_be_bytes([b0, b1, b2, b3]);
+            *slot = u32::from_be_bytes([
+                block[base],
+                block[base + 1],
+                block[base + 2],
+                block[base + 3],
+            ]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -546,7 +564,7 @@ fn deterministic_pdf_id_hex(data: &[u8]) -> String {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -575,13 +593,75 @@ fn deterministic_pdf_id_hex(data: &[u8]) -> String {
         h[5] = h[5].wrapping_add(f);
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
+    };
+
+    for &slice in slices {
+        let mut pos = 0usize;
+        while pos < slice.len() {
+            let take = (64 - buf_len).min(slice.len() - pos);
+            if let (Some(dst), Some(src)) = (
+                buf.get_mut(buf_len..buf_len + take),
+                slice.get(pos..pos + take),
+            ) {
+                dst.copy_from_slice(src);
+            }
+            buf_len += take;
+            pos += take;
+            if buf_len == 64 {
+                compress(&mut h, &buf);
+                buf_len = 0;
+            }
+        }
     }
 
-    let mut hex = String::with_capacity(32);
-    for word in &h[..4] {
-        let _ = write!(hex, "{word:08X}");
+    if let Some(slot) = buf.get_mut(buf_len) {
+        *slot = 0x80;
+    }
+    buf_len += 1;
+    if buf_len > 56 {
+        if let Some(tail) = buf.get_mut(buf_len..) {
+            tail.fill(0);
+        }
+        compress(&mut h, &buf);
+        buf.fill(0);
+    } else if let Some(mid) = buf.get_mut(buf_len..56) {
+        mid.fill(0);
+    }
+    buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+    compress(&mut h, &buf);
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Format a 32-byte SHA-256 digest as 64 uppercase hexadecimal characters.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = sha256_bytes(data);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(hex, "{b:02X}");
     }
     hex
+}
+
+/// Format a SHA-256 digest over multiple byte slices as 64 uppercase hexadecimal characters.
+pub fn sha256_slices_hex(slices: &[&[u8]]) -> String {
+    let digest = sha256_slices(slices);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(hex, "{b:02X}");
+    }
+    hex
+}
+
+/// Deterministic pure-Rust SHA-256 returning the first 16 bytes formatted as 32 uppercase hex chars
+/// (for PDF trailer `/ID [<hex> <hex>]`).
+fn deterministic_pdf_id_hex(data: &[u8]) -> String {
+    let full = sha256_hex(data);
+    full.get(..32).unwrap_or("").to_string()
 }
 
 /// Build a compact, spec-valid sRGB IEC61966-2.1 ICC v2.1 profile (976 bytes)
@@ -711,30 +791,33 @@ fn xml_escape(s: &str) -> String {
 /// `dc:description`), `pdf:Producer`, `pdf:Keywords`, and `xmp:CreatorTool`.
 /// When `pdfa3` is `true`, also includes ISO 19005-3 (`pdfaid:part=3`, `pdfaid:conformance=B`)
 /// and the Factur-X / ZUGFeRD PDF/A extension schema.
+/// When `pdfua` is `true`, also includes ISO 14289-1 (`pdfuaid:part=1`).
 fn build_xmp_metadata(
     meta: &PdfMetadata,
     attachments: &[&Attachment],
     pdfa3: bool,
+    pdfua: bool,
     facturx_meta: Option<&FacturXXmpMeta>,
 ) -> String {
     let title = xml_escape(
         meta.title
             .as_deref()
-            .unwrap_or(if pdfa3 { "Document" } else { "" }),
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if pdfa3 || pdfua { "Document" } else { "" }),
     );
-    let author =
-        xml_escape(
-            meta.author
-                .as_deref()
-                .unwrap_or(if pdfa3 { "html-css-pdf-rs" } else { "" }),
-        );
+    let author = xml_escape(
+        meta.author
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if pdfa3 { "html-css-pdf-rs" } else { "" }),
+    );
     let subject = xml_escape(meta.subject.as_deref().unwrap_or(""));
     let keywords = xml_escape(meta.keywords.as_deref().unwrap_or(""));
     let xml_att = attachments
         .iter()
         .find(|a| a.mime_type.to_ascii_lowercase().contains("xml"));
 
-    let mut xmp = String::with_capacity(if pdfa3 { 2048 } else { 1024 });
+    let mut xmp = String::with_capacity(if pdfa3 || pdfua { 2400 } else { 1024 });
     xmp.push_str("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
     xmp.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
     xmp.push_str("  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
@@ -744,6 +827,13 @@ fn build_xmp_metadata(
         );
         xmp.push_str("      <pdfaid:part>3</pdfaid:part>\n");
         xmp.push_str("      <pdfaid:conformance>B</pdfaid:conformance>\n");
+        xmp.push_str("    </rdf:Description>\n");
+    }
+    if pdfua {
+        xmp.push_str(
+            "    <rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\n",
+        );
+        xmp.push_str("      <pdfuaid:part>1</pdfuaid:part>\n");
         xmp.push_str("    </rdf:Description>\n");
     }
 
@@ -828,6 +918,31 @@ fn build_xmp_metadata(
         xmp.push_str("              </rdf:Seq>\n");
         xmp.push_str("            </pdfaSchema:property>\n");
         xmp.push_str("          </rdf:li>\n");
+        if pdfua {
+            xmp.push_str("          <rdf:li rdf:parseType=\"Resource\">\n");
+            xmp.push_str(
+                "            <pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>\n",
+            );
+            xmp.push_str(
+                "            <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>\n",
+            );
+            xmp.push_str("            <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>\n");
+            xmp.push_str("            <pdfaSchema:property>\n");
+            xmp.push_str("              <rdf:Seq>\n");
+            xmp.push_str("                <rdf:li rdf:parseType=\"Resource\">\n");
+            xmp.push_str("                  <pdfaProperty:name>part</pdfaProperty:name>\n");
+            xmp.push_str(
+                "                  <pdfaProperty:valueType>Integer</pdfaProperty:valueType>\n",
+            );
+            xmp.push_str(
+                "                  <pdfaProperty:category>internal</pdfaProperty:category>\n",
+            );
+            xmp.push_str("                  <pdfaProperty:description>Part of ISO 14289 standard</pdfaProperty:description>\n");
+            xmp.push_str("                </rdf:li>\n");
+            xmp.push_str("              </rdf:Seq>\n");
+            xmp.push_str("            </pdfaSchema:property>\n");
+            xmp.push_str("          </rdf:li>\n");
+        }
         xmp.push_str("        </rdf:Bag>\n");
         xmp.push_str("      </pdfaExtension:schemas>\n");
         xmp.push_str("    </rdf:Description>\n");
@@ -1722,6 +1837,44 @@ pub fn write_pdf_per_page_with_facturx(
     interactive_forms: bool,
     facturx_meta: Option<&FacturXXmpMeta>,
 ) -> Result<WrittenPdf, RenderError> {
+    write_pdf_per_page_full(
+        pages,
+        margin_items,
+        images,
+        fonts,
+        page_geoms,
+        meta,
+        attachments,
+        pdfa3,
+        emit_bookmarks,
+        scale,
+        interactive_forms,
+        facturx_meta,
+        None,
+    )
+}
+
+/// Serialize laid-out pages with full compliance options: per-page geometry, PDF/A-3b,
+/// Factur-X / ZUGFeRD XMP metadata, interactive `/AcroForm`, and ISO 14289-1 (PDF/UA-1)
+/// logical structure tagging (`/StructTreeRoot`, `/MarkInfo`, `/Lang`, `/ViewerPreferences`,
+/// `BDC`/`EMC` marked-content sequences, and XMP `pdfuaid:part=1`).
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdf_per_page_full(
+    pages: &[Vec<Item>],
+    margin_items: &[Vec<Item>],
+    images: &[DecodedImage],
+    fonts: &FontRegistry,
+    page_geoms: &[PageGeometry],
+    meta: &PdfMetadata,
+    attachments: &[Attachment],
+    pdfa3: bool,
+    emit_bookmarks: bool,
+    scale: f64,
+    interactive_forms: bool,
+    facturx_meta: Option<&FacturXXmpMeta>,
+    tagging: Option<&PdfTagging<'_>>,
+) -> Result<WrittenPdf, RenderError> {
+    let is_tagged = tagging.is_some();
     let fallback_geom = page_geoms.first().copied().unwrap_or(PageGeometry {
         width_pt: 595.28,
         height_pt: 841.89,
@@ -2144,7 +2297,7 @@ pub fn write_pdf_per_page_with_facturx(
         || meta.author.as_deref().is_some_and(|s| !s.is_empty())
         || meta.subject.as_deref().is_some_and(|s| !s.is_empty())
         || meta.keywords.as_deref().is_some_and(|s| !s.is_empty());
-    let metadata_id = if pdfa3 || has_doc_meta {
+    let metadata_id = if pdfa3 || is_tagged || has_doc_meta {
         let mid = next_id;
         next_id += 1;
         Some(mid)
@@ -2371,7 +2524,7 @@ pub fn write_pdf_per_page_with_facturx(
             next_id += 1;
             acroform_id = Some(af_id);
 
-            if pdfa3 {
+            if pdfa3 || is_tagged {
                 if let Some(first_font) = font_objs.first() {
                     acro_helv_ref_id = first_font.top_id;
                 } else {
@@ -2460,6 +2613,117 @@ pub fn write_pdf_per_page_with_facturx(
         }
     }
 
+    // Build optional ISO 14289-1 (PDF/UA-1) `/StructTreeRoot`, `/ParentTree`, and `/StructElem` IDs.
+    struct FlatStructElem {
+        obj_id: usize,
+        parent_obj_id: usize,
+        role: String,
+        alt: Option<String>,
+        lang: Option<String>,
+        table_attrs: Option<crate::validate_pdfua::StructTableAttrs>,
+        text_content: String,
+        link_href: Option<String>,
+        child_obj_ids: Vec<usize>,
+        mcids: Vec<(usize, usize)>,
+        objrs: Vec<(usize, usize)>,
+    }
+    struct StructTreeState {
+        root_id: usize,
+        parent_tree_id: usize,
+        lang: String,
+        elems: Vec<FlatStructElem>,
+        text_leaf_indices: Vec<usize>,
+        figure_indices: Vec<usize>,
+        link_indices: Vec<usize>,
+        page_mcid_owners: Vec<Vec<usize>>,
+        annot_parent_entries: Vec<(usize, usize)>,
+        next_annot_parent_key: usize,
+    }
+    fn flatten_struct_node(
+        node: &crate::validate_pdfua::StructElemNode,
+        parent_obj_id: usize,
+        next_id: &mut usize,
+        elems: &mut Vec<FlatStructElem>,
+        text_leaf_indices: &mut Vec<usize>,
+        figure_indices: &mut Vec<usize>,
+        link_indices: &mut Vec<usize>,
+    ) -> usize {
+        let obj_id = *next_id;
+        *next_id += 1;
+        let idx = elems.len();
+        let is_figure = node.role == "Figure";
+        let is_link = node.role == "Link";
+        elems.push(FlatStructElem {
+            obj_id,
+            parent_obj_id,
+            role: node.role.clone(),
+            alt: node.alt.clone(),
+            lang: node.lang.clone(),
+            table_attrs: node.table_attrs.clone(),
+            text_content: node.text_content.clone(),
+            link_href: node.link_href.clone(),
+            child_obj_ids: Vec::with_capacity(node.children.len()),
+            mcids: Vec::new(),
+            objrs: Vec::new(),
+        });
+        if is_figure {
+            figure_indices.push(idx);
+        } else if is_link {
+            link_indices.push(idx);
+        }
+        let mut child_ids = Vec::with_capacity(node.children.len());
+        for ch in &node.children {
+            let cid = flatten_struct_node(
+                ch,
+                obj_id,
+                next_id,
+                elems,
+                text_leaf_indices,
+                figure_indices,
+                link_indices,
+            );
+            child_ids.push(cid);
+        }
+        if let Some(slot) = elems.get_mut(idx) {
+            slot.child_obj_ids = child_ids;
+        }
+        if !is_figure && !node.text_content.is_empty() && (node.children.is_empty() || is_link) {
+            text_leaf_indices.push(idx);
+        }
+        obj_id
+    }
+
+    let mut struct_state: Option<StructTreeState> = tagging.map(|tag_cfg| {
+        let root_id = next_id;
+        let parent_tree_id = next_id + 1;
+        next_id += 2;
+        let mut elems = Vec::new();
+        let mut text_leaf_indices = Vec::new();
+        let mut figure_indices = Vec::new();
+        let mut link_indices = Vec::new();
+        flatten_struct_node(
+            tag_cfg.struct_tree,
+            root_id,
+            &mut next_id,
+            &mut elems,
+            &mut text_leaf_indices,
+            &mut figure_indices,
+            &mut link_indices,
+        );
+        StructTreeState {
+            root_id,
+            parent_tree_id,
+            lang: tag_cfg.lang.clone(),
+            elems,
+            text_leaf_indices,
+            figure_indices,
+            link_indices,
+            page_mcid_owners: vec![Vec::new(); page_count],
+            annot_parent_entries: Vec::new(),
+            next_annot_parent_key: page_count,
+        }
+    });
+
     // 3. Build shared Resource dictionaries.
     let mut font_resources = String::new();
     for (idx, fo) in font_objs.iter().enumerate() {
@@ -2541,10 +2805,21 @@ pub fn write_pdf_per_page_with_facturx(
     if let Some(mid) = metadata_id {
         let _ = write!(catalog_dict, " /Metadata {mid} 0 R");
     }
+    if pdfa3 || struct_state.is_some() {
+        catalog_dict.push_str(" /MarkInfo << /Marked true >>");
+    }
+    if let Some(ref st) = struct_state {
+        let _ = write!(
+            catalog_dict,
+            " /Lang {} /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot {} 0 R",
+            format_pdf_text_string(&st.lang),
+            st.root_id
+        );
+    }
     if let Some(icc_id) = icc_profile_id {
         let _ = write!(
             catalog_dict,
-            " /MarkInfo << /Marked true >> /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >> ]"
+            " /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /RegistryName (http://www.color.org) /Info (sRGB IEC61966-2.1) /DestOutputProfile {icc_id} 0 R >> ]"
         );
     }
     if let Some(oid) = outlines_root_id {
@@ -2749,6 +3024,45 @@ pub fn write_pdf_per_page_with_facturx(
     // Pages + content streams
     let mut total_vector_ops = 0usize;
     let mut shading_cursor = 0usize;
+    let mut struct_text_cursor = 0usize;
+    let mut struct_fig_cursor = 0usize;
+    let mut struct_link_cursor = 0usize;
+
+    let find_text_match =
+        |st: &StructTreeState, start: usize, raw_text: &str| -> Option<(usize, usize)> {
+            let trimmed = raw_text.trim();
+            if trimmed.is_empty() || st.text_leaf_indices.is_empty() {
+                return None;
+            }
+            let probe: String = trimmed
+                .split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let max_scan = (start + 24).min(st.text_leaf_indices.len());
+            for pos in start..max_scan {
+                if let Some(&eidx) = st.text_leaf_indices.get(pos) {
+                    if let Some(el) = st.elems.get(eidx) {
+                        if !probe.is_empty() && el.text_content.contains(probe.as_str()) {
+                            return Some((pos, eidx));
+                        }
+                    }
+                }
+            }
+            let first_word = trimmed.split_whitespace().next().unwrap_or("");
+            if first_word.len() >= 2 {
+                for pos in start..max_scan {
+                    if let Some(&eidx) = st.text_leaf_indices.get(pos) {
+                        if let Some(el) = st.elems.get(eidx) {
+                            if el.text_content.contains(first_word) {
+                                return Some((pos, eidx));
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
 
     for (i, po) in page_objs.iter().enumerate() {
         let pg = geom_at(i);
@@ -2756,6 +3070,7 @@ pub fn write_pdf_per_page_with_facturx(
         let origin_y_top = pg.origin_y_top_pt();
         let media_box = format!("[0 0 {} {}]", fmt_num(pg.width_pt), fmt_num(pg.height_pt));
         let mut stream = String::with_capacity(1024);
+        let mut next_mcid = 0usize;
         if let Some(items) = pages.get(i) {
             if has_scale {
                 let _ = writeln!(
@@ -2768,21 +3083,188 @@ pub fn write_pdf_per_page_with_facturx(
                 );
             }
             let mut alpha_stack = Vec::new();
-            for item in items {
-                render_item(
-                    &mut stream,
-                    item,
-                    origin_x,
-                    origin_y_top,
-                    fonts,
-                    &font_map,
-                    &font_remaps,
-                    &image_map,
-                    &gs_map,
-                    &mut shading_cursor,
-                    &mut alpha_stack,
-                    &mut total_vector_ops,
-                );
+            for (item_idx, item) in items.iter().enumerate() {
+                if let Some(ref mut st) = struct_state {
+                    match item {
+                        Item::Text { y, text, size, .. } if !text.is_empty() && *size > 0.0 => {
+                            let eidx = if let Some((pos, idx)) =
+                                find_text_match(st, struct_text_cursor, text)
+                            {
+                                struct_text_cursor = pos;
+                                idx
+                            } else {
+                                // Generated prefix/list-marker text (e.g. `REQ-01:` or `1.`):
+                                // look ahead to the next text run on the same baseline so markers
+                                // bind cleanly to their owning `/LI` or `/P` element.
+                                let next_same_line = items
+                                    .get(item_idx + 1..)
+                                    .unwrap_or(&[])
+                                    .iter()
+                                    .take(4)
+                                    .find_map(|nxt| match nxt {
+                                        Item::Text {
+                                            y: ny,
+                                            text: nt,
+                                            size: ns,
+                                            ..
+                                        } if !nt.is_empty()
+                                            && *ns > 0.0
+                                            && (ny - y).abs() < 2.5 =>
+                                        {
+                                            find_text_match(st, struct_text_cursor, nt)
+                                        }
+                                        _ => None,
+                                    });
+                                if let Some((pos, idx)) = next_same_line {
+                                    struct_text_cursor = pos;
+                                    idx
+                                } else {
+                                    st.text_leaf_indices
+                                        .get(struct_text_cursor)
+                                        .copied()
+                                        .unwrap_or(0)
+                                }
+                            };
+                            let (role_name, elem_obj_id) = st
+                                .elems
+                                .get(eidx)
+                                .map(|el| (el.role.clone(), el.obj_id))
+                                .unwrap_or_else(|| ("P".to_string(), st.root_id));
+                            let mcid = next_mcid;
+                            next_mcid += 1;
+                            if let Some(el) = st.elems.get_mut(eidx) {
+                                el.mcids.push((i, mcid));
+                            }
+                            if let Some(owners) = st.page_mcid_owners.get_mut(i) {
+                                owners.push(elem_obj_id);
+                            }
+                            let _ = writeln!(stream, "/{role_name} << /MCID {mcid} >> BDC");
+                            render_item(
+                                &mut stream,
+                                item,
+                                origin_x,
+                                origin_y_top,
+                                fonts,
+                                &font_map,
+                                &font_remaps,
+                                &image_map,
+                                &gs_map,
+                                &mut shading_cursor,
+                                &mut alpha_stack,
+                                &mut total_vector_ops,
+                            );
+                            stream.push_str("EMC\n");
+                        }
+                        Item::Image { w, h, image_id, .. }
+                            if *w > 0.0 && *h > 0.0 && image_map.contains_key(image_id) =>
+                        {
+                            if let Some(&fidx) = st.figure_indices.get(struct_fig_cursor) {
+                                struct_fig_cursor += 1;
+                                let elem_obj_id =
+                                    st.elems.get(fidx).map_or(st.root_id, |el| el.obj_id);
+                                let mcid = next_mcid;
+                                next_mcid += 1;
+                                if let Some(el) = st.elems.get_mut(fidx) {
+                                    el.mcids.push((i, mcid));
+                                }
+                                if let Some(owners) = st.page_mcid_owners.get_mut(i) {
+                                    owners.push(elem_obj_id);
+                                }
+                                let _ = writeln!(stream, "/Figure << /MCID {mcid} >> BDC");
+                                render_item(
+                                    &mut stream,
+                                    item,
+                                    origin_x,
+                                    origin_y_top,
+                                    fonts,
+                                    &font_map,
+                                    &font_remaps,
+                                    &image_map,
+                                    &gs_map,
+                                    &mut shading_cursor,
+                                    &mut alpha_stack,
+                                    &mut total_vector_ops,
+                                );
+                                stream.push_str("EMC\n");
+                            } else {
+                                stream.push_str("/Artifact BMC\n");
+                                render_item(
+                                    &mut stream,
+                                    item,
+                                    origin_x,
+                                    origin_y_top,
+                                    fonts,
+                                    &font_map,
+                                    &font_remaps,
+                                    &image_map,
+                                    &gs_map,
+                                    &mut shading_cursor,
+                                    &mut alpha_stack,
+                                    &mut total_vector_ops,
+                                );
+                                stream.push_str("EMC\n");
+                            }
+                        }
+                        Item::Rect { .. }
+                        | Item::RoundRect { .. }
+                        | Item::RoundStroke { .. }
+                        | Item::LinearGradient { .. }
+                        | Item::RadialGradient { .. }
+                        | Item::BoxShadow { .. }
+                        | Item::Line { .. }
+                        | Item::Circle { .. }
+                        | Item::Path { .. }
+                        | Item::TextShadow { .. } => {
+                            stream.push_str("/Artifact BMC\n");
+                            render_item(
+                                &mut stream,
+                                item,
+                                origin_x,
+                                origin_y_top,
+                                fonts,
+                                &font_map,
+                                &font_remaps,
+                                &image_map,
+                                &gs_map,
+                                &mut shading_cursor,
+                                &mut alpha_stack,
+                                &mut total_vector_ops,
+                            );
+                            stream.push_str("EMC\n");
+                        }
+                        _ => {
+                            render_item(
+                                &mut stream,
+                                item,
+                                origin_x,
+                                origin_y_top,
+                                fonts,
+                                &font_map,
+                                &font_remaps,
+                                &image_map,
+                                &gs_map,
+                                &mut shading_cursor,
+                                &mut alpha_stack,
+                                &mut total_vector_ops,
+                            );
+                        }
+                    }
+                } else {
+                    render_item(
+                        &mut stream,
+                        item,
+                        origin_x,
+                        origin_y_top,
+                        fonts,
+                        &font_map,
+                        &font_remaps,
+                        &image_map,
+                        &gs_map,
+                        &mut shading_cursor,
+                        &mut alpha_stack,
+                        &mut total_vector_ops,
+                    );
+                }
             }
             if has_scale {
                 stream.push_str("Q\n");
@@ -2791,6 +3273,23 @@ pub fn write_pdf_per_page_with_facturx(
         if let Some(mitems) = margin_items.get(i) {
             let mut alpha_stack = Vec::new();
             for item in mitems {
+                let wrap_pagination = struct_state.is_some()
+                    && !matches!(
+                        item,
+                        Item::PushState { .. }
+                            | Item::PushClip { .. }
+                            | Item::PushPathClip { .. }
+                            | Item::PopState
+                            | Item::Link { .. }
+                            | Item::Anchor { .. }
+                            | Item::Bookmark { .. }
+                            | Item::FormField { .. }
+                            | Item::PushGrayscale(_)
+                            | Item::PopGrayscale
+                    );
+                if wrap_pagination {
+                    stream.push_str("/Artifact << /Type /Pagination >> BDC\n");
+                }
                 render_item(
                     &mut stream,
                     item,
@@ -2805,6 +3304,9 @@ pub fn write_pdf_per_page_with_facturx(
                     &mut alpha_stack,
                     &mut total_vector_ops,
                 );
+                if wrap_pagination {
+                    stream.push_str("EMC\n");
+                }
             }
         }
 
@@ -2822,8 +3324,14 @@ pub fn write_pdf_per_page_with_facturx(
             format!(" /Annots [ {refs} ]")
         };
 
+        let struct_page_entry = if struct_state.is_some() {
+            format!(" /StructParents {i} /Tabs /S")
+        } else {
+            String::new()
+        };
+
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources_dict}{annots_entry} /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources_dict}{annots_entry}{struct_page_entry} /Contents {} 0 R >>",
             po.content_id
         );
         write_obj(po.page_id, page_dict.as_bytes());
@@ -2839,11 +3347,50 @@ pub fn write_pdf_per_page_with_facturx(
 
         if let Some(links) = page_links.get(i) {
             for (aid, (rect, target)) in po.annot_ids.iter().zip(links.iter()) {
+                let struct_parent_part = if let Some(ref mut st) = struct_state {
+                    let target_href = match target {
+                        LinkTarget::Uri(u) => u.clone(),
+                        LinkTarget::Internal(id) => format!("#{id}"),
+                    };
+                    let mut chosen: Option<usize> = None;
+                    let max_scan = (struct_link_cursor + 16).min(st.link_indices.len());
+                    for pos in struct_link_cursor..max_scan {
+                        if let Some(&lidx) = st.link_indices.get(pos) {
+                            if st.elems.get(lidx).and_then(|el| el.link_href.as_deref())
+                                == Some(target_href.as_str())
+                            {
+                                chosen = Some(lidx);
+                                struct_link_cursor = pos + 1;
+                                break;
+                            }
+                        }
+                    }
+                    if chosen.is_none() {
+                        if let Some(&lidx) = st.link_indices.get(struct_link_cursor) {
+                            chosen = Some(lidx);
+                            struct_link_cursor += 1;
+                        }
+                    }
+                    if let Some(lidx) = chosen {
+                        let key = st.next_annot_parent_key;
+                        st.next_annot_parent_key += 1;
+                        if let Some(el) = st.elems.get_mut(lidx) {
+                            el.objrs.push((po.page_id, *aid));
+                            st.annot_parent_entries.push((key, el.obj_id));
+                        }
+                        format!(" /StructParent {key}")
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
                 let annot = match target {
                     LinkTarget::Uri(uri) => {
                         let uri_esc = pdf_escape_winansi(uri.as_bytes());
+                        let contents_str = format_pdf_text_string(uri);
                         format!(
-                            "<< /Type /Annot /Subtype /Link /F 4 /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /A << /Type /Action /S /URI /URI ({uri_esc}) >> >>",
+                            "<< /Type /Annot /Subtype /Link /F 4 /Contents {contents_str}{struct_parent_part} /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /A << /Type /Action /S /URI /URI ({uri_esc}) >> >>",
                             fmt_num(rect[0]),
                             fmt_num(rect[1]),
                             fmt_num(rect[2]),
@@ -2858,8 +3405,9 @@ pub fn write_pdf_per_page_with_facturx(
                         let target_page_obj = page_objs
                             .get(target_page_idx)
                             .map_or(po.page_id, |p| p.page_id);
+                        let contents_str = format_pdf_text_string(anchor_id);
                         format!(
-                            "<< /Type /Annot /Subtype /Link /F 4 /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /Dest [ {target_page_obj} 0 R /XYZ {} {} null ] >>",
+                            "<< /Type /Annot /Subtype /Link /F 4 /Contents {contents_str}{struct_parent_part} /Rect [ {} {} {} {} ] /Border [ 0 0 0 ] /Dest [ {target_page_obj} 0 R /XYZ {} {} null ] >>",
                             fmt_num(rect[0]),
                             fmt_num(rect[1]),
                             fmt_num(rect[2]),
@@ -2948,9 +3496,9 @@ pub fn write_pdf_per_page_with_facturx(
         }
     }
 
-    // XMP Metadata stream (uncompressed XML per ISO 19005-3 / PDF 1.7)
+    // XMP Metadata stream (uncompressed XML per ISO 19005-3 / ISO 14289-1 / PDF 1.7)
     if let Some(mid) = metadata_id {
-        let xmp = build_xmp_metadata(meta, &sorted_attachments, pdfa3, facturx_meta);
+        let xmp = build_xmp_metadata(meta, &sorted_attachments, pdfa3, is_tagged, facturx_meta);
         let xmp_bytes = xmp.as_bytes();
         let mut xmp_obj = Vec::with_capacity(xmp_bytes.len() + 96);
         xmp_obj.extend_from_slice(
@@ -3224,10 +3772,104 @@ pub fn write_pdf_per_page_with_facturx(
         }
     }
 
+    // ISO 14289-1 (PDF/UA-1) `/StructTreeRoot`, `/ParentTree`, and `/StructElem` hierarchy
+    if let Some(ref st) = struct_state {
+        let doc_elem_id = st.elems.first().map_or(st.root_id, |e| e.obj_id);
+        let root_dict = format!(
+            "<< /Type /StructTreeRoot /K [ {doc_elem_id} 0 R ] /ParentTree {} 0 R /ParentTreeNextKey {} /RoleMap << >> >>",
+            st.parent_tree_id, st.next_annot_parent_key
+        );
+        write_obj(st.root_id, root_dict.as_bytes());
+
+        let mut nums = String::new();
+        for (pidx, owners) in st.page_mcid_owners.iter().enumerate() {
+            if !nums.is_empty() {
+                nums.push(' ');
+            }
+            let _ = write!(nums, "{pidx} [");
+            for oid in owners {
+                let _ = write!(nums, " {oid} 0 R");
+            }
+            nums.push_str(" ]");
+        }
+        for &(akey, oid) in &st.annot_parent_entries {
+            if !nums.is_empty() {
+                nums.push(' ');
+            }
+            let _ = write!(nums, "{akey} {oid} 0 R");
+        }
+        let parent_tree_dict = format!("<< /Nums [ {nums} ] >>");
+        write_obj(st.parent_tree_id, parent_tree_dict.as_bytes());
+
+        let first_page_obj = page_objs.first().map_or(2, |p| p.page_id);
+        for el in &st.elems {
+            let role_name = encode_pdf_name(&el.role);
+            let mut sdict = format!(
+                "<< /Type /StructElem /S /{role_name} /P {} 0 R",
+                el.parent_obj_id
+            );
+            if let Some(ref alt) = el.alt {
+                let _ = write!(sdict, " /Alt {}", format_pdf_text_string(alt));
+            }
+            if let Some(ref lang) = el.lang {
+                let _ = write!(sdict, " /Lang {}", format_pdf_text_string(lang));
+            }
+            if let Some(ref ta) = el.table_attrs {
+                let mut attr_s = "<< /O /Table".to_string();
+                if let Some(scope) = ta.scope {
+                    let _ = write!(attr_s, " /Scope /{scope}");
+                }
+                if ta.col_span > 1 {
+                    let _ = write!(attr_s, " /ColSpan {}", ta.col_span);
+                }
+                if ta.row_span > 1 {
+                    let _ = write!(attr_s, " /RowSpan {}", ta.row_span);
+                }
+                attr_s.push_str(" >>");
+                let _ = write!(sdict, " /A {attr_s}");
+            }
+
+            let first_mcid_page = el.mcids.first().map(|&(p, _)| p);
+            let all_same_page =
+                first_mcid_page.is_some_and(|p0| el.mcids.iter().all(|&(p, _)| p == p0));
+            if let Some(p0) = first_mcid_page {
+                if all_same_page {
+                    let pg_obj = page_objs.get(p0).map_or(first_page_obj, |p| p.page_id);
+                    let _ = write!(sdict, " /Pg {pg_obj} 0 R");
+                }
+            } else if el.role == "Figure" {
+                let _ = write!(sdict, " /Pg {first_page_obj} 0 R");
+            }
+
+            let mut k_parts: Vec<String> = Vec::new();
+            for &cid in &el.child_obj_ids {
+                k_parts.push(format!("{cid} 0 R"));
+            }
+            for &(pidx, mcid) in &el.mcids {
+                if all_same_page {
+                    k_parts.push(mcid.to_string());
+                } else {
+                    let pg_obj = page_objs.get(pidx).map_or(first_page_obj, |p| p.page_id);
+                    k_parts.push(format!("<< /Type /MCR /Pg {pg_obj} 0 R /MCID {mcid} >>"));
+                }
+            }
+            for &(pg_obj, annot_obj) in &el.objrs {
+                k_parts.push(format!(
+                    "<< /Type /OBJR /Pg {pg_obj} 0 R /Obj {annot_obj} 0 R >>"
+                ));
+            }
+            if !k_parts.is_empty() {
+                let _ = write!(sdict, " /K [ {} ]", k_parts.join(" "));
+            }
+            sdict.push_str(" >>");
+            write_obj(el.obj_id, sdict.as_bytes());
+        }
+    }
+
     // Cross-reference table
     let xref_pos = pdf.len();
     let size = offsets.len() + 1;
-    let id_part = if pdfa3 {
+    let id_part = if pdfa3 || is_tagged {
         let id_hex = deterministic_pdf_id_hex(&pdf);
         format!(" /ID [<{id_hex}> <{id_hex}>]")
     } else {
@@ -3432,6 +4074,23 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         && lossy.contains("/AFRelationship /Alternative")
         && lossy.contains("pdfaExtension:schemas")
         && facturx_profile.is_some();
+    let has_struct_tree =
+        lossy.contains("/StructTreeRoot ") || lossy.contains("/Type /StructTreeRoot");
+    let is_tagged = has_struct_tree
+        && (lossy.contains("/Marked true") || lossy.contains("/MarkInfo << /Marked true >>"));
+    let has_pdfua_xmp = lossy.contains("pdfuaid:part>1<") || lossy.contains("pdfuaid:part=\"1\"");
+    let doc_lang = lossy.find("/Lang (").and_then(|start| {
+        let rest = lossy.get(start + 7..)?;
+        let end = rest.find(')')?;
+        let val = rest.get(..end)?.trim();
+        if val.is_empty() {
+            None
+        } else {
+            Some(val.to_string())
+        }
+    });
+    let has_integrity_seal = (lossy.contains("/Type /Sig") || lossy.contains("/Type/Sig"))
+        && lossy.contains("/ByteRange");
 
     Ok(PdfInfo {
         version,
@@ -3459,6 +4118,11 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         is_encrypted,
         has_facturx,
         facturx_profile,
+        is_tagged,
+        has_struct_tree,
+        has_pdfua_xmp,
+        doc_lang,
+        has_integrity_seal,
     })
 }
 

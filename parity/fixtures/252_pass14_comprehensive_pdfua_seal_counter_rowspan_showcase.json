@@ -1,0 +1,36 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "pdfua": true,
+  "seal": true,
+  "seal_signer": "html-css-pdf-rs Pass 14 Release Gate",
+  "seal_reason": "252 Live Chrome Fixtures Milestone Seal",
+  "expected_min_links": 1,
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/MarkInfo << /Marked true >>",
+    "/Lang (en-US)",
+    "/DisplayDocTitle true",
+    "/StructTreeRoot",
+    "pdfuaid:part>1<",
+    "pdfaid:part>3<",
+    "/GTS_PDFA1",
+    "/Type /Sig",
+    "/ByteRange",
+    "/Alt (Pass 14 corpus growth trajectory across 252 live Chrome fixtures)"
+  ],
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>Pass 14 Milestone Showcase — 252 Live Chrome Fixtures</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.5; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 4pt 0; color: #0f172a; }\nh2 { font-size: 11.25pt; margin: 11pt 0 4pt 0; color: #1e3a8a; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2pt; }\nh3 { font-size: 9.75pt; margin: 8pt 0 3pt 0; color: #0f766e; }\np { margin: 0 0 6pt 0; }\n.meta { font-size: 8.25pt; color: #475569; margin: 0 0 10pt 0; }\n.banner { background: #0f172a; color: #ffffff; padding: 11pt 14pt; border-radius: 4pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 2pt 0; }\n.banner .meta { color: #cbd5e1; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.25pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\ntbody.grp { break-inside: avoid; }\n.num { text-align: right; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.zebra { background: #f8fafc; }\n.cat { background: #eff6ff; color: #1e3a8a; font-weight: bold; vertical-align: middle; }\nfigure { margin: 8pt 0; padding: 8pt; border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; }\nfigcaption { font-size: 8.25pt; color: #475569; margin-top: 4pt; }\na { color: #1d4ed8; text-decoration: underline; }\n\n@counter-style p14-gate {\n  system: extends decimal-leading-zero;\n  prefix: \"P14-\";\n  suffix: \": \";\n}\nol.gates { list-style-type: p14-gate; padding-left: 48pt; margin: 4pt 0 8pt 0; }\nol.gates li { margin-bottom: 3pt; }\ntable { table-layout: fixed; font-size: 8.3pt; }\n.hero-p14 { background: linear-gradient(125deg, #0f172a, #1e3a8a, #0f766e); color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.hero-p14 h1 { color: #ffffff; margin: 0 0 3pt 0; font-size: 15.5pt; }\n.hero-p14 p { color: #cbd5e1; margin: 0; font-size: 8.3pt; }\n</style></head>\n<body>\n  <div class=\"hero-p14\">\n    <h1>PASS 14 MILESTONE — 252 LIVE CHROME FIXTURES (100.0%)</h1>\n    <p>ISO 14289-1 PDF/UA-1 Tagged Accessibility · ISO 19005-3 PDF/A-3b · ISO 32000 SHA-256 Integrity Seal · CSS @counter-style</p>\n  </div>\n  <h2>1. Verified Pass 14 Capabilities</h2>\n  <ol class=\"gates\">\n    <li><strong>PDF/UA-1 Tagged Emission &amp; Preflight:</strong> Full /StructTreeRoot, /MarkInfo, /Lang, /DisplayDocTitle, /Figure /Alt, and XMP pdfuaid:part=1 verified by <a href=\"https://example.org/pdfua\">validate-pdfua</a>.</li>\n    <li><strong>SHA-256 ByteRange Tamper-Evident Seal:</strong> Pure-Rust ISO 32000 incremental /Type /Sig integrity seal catching single-byte edits and shadow appends.</li>\n    <li><strong>CSS Counter Styles &amp; Table Grids:</strong> W3C @counter-style prefix/suffix/pad/extends, decimal-leading-zero, reversed lists, and complex rowspan/colspan fixed grids.</li>\n  </ol>\n  <h2>2. Compliance &amp; Parity Matrix</h2>\n  <table>\n    <colgroup><col style=\"width: 22%;\"><col style=\"width: 34%;\"><col style=\"width: 22%;\"><col style=\"width: 22%;\"></colgroup>\n    <thead>\n      <tr>\n        <th rowspan=\"2\" scope=\"col\">Standard</th>\n        <th rowspan=\"2\" scope=\"col\">Verification Scope</th>\n        <th colspan=\"2\" scope=\"col\" style=\"text-align:center;\">Status</th>\n      </tr>\n      <tr>\n        <th scope=\"col\">Validator</th><th scope=\"col\" class=\"num\">Result</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr><td class=\"cat\" rowspan=\"2\">Accessibility &amp; Archive</td><td>ISO 14289-1 (PDF/UA-1)</td><td>validate-pdfua</td><td class=\"num\">PASS</td></tr>\n      <tr class=\"zebra\"><td>ISO 19005-3 (PDF/A-3b)</td><td>validate-pdfa</td><td class=\"num\">PASS</td></tr>\n      <tr><td class=\"cat\" rowspan=\"2\">Integrity &amp; Fidelity</td><td>ISO 32000 SHA-256 Seal</td><td>verify-seal</td><td class=\"num\">INTACT</td></tr>\n      <tr class=\"zebra\"><td>Live Headless Chromium</td><td>252 Fixtures</td><td class=\"num\">100.0%</td></tr>\n    </tbody>\n  </table>\n  <figure>\n    <svg width=\"280\" height=\"44\" viewBox=\"0 0 280 44\" role=\"img\" aria-label=\"Pass 14 corpus growth trajectory across 252 live Chrome fixtures\" xmlns=\"http://www.w3.org/2000/svg\">\n      <line x1=\"10\" y1=\"36\" x2=\"270\" y2=\"36\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n      <polyline points=\"16,32 76,26 136,20 196,13 262,6\" fill=\"none\" stroke=\"#0f766e\" stroke-width=\"2.5\"/>\n      <circle cx=\"262\" cy=\"6\" r=\"3.5\" fill=\"#1e3a8a\"/>\n    </svg>\n    <figcaption>Figure 1: Live Chromium corpus progression to 252 fixtures with zero unsafe code and zero Poppler stderr.</figcaption>\n  </figure>\n</body></html>",
+  "expected_text_snippets": [
+    "PASS 14 MILESTONE",
+    "252 LIVE CHROME FIXTURES",
+    "P14-01:",
+    "P14-03:",
+    "INTACT"
+  ]
+}

@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::css::CounterStyleRule;
 use crate::dom::{Document, NodeData, NodeId};
 use crate::fonts::{Family, FontKey, FontStack};
 use crate::images::{self, DecodedImage};
@@ -2174,8 +2175,56 @@ impl<'a> Pager<'a> {
                 Slice::KeepStart => {
                     self.ensure_page_name();
                     let k = keep_h.get(i).copied().unwrap_or(0.0);
-                    if self.placed && self.y + k > self.page_h + EPS && k <= self.page_h {
+                    let group_table = slices
+                        .get(i + 1..)
+                        .and_then(|rest| {
+                            rest.iter().find_map(|sl| match sl {
+                                Slice::Content { table, .. } => Some(*table),
+                                Slice::KeepEnd => Some(None),
+                                _ => None,
+                            })
+                        })
+                        .flatten();
+                    let footer_reserve = group_table
+                        .and_then(|t| self.footers.get(&t))
+                        .map_or(0.0, |(fh, _)| *fh);
+                    let (_, clone_bottom_reserve) = self.clone_reserves();
+                    if self.placed
+                        && self.y + k + footer_reserve + clone_bottom_reserve > self.page_h + EPS
+                        && k + footer_reserve <= self.page_h
+                    {
+                        if let Some(t) = group_table {
+                            if let Some((_, ftr)) = self.footers.get(&t) {
+                                let ftr = ftr.clone();
+                                for sl in &ftr {
+                                    match sl {
+                                        Slice::Content { h, items, .. } => {
+                                            self.place_items(items);
+                                            self.y += h;
+                                        }
+                                        Slice::Gap { h, .. } => self.y += h,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
                         self.new_page();
+                        if let Some(t) = group_table {
+                            if let Some(hdr) = self.headers.get(&t) {
+                                let hdr = hdr.clone();
+                                for sl in &hdr {
+                                    match sl {
+                                        Slice::Content { h, items, .. } => {
+                                            self.place_items(items);
+                                            self.y += h;
+                                            self.placed = true;
+                                        }
+                                        Slice::Gap { h, .. } => self.y += h,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Slice::KeepEnd => {}
@@ -2477,30 +2526,34 @@ impl Inline {
         let stack = rs.font_stack();
         let size = rs.size;
         let ls = rs.letter_spacing;
-        // Include inter-word space kerning when two words in the same run style will be
-        // coalesced into one shaped PDF text run (matches HarfBuzz/Skia advance width).
+        // Include inter-word space kerning when a space and following word share
+        // the same run style (matches HarfBuzz/Skia advance width, including
+        // leading spaces right after `</strong>`, `</em>`, `</a>`, etc.).
         if let Some(first_ch) = word.chars().next() {
             let plen = self.pieces.len();
-            if plen >= 2 {
-                let prev_last = match self.pieces.get(plen - 2) {
-                    Some(Piece::Word {
-                        text, st: prev_st, ..
-                    }) if *prev_st == st => text.chars().next_back(),
-                    _ => None,
+            if plen >= 1 {
+                let prev_last = if plen >= 2 {
+                    match self.pieces.get(plen - 2) {
+                        Some(Piece::Word {
+                            text, st: prev_st, ..
+                        }) if *prev_st == st => text.chars().next_back(),
+                        _ => None,
+                    }
+                } else {
+                    None
                 };
-                if let Some(prev_ch) = prev_last {
-                    if let Some(Piece::Space {
-                        w,
-                        st: sp_st,
-                        collapsible: true,
-                        ..
-                    }) = self.pieces.last_mut()
-                    {
-                        if *sp_st == st {
-                            let adj = fonts.kern_pair(font, prev_ch, ' ', size)
-                                + fonts.kern_pair(font, ' ', first_ch, size);
-                            *w = (*w + adj).max(0.0);
-                        }
+                if let Some(Piece::Space {
+                    w,
+                    st: sp_st,
+                    collapsible: true,
+                    ..
+                }) = self.pieces.last_mut()
+                {
+                    if *sp_st == st {
+                        let prev_adj = prev_last
+                            .map_or(0.0, |prev_ch| fonts.kern_pair(font, prev_ch, ' ', size));
+                        let adj = prev_adj + fonts.kern_pair(font, ' ', first_ch, size);
+                        *w = (*w + adj).max(0.0);
                     }
                 }
             }
@@ -2644,6 +2697,7 @@ struct Row {
     cells: Vec<Cell>,
     header: bool,
     footer: bool,
+    keep_group: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2794,6 +2848,7 @@ fn distribute_columns_fixed(
     col_lens: &[Len],
     first_row: Option<&Row>,
     styles: &[ComputedStyle],
+    hs: f64,
 ) -> Vec<f64> {
     if n == 0 {
         return Vec::new();
@@ -2829,7 +2884,9 @@ fn distribute_columns_fixed(
                 }
             } else {
                 let end = (cell.col + cell.span).min(n);
-                let per = w / (end - cell.col).max(1) as f64;
+                let span_cnt = (end - cell.col).max(1);
+                let inner_w = (w - hs * (span_cnt.saturating_sub(1)) as f64).max(0.0);
+                let per = inner_w / span_cnt as f64;
                 for c in cell.col..end {
                     if let Some(slot) = spec.get_mut(c) {
                         if slot.is_none() {
@@ -2910,6 +2967,8 @@ pub struct LayoutEngine<'a> {
     in_multicol: bool,
     /// Optional parent grid track context for CSS Grid Level 2 `subgrid`.
     subgrid_ctx: Option<SubgridContext>,
+    /// Author-defined `@counter-style` rules for `list-style-type`.
+    counter_styles: Option<&'a BTreeMap<String, CounterStyleRule>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -2980,7 +3039,13 @@ impl<'a> LayoutEngine<'a> {
             in_vertical: false,
             in_multicol: false,
             subgrid_ctx: None,
+            counter_styles: None,
         }
+    }
+
+    /// Attach author-defined `@counter-style` rules for `list-style-type` marker formatting.
+    pub fn set_counter_styles(&mut self, styles: &'a BTreeMap<String, CounterStyleRule>) {
+        self.counter_styles = Some(styles);
     }
 
     /// Configure per-named-page content dimensions `(width_pt, height_pt)` and
@@ -5059,34 +5124,92 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn list_marker(&self, node: NodeId, s: &ComputedStyle) -> Option<Marker> {
-        if s.list_style == ListStyle::None {
+        if s.list_style == ListStyle::None
+            && s.list_style_custom.is_none()
+            && s.list_style_literal.is_none()
+        {
             return None;
         }
+        if let Some(ref lit) = s.list_style_literal {
+            if lit.is_empty() {
+                return None;
+            }
+            return Some(Marker {
+                text: lit.clone(),
+                style: ListStyle::Decimal,
+                run: RunStyle::from_style(s, self.fonts),
+                rtl: s.direction == Direction::Rtl,
+            });
+        }
         let parent = self.doc.parent(node)?;
-        let mut n: i64 = self
+        let reversed = self.doc.attr(parent, "reversed").is_some();
+        let start_attr = self
             .doc
             .attr(parent, "start")
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .unwrap_or(1);
+            .and_then(|v| v.trim().parse::<i64>().ok());
+        let mut n: i64 = if reversed {
+            start_attr.unwrap_or_else(|| {
+                self.doc
+                    .element_children(parent)
+                    .filter(|&sib| self.display(sib) == Display::ListItem)
+                    .count() as i64
+            })
+        } else {
+            start_attr.unwrap_or(1)
+        };
         for sib in self.doc.element_children(parent) {
             if sib == node {
                 break;
             }
             if self.display(sib) == Display::ListItem {
-                n += 1;
+                if let Some(v) = self
+                    .doc
+                    .attr(sib, "value")
+                    .and_then(|v| v.trim().parse::<i64>().ok())
+                {
+                    n = v;
+                }
+                if reversed {
+                    n = n.saturating_sub(1);
+                } else {
+                    n = n.saturating_add(1);
+                }
             }
         }
         if let Some(v) = self
             .doc
             .attr(node, "value")
-            .and_then(|v| v.trim().parse().ok())
+            .and_then(|v| v.trim().parse::<i64>().ok())
         {
             n = v;
+        }
+        if let Some(ref custom_name) = s.list_style_custom {
+            let empty_map = BTreeMap::new();
+            let map = self.counter_styles.unwrap_or(&empty_map);
+            let text = crate::style::format_counter_style_value(n, custom_name, map, true);
+            if text.is_empty() {
+                return None;
+            }
+            return Some(Marker {
+                text,
+                style: ListStyle::Decimal,
+                run: RunStyle::from_style(s, self.fonts),
+                rtl: s.direction == Direction::Rtl,
+            });
         }
         let text = match s.list_style {
             ListStyle::Disc => "\u{2022} ".to_string(),
             ListStyle::Circle | ListStyle::Square => String::new(),
             ListStyle::Decimal => format!("{n}. "),
+            ListStyle::DecimalLeadingZero => {
+                if (0..=9).contains(&n) {
+                    format!("0{n}. ")
+                } else if (-9..=-1).contains(&n) {
+                    format!("-0{}. ", n.unsigned_abs())
+                } else {
+                    format!("{n}. ")
+                }
+            }
             ListStyle::LowerAlpha => format!("{}. ", alpha(n, false)),
             ListStyle::UpperAlpha => format!("{}. ", alpha(n, true)),
             ListStyle::LowerRoman => format!("{}. ", roman(n).to_lowercase()),
@@ -9323,7 +9446,7 @@ impl<'a> LayoutEngine<'a> {
     #[allow(clippy::type_complexity)]
     fn table_rows(&self, table: NodeId) -> (Vec<Row>, Vec<NodeId>, Vec<Len>, Vec<Option<Color>>) {
         let mut head_trs: Vec<NodeId> = Vec::new();
-        let mut body_sections: Vec<Vec<NodeId>> = Vec::new();
+        let mut body_sections: Vec<(Vec<NodeId>, bool)> = Vec::new();
         let mut loose_body: Vec<NodeId> = Vec::new();
         let mut foot_trs: Vec<NodeId> = Vec::new();
         let mut captions: Vec<NodeId> = Vec::new();
@@ -9414,7 +9537,7 @@ impl<'a> LayoutEngine<'a> {
                 Display::None => {}
                 _ => {
                     if !loose_body.is_empty() {
-                        body_sections.push(std::mem::take(&mut loose_body));
+                        body_sections.push((std::mem::take(&mut loose_body), false));
                     }
                     let mut sec = Vec::new();
                     for tr in self.doc.element_children(c) {
@@ -9423,73 +9546,77 @@ impl<'a> LayoutEngine<'a> {
                         }
                     }
                     if !sec.is_empty() {
-                        body_sections.push(sec);
+                        let keep = self.style(c).break_inside_avoid;
+                        body_sections.push((sec, keep));
                     }
                 }
             }
         }
         if !loose_body.is_empty() {
-            body_sections.push(loose_body);
+            body_sections.push((loose_body, false));
         }
 
-        let build_section = |trs: &[NodeId], header: bool, footer: bool| -> Vec<Row> {
-            let sec_len = trs.len();
-            let mut occupied: BTreeSet<(usize, usize)> = BTreeSet::new();
-            let mut out = Vec::with_capacity(sec_len);
-            for (local_ri, &tr) in trs.iter().enumerate() {
-                let mut cells = Vec::new();
-                let mut col = 0usize;
-                for c in self.doc.element_children(tr) {
-                    if self.display(c) == Display::None {
-                        continue;
-                    }
-                    while occupied.contains(&(local_ri, col)) {
-                        col += 1;
-                    }
-                    let span = self
-                        .doc
-                        .attr(c, "colspan")
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, 1000);
-                    let max_rs = (sec_len - local_ri).max(1);
-                    let rowspan = match self
-                        .doc
-                        .attr(c, "rowspan")
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                    {
-                        Some(0) => max_rs,
-                        Some(r) => r.clamp(1, max_rs),
-                        None => 1,
-                    };
-                    for r_off in 0..rowspan {
-                        for c_off in 0..span {
-                            occupied.insert((local_ri + r_off, col + c_off));
+        let build_section =
+            |trs: &[NodeId], header: bool, footer: bool, keep_group: Option<usize>| -> Vec<Row> {
+                let sec_len = trs.len();
+                let mut occupied: BTreeSet<(usize, usize)> = BTreeSet::new();
+                let mut out = Vec::with_capacity(sec_len);
+                for (local_ri, &tr) in trs.iter().enumerate() {
+                    let mut cells = Vec::new();
+                    let mut col = 0usize;
+                    for c in self.doc.element_children(tr) {
+                        if self.display(c) == Display::None {
+                            continue;
                         }
+                        while occupied.contains(&(local_ri, col)) {
+                            col += 1;
+                        }
+                        let span = self
+                            .doc
+                            .attr(c, "colspan")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 1000);
+                        let max_rs = (sec_len - local_ri).max(1);
+                        let rowspan = match self
+                            .doc
+                            .attr(c, "rowspan")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                        {
+                            Some(0) => max_rs,
+                            Some(r) => r.clamp(1, max_rs),
+                            None => 1,
+                        };
+                        for r_off in 0..rowspan {
+                            for c_off in 0..span {
+                                occupied.insert((local_ri + r_off, col + c_off));
+                            }
+                        }
+                        cells.push(Cell {
+                            node: c,
+                            col,
+                            span,
+                            rowspan,
+                        });
+                        col += span;
                     }
-                    cells.push(Cell {
-                        node: c,
-                        col,
-                        span,
-                        rowspan,
+                    out.push(Row {
+                        node: tr,
+                        cells,
+                        header,
+                        footer,
+                        keep_group,
                     });
-                    col += span;
                 }
-                out.push(Row {
-                    node: tr,
-                    cells,
-                    header,
-                    footer,
-                });
-            }
-            out
-        };
+                out
+            };
 
-        let mut rows = build_section(&head_trs, true, false);
-        for sec in &body_sections {
-            rows.extend(build_section(sec, false, false));
+        let mut rows = build_section(&head_trs, true, false, None);
+        for (si, (sec, keep)) in body_sections.iter().enumerate() {
+            let kg = if *keep { Some(si) } else { None };
+            rows.extend(build_section(sec, false, false, kg));
         }
-        rows.extend(build_section(&foot_trs, false, true));
+        rows.extend(build_section(&foot_trs, false, true, None));
         (rows, captions, col_lens, col_bgs)
     }
 
@@ -9531,10 +9658,15 @@ impl<'a> LayoutEngine<'a> {
                 e[0] = Edge::win(e[0], Edge::of(&rs, 0));
                 if ri == 0 {
                     e[0] = Edge::win(e[0], Edge::of(ts, 0));
-                } else if let Some(&n) = owner_grid.get(&(ri - 1, cell.col)) {
-                    let mut above = Edge::of(&self.style(n), 2);
+                } else {
+                    let mut above = Edge::NONE;
                     if let Some(prow) = rows.get(ri - 1) {
                         above = Edge::win(above, Edge::of(&self.style(prow.node), 2));
+                    }
+                    for c_off in 0..cell.span {
+                        if let Some(&n) = owner_grid.get(&(ri - 1, cell.col + c_off)) {
+                            above = Edge::win(above, Edge::of(&self.style(n), 2));
+                        }
                     }
                     e[0] = Edge::win(above, e[0]);
                 }
@@ -9546,8 +9678,12 @@ impl<'a> LayoutEngine<'a> {
                 }
                 if end_ri >= rows.len() {
                     e[2] = Edge::win(e[2], Edge::of(ts, 2));
-                } else if let Some(&n) = owner_grid.get(&(end_ri, cell.col)) {
-                    e[2] = Edge::win(e[2], Edge::of(&self.style(n), 0));
+                } else {
+                    for c_off in 0..cell.span {
+                        if let Some(&n) = owner_grid.get(&(end_ri, cell.col + c_off)) {
+                            e[2] = Edge::win(e[2], Edge::of(&self.style(n), 0));
+                        }
+                    }
                     if let Some(nrow) = rows.get(end_ri) {
                         e[2] = Edge::win(e[2], Edge::of(&self.style(nrow.node), 0));
                     }
@@ -9558,30 +9694,50 @@ impl<'a> LayoutEngine<'a> {
                     if cell.col == 0 {
                         e[1] = Edge::win(e[1], Edge::of(ts, 1));
                         e[1] = Edge::win(e[1], Edge::of(&rs, 1));
-                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
-                        e[1] = Edge::win(Edge::of(&self.style(n), 3), e[1]);
+                    } else {
+                        let mut adj = Edge::NONE;
+                        for r_off in ri..end_ri {
+                            if let Some(&n) = owner_grid.get(&(r_off, cell.col - 1)) {
+                                adj = Edge::win(adj, Edge::of(&self.style(n), 3));
+                            }
+                        }
+                        e[1] = Edge::win(adj, e[1]);
                     }
                     // Visual left edge corresponds to logical col + span == ncols
                     if cell.col + cell.span >= ncols {
                         e[3] = Edge::win(e[3], Edge::of(ts, 3));
                         e[3] = Edge::win(e[3], Edge::of(&rs, 3));
-                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col + cell.span)) {
-                        e[3] = Edge::win(e[3], Edge::of(&self.style(n), 1));
+                    } else {
+                        for r_off in ri..end_ri {
+                            if let Some(&n) = owner_grid.get(&(r_off, cell.col + cell.span)) {
+                                e[3] = Edge::win(e[3], Edge::of(&self.style(n), 1));
+                            }
+                        }
                     }
                 } else {
                     // left (CSS 2.1 §17.6.2.1: on equal width/style, the cell further left wins)
                     if cell.col == 0 {
                         e[3] = Edge::win(e[3], Edge::of(ts, 3));
                         e[3] = Edge::win(e[3], Edge::of(&rs, 3));
-                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
-                        e[3] = Edge::win(Edge::of(&self.style(n), 1), e[3]);
+                    } else {
+                        let mut adj = Edge::NONE;
+                        for r_off in ri..end_ri {
+                            if let Some(&n) = owner_grid.get(&(r_off, cell.col - 1)) {
+                                adj = Edge::win(adj, Edge::of(&self.style(n), 1));
+                            }
+                        }
+                        e[3] = Edge::win(adj, e[3]);
                     }
                     // right
                     if cell.col + cell.span >= ncols {
                         e[1] = Edge::win(e[1], Edge::of(ts, 1));
                         e[1] = Edge::win(e[1], Edge::of(&rs, 1));
-                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col + cell.span)) {
-                        e[1] = Edge::win(e[1], Edge::of(&self.style(n), 3));
+                    } else {
+                        for r_off in ri..end_ri {
+                            if let Some(&n) = owner_grid.get(&(r_off, cell.col + cell.span)) {
+                                e[1] = Edge::win(e[1], Edge::of(&self.style(n), 3));
+                            }
+                        }
                     }
                 }
                 re.push(e);
@@ -9755,6 +9911,11 @@ impl<'a> LayoutEngine<'a> {
         if let Some(last) = edges.last() {
             f[2] = last.iter().map(|e| e[2].width / 2.0).fold(0.0, f64::max);
         }
+        let ncols = rows
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.col + c.span).max().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
         for (ri, row) in rows.iter().enumerate() {
             for (ci, cell) in row.cells.iter().enumerate() {
                 let e = edges
@@ -9765,7 +9926,7 @@ impl<'a> LayoutEngine<'a> {
                 if cell.col == 0 {
                     f[3] = f[3].max(e[3].width / 2.0);
                 }
-                if ci + 1 == row.cells.len() {
+                if cell.col + cell.span >= ncols {
                     f[1] = f[1].max(e[1].width / 2.0);
                 }
             }
@@ -9888,7 +10049,7 @@ impl<'a> LayoutEngine<'a> {
             (table_w - extra).max(0.0)
         };
         let widths = if use_fixed_layout {
-            distribute_columns_fixed(cols_w, n, &col_lens, rows.first(), self.styles)
+            distribute_columns_fixed(cols_w, n, &col_lens, rows.first(), self.styles, hs)
         } else {
             distribute_columns(cols_w, &mins, &maxs, &fixed, &pct)
         };
@@ -9955,6 +10116,17 @@ impl<'a> LayoutEngine<'a> {
         let mut footer_h = 0.0f64;
         let total_rows = rows.len();
         let first_body = header_count;
+        let header_keep_end = {
+            let mut end = first_body.min(total_rows.saturating_sub(1));
+            if let Some(kg) = rows.get(end).and_then(|r| r.keep_group) {
+                while end + 1 < total_rows
+                    && rows.get(end + 1).and_then(|r| r.keep_group) == Some(kg)
+                {
+                    end += 1;
+                }
+            }
+            end
+        };
         let has_rowspan = rows.iter().any(|r| r.cells.iter().any(|c| c.rowspan > 1));
 
         if !has_rowspan {
@@ -9966,6 +10138,16 @@ impl<'a> LayoutEngine<'a> {
                 if keep_group_start {
                     flow.flush();
                     flow.slices.push(Slice::KeepStart);
+                }
+                if let Some(kg) = row.keep_group {
+                    let prev_kg = ri
+                        .checked_sub(1)
+                        .and_then(|p| rows.get(p))
+                        .and_then(|r| r.keep_group);
+                    if prev_kg != Some(kg) {
+                        flow.flush();
+                        flow.slices.push(Slice::KeepStart);
+                    }
                 }
                 if vs > 0.0 {
                     flow.slices.push(Slice::Gap {
@@ -10011,7 +10193,13 @@ impl<'a> LayoutEngine<'a> {
                         None
                     },
                 );
-                if header_count > 0 && ri == first_body.min(total_rows.saturating_sub(1)) {
+                if let Some(kg) = row.keep_group {
+                    let next_kg = rows.get(ri + 1).and_then(|r| r.keep_group);
+                    if next_kg != Some(kg) {
+                        flow.slices.push(Slice::KeepEnd);
+                    }
+                }
+                if header_count > 0 && ri == header_keep_end {
                     flow.slices.push(Slice::KeepEnd);
                 }
             }
@@ -10070,6 +10258,17 @@ impl<'a> LayoutEngine<'a> {
                     flow.flush();
                     flow.slices.push(Slice::KeepStart);
                 }
+                let cur_kg = rows.get(ri).and_then(|r| r.keep_group);
+                if let Some(kg) = cur_kg {
+                    let prev_kg = ri
+                        .checked_sub(1)
+                        .and_then(|p| rows.get(p))
+                        .and_then(|r| r.keep_group);
+                    if prev_kg != Some(kg) {
+                        flow.flush();
+                        flow.slices.push(Slice::KeepStart);
+                    }
+                }
                 if vs > 0.0 {
                     flow.slices.push(Slice::Gap {
                         h: vs,
@@ -10114,8 +10313,13 @@ impl<'a> LayoutEngine<'a> {
                         None
                     },
                 );
-                let target_end = first_body.min(total_rows.saturating_sub(1));
-                if header_count > 0 && ri <= target_end && cluster_end > target_end {
+                if let Some(kg) = cur_kg {
+                    let next_kg = rows.get(cluster_end).and_then(|r| r.keep_group);
+                    if next_kg != Some(kg) {
+                        flow.slices.push(Slice::KeepEnd);
+                    }
+                }
+                if header_count > 0 && ri <= header_keep_end && cluster_end > header_keep_end {
                     flow.slices.push(Slice::KeepEnd);
                 }
                 ri = cluster_end;
@@ -10621,13 +10825,31 @@ impl<'a> LayoutEngine<'a> {
         }
         let cluster_h = acc_y;
 
-        let table_x0 = col_x.first().copied().unwrap_or(0.0);
-        let table_x1 = col_x
-            .last()
-            .copied()
-            .map(|v| (v - hs).max(table_x0))
-            .unwrap_or(table_x0);
-        let table_inner_w = (table_x1 - table_x0).max(0.0);
+        let (table_x0, table_inner_w) = if table_rtl {
+            let min_x = col_x
+                .iter()
+                .take(widths.len())
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let max_x = col_x
+                .iter()
+                .zip(widths.iter())
+                .map(|(&cx, &cw)| cx + cw)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if min_x.is_finite() && max_x.is_finite() {
+                (min_x, (max_x - min_x).max(0.0))
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            let x0 = col_x.first().copied().unwrap_or(0.0);
+            let x1 = col_x
+                .last()
+                .copied()
+                .map(|v| (v - hs).max(x0))
+                .unwrap_or(x0);
+            (x0, (x1 - x0).max(0.0))
+        };
 
         let mut out = Vec::new();
         // 0. `<col>` / `<colgroup>` column backgrounds
@@ -10648,25 +10870,6 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
         }
-        // 1. Row backgrounds
-        if self.print_background {
-            for (k, rs) in row_styles.iter().enumerate() {
-                if let Some(bg) = rs.background {
-                    let ry = row_y.get(k).copied().unwrap_or(0.0);
-                    let rh = row_heights.get(k).copied().unwrap_or(0.0);
-                    if table_inner_w > 0.0 && rh > 0.0 {
-                        out.push(Item::Rect {
-                            x: table_x0,
-                            y: ry,
-                            w: table_inner_w,
-                            h: rh,
-                            color: bg,
-                        });
-                    }
-                }
-            }
-        }
-
         let span_height = |r0: usize, rs: usize| -> f64 {
             let end_r = (r0 + rs).min(count);
             row_heights
@@ -10676,6 +10879,61 @@ impl<'a> LayoutEngine<'a> {
                 .sum::<f64>()
                 + vs * (end_r.saturating_sub(r0).saturating_sub(1)) as f64
         };
+
+        // 1. Row backgrounds
+        if self.print_background {
+            for (k, rs) in row_styles.iter().enumerate() {
+                let ry = row_y.get(k).copied().unwrap_or(0.0);
+                let rh = row_heights.get(k).copied().unwrap_or(0.0);
+                if rh <= 0.0 {
+                    continue;
+                }
+                if let Some(bg) = rs.background {
+                    if collapse {
+                        if table_inner_w > 0.0 {
+                            out.push(Item::Rect {
+                                x: table_x0,
+                                y: ry,
+                                w: table_inner_w,
+                                h: rh,
+                                color: bg,
+                            });
+                        }
+                    } else {
+                        for l in laid
+                            .iter()
+                            .filter(|l| l.r0 == k && !l.style.visibility_hidden)
+                        {
+                            let ch = span_height(l.r0, l.rowspan);
+                            push_background(&mut out, l.x, ry, l.w, ch, l.style.border_radius, bg);
+                        }
+                    }
+                }
+                if let Some(ref grad) = rs.background_gradient {
+                    if collapse {
+                        if table_inner_w > 0.0 {
+                            push_css_gradient(&mut out, table_x0, ry, table_inner_w, rh, 0.0, grad);
+                        }
+                    } else {
+                        for l in laid
+                            .iter()
+                            .filter(|l| l.r0 == k && !l.style.visibility_hidden)
+                        {
+                            let ch = span_height(l.r0, l.rowspan);
+                            push_css_gradient(
+                                &mut out,
+                                l.x,
+                                ry,
+                                l.w,
+                                ch,
+                                l.style.border_radius,
+                                grad,
+                            );
+                        }
+                    }
+                }
+            }
+        }
 
         // 2. Cell backgrounds
         if self.print_background {

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use crate::css::{self, Declaration, PseudoElement, Specificity, Stylesheet};
+use crate::css::{
+    self, CounterStyleRule, CounterSystem, Declaration, PseudoElement, Specificity, Stylesheet,
+};
 use crate::dom::{Document, NodeId};
 use crate::fonts::{self, Family, FontKey, FontStack};
 use crate::images::ObjectFit;
@@ -356,6 +358,7 @@ pub enum ListStyle {
     Circle,
     Square,
     Decimal,
+    DecimalLeadingZero,
     LowerAlpha,
     UpperAlpha,
     LowerRoman,
@@ -532,6 +535,10 @@ pub struct ComputedStyle {
     pub border_collapse: bool,
     pub border_spacing: (f64, f64),
     pub list_style: ListStyle,
+    /// Optional custom `@counter-style` name referenced by `list-style-type`.
+    pub list_style_custom: Option<String>,
+    /// Optional literal marker string from `list-style-type: "▸ "`.
+    pub list_style_literal: Option<String>,
     pub visibility_hidden: bool,
     pub overflow_hidden: bool,
     pub flow_root: bool,
@@ -665,6 +672,8 @@ impl Default for ComputedStyle {
             border_collapse: false,
             border_spacing: (0.0, 0.0),
             list_style: ListStyle::Disc,
+            list_style_custom: None,
+            list_style_literal: None,
             visibility_hidden: false,
             overflow_hidden: false,
             flow_root: false,
@@ -1185,9 +1194,13 @@ fn expand_for_dir(name: &str, value: &str, dir: Direction) -> Vec<(String, Strin
         }
         "list-style" => {
             let mut out = Vec::new();
-            for p in split_components(&lower) {
-                if parse_list_style(&p).is_some() {
-                    out.push(("list-style-type".into(), p));
+            for p in split_components(value) {
+                let low = p.trim().to_ascii_lowercase();
+                if matches!(low.as_str(), "inside" | "outside") || low.starts_with("url(") {
+                    continue;
+                }
+                if !p.trim().is_empty() {
+                    out.push(("list-style-type".into(), p.trim().to_string()));
                 }
             }
             out
@@ -1409,7 +1422,8 @@ fn parse_list_style(s: &str) -> Option<ListStyle> {
         "disc" => ListStyle::Disc,
         "circle" => ListStyle::Circle,
         "square" => ListStyle::Square,
-        "decimal" | "decimal-leading-zero" => ListStyle::Decimal,
+        "decimal" => ListStyle::Decimal,
+        "decimal-leading-zero" => ListStyle::DecimalLeadingZero,
         "lower-alpha" | "lower-latin" => ListStyle::LowerAlpha,
         "upper-alpha" | "upper-latin" => ListStyle::UpperAlpha,
         "lower-roman" => ListStyle::LowerRoman,
@@ -3182,6 +3196,8 @@ fn compute(
         border_collapse: parent.border_collapse,
         border_spacing: parent.border_spacing,
         list_style: parent.list_style,
+        list_style_custom: parent.list_style_custom.clone(),
+        list_style_literal: parent.list_style_literal.clone(),
         visibility_hidden: parent.visibility_hidden,
         page_name: parent.page_name.clone(),
         accent_color: parent.accent_color,
@@ -3465,8 +3481,32 @@ fn compute(
         cs.visibility_hidden = matches!(v.to_ascii_lowercase().as_str(), "hidden" | "collapse");
     }
     if let Some(v) = get("list-style-type") {
-        if let Some(ls) = parse_list_style(&v.to_ascii_lowercase()) {
+        let trimmed = v.trim();
+        let low = trimmed.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.list_style = parent.list_style;
+            cs.list_style_custom = parent.list_style_custom.clone();
+            cs.list_style_literal = parent.list_style_literal.clone();
+        } else if low == "initial" || low == "unset" {
+            cs.list_style = ListStyle::Disc;
+            cs.list_style_custom = None;
+            cs.list_style_literal = None;
+        } else if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        {
+            let inner = trimmed.get(1..trimmed.len() - 1).unwrap_or("");
+            cs.list_style = ListStyle::Decimal;
+            cs.list_style_custom = None;
+            cs.list_style_literal = Some(unescape_css_string(inner));
+        } else if let Some(ls) = parse_list_style(&low) {
             cs.list_style = ls;
+            cs.list_style_custom = None;
+            cs.list_style_literal = None;
+        } else if !low.is_empty() && !low.contains(char::is_whitespace) {
+            // Custom `@counter-style` identifier
+            cs.list_style = ListStyle::Decimal;
+            cs.list_style_custom = Some(low);
+            cs.list_style_literal = None;
         }
     }
     if let Some(v) = get("border-collapse") {
@@ -4525,9 +4565,9 @@ fn parse_counter_ops(v: &str, default_val: i32) -> Vec<(String, i32)> {
     out
 }
 
-fn format_counter_alpha(n: i32, upper: bool) -> String {
+fn format_counter_alpha_i64(n: i64, upper: bool) -> Option<String> {
     if n <= 0 {
-        return n.to_string();
+        return None;
     }
     let mut v = n as u64;
     let mut chars = Vec::new();
@@ -4538,14 +4578,14 @@ fn format_counter_alpha(n: i32, upper: bool) -> String {
         chars.push(char::from(base + rem));
         v /= 26;
     }
-    chars.into_iter().rev().collect()
+    Some(chars.into_iter().rev().collect())
 }
 
-fn format_counter_roman(n: i32, upper: bool) -> String {
+fn format_counter_roman_i64(n: i64, upper: bool) -> Option<String> {
     if n <= 0 || n >= 4000 {
-        return n.to_string();
+        return None;
     }
-    const TABLE: &[(i32, &str)] = &[
+    const TABLE: &[(i64, &str)] = &[
         (1000, "m"),
         (900, "cm"),
         (500, "d"),
@@ -4568,28 +4608,328 @@ fn format_counter_roman(n: i32, upper: bool) -> String {
             rem -= val;
         }
     }
-    if upper {
-        out.to_uppercase()
-    } else {
-        out
+    Some(if upper { out.to_uppercase() } else { out })
+}
+
+fn format_builtin_counter(val: i64, name: &str) -> (String, &'static str) {
+    match name {
+        "none" => (String::new(), ""),
+        "disc" => ("\u{2022}".to_string(), " "),
+        "circle" => ("\u{25E6}".to_string(), " "),
+        "square" => ("\u{25AA}".to_string(), " "),
+        "decimal-leading-zero" => {
+            let rep = if (0..=9).contains(&val) {
+                format!("0{val}")
+            } else if (-9..=-1).contains(&val) {
+                format!("-0{}", val.unsigned_abs())
+            } else {
+                val.to_string()
+            };
+            (rep, ". ")
+        }
+        "lower-alpha" | "lower-latin" => (
+            format_counter_alpha_i64(val, false).unwrap_or_else(|| val.to_string()),
+            ". ",
+        ),
+        "upper-alpha" | "upper-latin" => (
+            format_counter_alpha_i64(val, true).unwrap_or_else(|| val.to_string()),
+            ". ",
+        ),
+        "lower-roman" => (
+            format_counter_roman_i64(val, false).unwrap_or_else(|| val.to_string()),
+            ". ",
+        ),
+        "upper-roman" => (
+            format_counter_roman_i64(val, true).unwrap_or_else(|| val.to_string()),
+            ". ",
+        ),
+        _ => (val.to_string(), ". "),
     }
 }
 
-fn format_counter_value(val: i32, style: Option<&str>) -> String {
-    match style.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("decimal-leading-zero") => {
-            if (0..10).contains(&val) {
-                format!("0{val}")
+fn apply_counter_pad(rep: String, pad: Option<&(usize, String)>, is_neg: bool) -> String {
+    let Some((min_len, pad_sym)) = pad else {
+        return rep;
+    };
+    if *min_len == 0 || pad_sym.is_empty() {
+        return rep;
+    }
+    let sym_len = pad_sym.chars().count().max(1);
+    let rep_chars = rep.chars().count();
+    let target = if is_neg {
+        min_len.saturating_sub(1)
+    } else {
+        *min_len
+    };
+    if rep_chars >= target {
+        return rep;
+    }
+    let needed = (target - rep_chars).div_ceil(sym_len).min(32);
+    let mut out = String::with_capacity(rep.len() + needed * pad_sym.len());
+    for _ in 0..needed {
+        out.push_str(pad_sym);
+    }
+    out.push_str(&rep);
+    out
+}
+
+fn format_custom_counter_inner(
+    val: i64,
+    style_name: &str,
+    counter_styles: &BTreeMap<String, CounterStyleRule>,
+    include_affixes: bool,
+    depth: usize,
+) -> String {
+    let low = style_name.trim().to_ascii_lowercase();
+    if depth > 16 {
+        let (rep, suf) = format_builtin_counter(val, "decimal");
+        return if include_affixes {
+            format!("{rep}{suf}")
+        } else {
+            rep
+        };
+    }
+    let Some(rule) = counter_styles.get(&low) else {
+        let (rep, suf) = format_builtin_counter(val, &low);
+        return if include_affixes {
+            format!("{rep}{suf}")
+        } else {
+            rep
+        };
+    };
+
+    // Range check (explicit `range:` descriptor)
+    if let Some((lo, hi)) = rule.range {
+        let in_lo = lo.is_none_or(|m| val >= m);
+        let in_hi = hi.is_none_or(|m| val <= m);
+        if !in_lo || !in_hi {
+            let fb = rule.fallback.as_deref().unwrap_or("decimal");
+            let rep = format_custom_counter_inner(val, fb, counter_styles, false, depth + 1);
+            if !include_affixes {
+                return rep;
+            }
+            let pre = rule.prefix.as_deref().unwrap_or("");
+            let suf = rule.suffix.as_deref().unwrap_or(". ");
+            return format!("{pre}{rep}{suf}");
+        }
+    }
+
+    // Handle `system: extends <base>`
+    if let CounterSystem::Extends(ref base_name) = rule.system {
+        let mut cur_prefix = rule.prefix.clone();
+        let mut cur_suffix = rule.suffix.clone();
+        let mut cur_pad = rule.pad.clone();
+        // Inherit prefix/suffix/pad from ancestor custom rules when not overridden.
+        let mut ancestor = base_name.as_str();
+        for _ in 0..16 {
+            if let Some(arule) = counter_styles.get(ancestor) {
+                if cur_prefix.is_none() {
+                    cur_prefix = arule.prefix.clone();
+                }
+                if cur_suffix.is_none() {
+                    cur_suffix = arule.suffix.clone();
+                }
+                if cur_pad.is_none() {
+                    cur_pad = arule.pad.clone();
+                }
+                if let CounterSystem::Extends(ref next_b) = arule.system {
+                    ancestor = next_b.as_str();
+                    continue;
+                }
+            }
+            break;
+        }
+        let base_rep =
+            format_custom_counter_inner(val, base_name, counter_styles, false, depth + 1);
+        let is_neg = val < 0;
+        let rep = if rule.pad.is_some() {
+            if let Some(stripped) = base_rep.strip_prefix('-') {
+                let padded = apply_counter_pad(stripped.to_string(), cur_pad.as_ref(), true);
+                if let Some((ref np, ref ns)) = rule.negative {
+                    format!("{np}{padded}{ns}")
+                } else {
+                    format!("-{padded}")
+                }
             } else {
-                val.to_string()
+                apply_counter_pad(base_rep, cur_pad.as_ref(), is_neg)
+            }
+        } else {
+            base_rep
+        };
+        if !include_affixes {
+            return rep;
+        }
+        let default_suf = match ancestor {
+            "disc" | "circle" | "square" => " ",
+            "none" => "",
+            _ => ". ",
+        };
+        let pre = cur_prefix.as_deref().unwrap_or("");
+        let suf = cur_suffix.as_deref().unwrap_or(default_suf);
+        return format!("{pre}{rep}{suf}");
+    }
+
+    let neg_pair = rule
+        .negative
+        .as_ref()
+        .map_or(("-", ""), |(p, s)| (p.as_str(), s.as_str()));
+    let fallback_name = rule.fallback.as_deref().unwrap_or("decimal");
+    let use_neg = matches!(
+        rule.system,
+        CounterSystem::Numeric
+            | CounterSystem::Alphabetic
+            | CounterSystem::Symbolic
+            | CounterSystem::Additive
+    );
+    let abs_val = val.unsigned_abs();
+    let is_neg = val < 0 && use_neg;
+
+    let raw_rep: Option<String> = match &rule.system {
+        CounterSystem::Cyclic => {
+            if rule.symbols.is_empty() {
+                None
+            } else {
+                let n = rule.symbols.len() as i64;
+                let idx = (val - 1).rem_euclid(n) as usize;
+                rule.symbols.get(idx).cloned()
             }
         }
-        Some("lower-alpha" | "lower-latin") => format_counter_alpha(val, false),
-        Some("upper-alpha" | "upper-latin") => format_counter_alpha(val, true),
-        Some("lower-roman") => format_counter_roman(val, false),
-        Some("upper-roman") => format_counter_roman(val, true),
-        _ => val.to_string(),
+        CounterSystem::Fixed(first) => {
+            let offset = val.checked_sub(*first);
+            match offset {
+                Some(off) if off >= 0 && (off as usize) < rule.symbols.len() => {
+                    rule.symbols.get(off as usize).cloned()
+                }
+                _ => None,
+            }
+        }
+        CounterSystem::Symbolic => {
+            if rule.symbols.is_empty() || val < 1 {
+                None
+            } else {
+                let n = rule.symbols.len() as u64;
+                let v = (val as u64) - 1;
+                let idx = (v % n) as usize;
+                let reps = ((v / n) + 1).min(32) as usize;
+                rule.symbols.get(idx).map(|sym| sym.repeat(reps))
+            }
+        }
+        CounterSystem::Alphabetic => {
+            if rule.symbols.len() < 2 || val < 1 {
+                None
+            } else {
+                let base = rule.symbols.len() as u64;
+                let mut v = val as u64;
+                let mut parts: Vec<&str> = Vec::new();
+                while v > 0 && parts.len() < 32 {
+                    v -= 1;
+                    let idx = (v % base) as usize;
+                    if let Some(s) = rule.symbols.get(idx) {
+                        parts.push(s.as_str());
+                    }
+                    v /= base;
+                }
+                parts.reverse();
+                Some(parts.concat())
+            }
+        }
+        CounterSystem::Numeric => {
+            if rule.symbols.len() < 2 {
+                None
+            } else if abs_val == 0 {
+                rule.symbols.first().cloned()
+            } else {
+                let base = rule.symbols.len() as u64;
+                let mut v = abs_val;
+                let mut parts: Vec<&str> = Vec::new();
+                while v > 0 && parts.len() < 64 {
+                    let idx = (v % base) as usize;
+                    if let Some(s) = rule.symbols.get(idx) {
+                        parts.push(s.as_str());
+                    }
+                    v /= base;
+                }
+                parts.reverse();
+                Some(parts.concat())
+            }
+        }
+        CounterSystem::Additive => {
+            if rule.additive_symbols.is_empty() || val < 0 {
+                None
+            } else if val == 0 {
+                rule.additive_symbols
+                    .iter()
+                    .find(|(w, _)| *w == 0)
+                    .map(|(_, s)| s.clone())
+            } else {
+                let mut rem = val;
+                let mut out = String::new();
+                let mut steps = 0usize;
+                for (w, sym) in &rule.additive_symbols {
+                    if *w <= 0 {
+                        continue;
+                    }
+                    while rem >= *w && steps < 64 {
+                        out.push_str(sym);
+                        rem -= *w;
+                        steps += 1;
+                    }
+                }
+                if rem == 0 {
+                    Some(out)
+                } else {
+                    None
+                }
+            }
+        }
+        CounterSystem::Extends(_) => None,
+    };
+
+    let Some(rep_unsigned) = raw_rep else {
+        let rep = format_custom_counter_inner(val, fallback_name, counter_styles, false, depth + 1);
+        if !include_affixes {
+            return rep;
+        }
+        let pre = rule.prefix.as_deref().unwrap_or("");
+        let suf = rule.suffix.as_deref().unwrap_or(". ");
+        return format!("{pre}{rep}{suf}");
+    };
+
+    let padded = apply_counter_pad(rep_unsigned, rule.pad.as_ref(), is_neg);
+    let rep = if is_neg {
+        format!("{}{padded}{}", neg_pair.0, neg_pair.1)
+    } else {
+        padded
+    };
+
+    if !include_affixes {
+        return rep;
     }
+    let pre = rule.prefix.as_deref().unwrap_or("");
+    let suf = rule.suffix.as_deref().unwrap_or(". ");
+    format!("{pre}{rep}{suf}")
+}
+
+/// Format an integer counter value using either a built-in CSS counter style or an author-defined
+/// `@counter-style` rule. When `include_affixes` is `true` (for `list-style-type` markers),
+/// `prefix` and `suffix` are included; when `false` (for `counter()` / `counters()`), only the
+/// padded representation is returned per W3C CSS Counter Styles Level 3 §4.
+pub fn format_counter_style_value(
+    val: i64,
+    style_name: &str,
+    counter_styles: &BTreeMap<String, CounterStyleRule>,
+    include_affixes: bool,
+) -> String {
+    format_custom_counter_inner(val, style_name, counter_styles, include_affixes, 0)
+}
+
+fn format_counter_value(
+    val: i32,
+    style: Option<&str>,
+    counter_styles: &BTreeMap<String, CounterStyleRule>,
+) -> String {
+    let sname = style.unwrap_or("decimal");
+    format_counter_style_value(i64::from(val), sname, counter_styles, false)
 }
 
 fn unescape_css_string(raw: &str) -> String {
@@ -4710,6 +5050,7 @@ fn eval_content_expr(
     scopes: &[Vec<(String, i32)>],
     doc: &Document,
     node: NodeId,
+    counter_styles: &BTreeMap<String, CounterStyleRule>,
 ) -> String {
     let mut out = String::new();
     for tok in split_components(expr) {
@@ -4739,7 +5080,7 @@ fn eval_content_expr(
                 if idx > 0 {
                     out.push_str(&sep);
                 }
-                out.push_str(&format_counter_value(*v, style));
+                out.push_str(&format_counter_value(*v, style, counter_styles));
             }
         } else if low.starts_with("counter(") && t.ends_with(')') {
             let inner = t.get(8..t.len().saturating_sub(1)).unwrap_or("");
@@ -4747,7 +5088,7 @@ fn eval_content_expr(
             let name = args.first().map(|s| s.trim()).unwrap_or("");
             let style = args.get(1).map(|s| s.trim());
             let v = counter_lookup(scopes, name);
-            out.push_str(&format_counter_value(v, style));
+            out.push_str(&format_counter_value(v, style, counter_styles));
         } else if low.starts_with("attr(") && t.ends_with(')') {
             let attr_name = t
                 .get(5..t.len().saturating_sub(1))
@@ -4935,7 +5276,7 @@ pub fn compute_pseudo_and_counters(
                 let text = before_st
                     .content
                     .as_deref()
-                    .map(|e| eval_content_expr(e, scopes, doc, id))
+                    .map(|e| eval_content_expr(e, scopes, doc, id, &author.counter_styles))
                     .unwrap_or_default();
                 out.before.insert(id, (before_st, text));
             }
@@ -4976,7 +5317,7 @@ pub fn compute_pseudo_and_counters(
                 let text = after_st
                     .content
                     .as_deref()
-                    .map(|e| eval_content_expr(e, scopes, doc, id))
+                    .map(|e| eval_content_expr(e, scopes, doc, id, &author.counter_styles))
                     .unwrap_or_default();
                 out.after.insert(id, (after_st, text));
             }

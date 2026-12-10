@@ -1,0 +1,22 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfua": true,
+  "expect_pdfua_missing_alt": true,
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/StructTreeRoot",
+    "/S /Figure"
+  ],
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>Accessibility Audit — Missing Alt Sample</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.5; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 4pt 0; color: #0f172a; }\nh2 { font-size: 11.25pt; margin: 11pt 0 4pt 0; color: #1e3a8a; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2pt; }\nh3 { font-size: 9.75pt; margin: 8pt 0 3pt 0; color: #0f766e; }\np { margin: 0 0 6pt 0; }\n.meta { font-size: 8.25pt; color: #475569; margin: 0 0 10pt 0; }\n.banner { background: #0f172a; color: #ffffff; padding: 11pt 14pt; border-radius: 4pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 2pt 0; }\n.banner .meta { color: #cbd5e1; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.25pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\ntbody.grp { break-inside: avoid; }\n.num { text-align: right; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.zebra { background: #f8fafc; }\n.cat { background: #eff6ff; color: #1e3a8a; font-weight: bold; vertical-align: middle; }\nfigure { margin: 8pt 0; padding: 8pt; border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; }\nfigcaption { font-size: 8.25pt; color: #475569; margin-top: 4pt; }\na { color: #1d4ed8; text-decoration: underline; }\n</style></head>\n<body>\n  <h1>Accessibility Remediation Sample</h1>\n  <p class=\"meta\">Automated preflight audit fixture containing one unlabelled figure image.</p>\n  <h2>1. Audited Asset Inventory</h2>\n  <p>The figure embedded below deliberately omits its HTML <code>alt</code> attribute so automated PDF/UA-1 preflight tools flag the non-conformance.</p>\n  <figure>\n    <img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAcCAIAAACoDqudAAAAO0lEQVR4nO3OMQHAIADAMEDIhCAR1fv39GRHoiDz2Wf8ybod+BIqQkWoCBWhIlSEilARKkJFqAgVofICytUBGptAyG0AAAAASUVORK5CYII=\" width=\"48\" height=\"28\">\n    <figcaption>Unlabelled corporate emblem awaiting descriptive alt text remediation.</figcaption>\n  </figure>\n  <h2>2. Remediation Checklist</h2>\n  <ul>\n    <li>Provide concise descriptive text in the HTML <code>alt</code> attribute.</li>\n    <li>Re-run <code>html-css-pdf-rs validate-pdfua --json</code> until 0 errors remain.</li>\n  </ul>\n</body></html>",
+  "expected_text_snippets": [
+    "Accessibility Remediation Sample",
+    "Audited Asset Inventory",
+    "validate-pdfua"
+  ]
+}

@@ -1132,6 +1132,136 @@
       "id": "226_pass13_comprehensive_pdfa3_multicol_showcase",
       "description": "Pass 13 comprehensive milestone showcase uniting validate-pdfa verified Factur-X EN 16931 PDF/A-3b, three-column print layout with column-rule and column-span: all, break-inside: avoid-column cards, and SVG telemetry sparkline",
       "fixture": "fixtures/226_pass13_comprehensive_pdfa3_multicol_showcase.json"
+    },
+    {
+      "id": "227_pdfua_accessible_annual_report",
+      "description": "ISO 14289-1 (PDF/UA-1) accessible corporate annual sustainability report with /StructTreeRoot, /Lang en-US, /Figure /Alt, /Link, and validate-pdfua verification",
+      "fixture": "fixtures/227_pdfua_accessible_annual_report.json"
+    },
+    {
+      "id": "228_pdfua_accessible_government_tax_form",
+      "description": "ISO 14289-1 (PDF/UA-1) accessible French government tax declaration form with lang fr-FR, interactive AcroForm fields, and validate-pdfua verification",
+      "fixture": "fixtures/228_pdfua_accessible_government_tax_form.json"
+    },
+    {
+      "id": "229_pdfua_accessible_medical_discharge_summary",
+      "description": "ISO 14289-1 (PDF/UA-1) accessible clinical hospital discharge summary with lang en-GB, SVG vitals chart with /Alt, dosage schedule, and monotonic H1-H3 hierarchy",
+      "fixture": "fixtures/229_pdfua_accessible_medical_discharge_summary.json"
+    },
+    {
+      "id": "230_pdfua_negative_missing_figure_alt_check",
+      "description": "PDF/UA-1 negative accessibility fixture verifying validate-pdfua detects missing /Figure /Alt while maintaining 100% Chrome visual parity and Poppler zero-stderr",
+      "fixture": "fixtures/230_pdfua_negative_missing_figure_alt_check.json"
+    },
+    {
+      "id": "231_pdfua_eu_banking_statement_pdfa3_combined",
+      "description": "Combined ISO 19005-3 PDF/A-3b + ISO 14289-1 PDF/UA-1 German retail banking statement with embedded CSV ledger verified by BOTH validate-pdfa and validate-pdfua",
+      "fixture": "fixtures/231_pdfua_eu_banking_statement_pdfa3_combined.json"
+    },
+    {
+      "id": "232_pdfua_university_academic_transcript_multipage",
+      "description": "Two-page ISO 14289-1 (PDF/UA-1) accessible university academic transcript with repeating thead, multi-page /StructTreeRoot, and validate-pdfua verification",
+      "fixture": "fixtures/232_pdfua_university_academic_transcript_multipage.json"
+    },
+    {
+      "id": "233_pdfua_insurance_benefits_guide_links",
+      "description": "ISO 14289-1 (PDF/UA-1) accessible employee benefits guide with internal anchor TOC links and external URI links bound via /OBJR",
+      "fixture": "fixtures/233_pdfua_insurance_benefits_guide_links.json"
+    },
+    {
+      "id": "234_pdfua_public_transit_accessibility_notice",
+      "description": "ISO 14289-1 (PDF/UA-1) Spanish municipal transit accessibility bulletin with lang es-ES, scope row/col table headers, and SVG <title> mapped to /Figure /Alt",
+      "fixture": "fixtures/234_pdfua_public_transit_accessibility_notice.json"
+    },
+    {
+      "id": "235_sealed_iso_quality_certificate_sha256",
+      "description": "Tamper-evident ISO 32000 SHA-256 /ByteRange sealed ISO 9001 quality certificate (positive verify-seal + 1-byte tamper & shadow-append rejection + PDF/UA-1)",
+      "fixture": "fixtures/235_sealed_iso_quality_certificate_sha256.json"
+    },
+    {
+      "id": "236_sealed_academic_degree_diploma_landscape",
+      "description": "Landscape A4 tamper-evident SHA-256 sealed academic engineering diploma combining PDF/A-3b archival conformance with verify-seal protection",
+      "fixture": "fixtures/236_sealed_academic_degree_diploma_landscape.json"
+    },
+    {
+      "id": "237_sealed_notarized_board_resolution",
+      "description": "Tamper-evident SHA-256 sealed corporate board resolution with PDF/UA-1 tags, upper-roman recitals, and director vote table",
+      "fixture": "fixtures/237_sealed_notarized_board_resolution.json"
+    },
+    {
+      "id": "238_sealed_audited_financial_attestation_pdfa3_pdfua",
+      "description": "Triple-compliant statutory auditor attestation passing validate-pdfa (PDF/A-3b), validate-pdfua (PDF/UA-1), and verify-seal (SHA-256 /ByteRange + tamper rejection)",
+      "fixture": "fixtures/238_sealed_audited_financial_attestation_pdfa3_pdfua.json"
+    },
+    {
+      "id": "239_sealed_pharmaceutical_gmp_release_cert",
+      "description": "Tamper-evident SHA-256 sealed pharmaceutical EU-GMP batch release certificate with assay specification table and QA release attestation",
+      "fixture": "fixtures/239_sealed_pharmaceutical_gmp_release_cert.json"
+    },
+    {
+      "id": "240_counter_style_engineering_requirements_spec",
+      "description": "Engineering requirements specification showcasing CSS @counter-style extends, numeric pad, prefix/suffix, and decimal-leading-zero verified live against Chrome",
+      "fixture": "fixtures/240_counter_style_engineering_requirements_spec.json"
+    },
+    {
+      "id": "241_legal_contract_roman_alpha_list_styles",
+      "description": "Share purchase legal contract exercising upper-roman, lower-roman, upper-alpha, lower-alpha, decimal-leading-zero, square, circle, and @counter-style Article prefix",
+      "fixture": "fixtures/241_legal_contract_roman_alpha_list_styles.json"
+    },
+    {
+      "id": "242_counter_style_cyclic_fixed_release_notes",
+      "description": "Software release checklist exercising @counter-style cyclic symbols, fixed with fallback, decimal-leading-zero, and HTML5 reversed ordered lists",
+      "fixture": "fixtures/242_counter_style_cyclic_fixed_release_notes.json"
+    },
+    {
+      "id": "243_counter_style_iso_standard_clauses_multipage",
+      "description": "Two-page technical compliance standard with @counter-style clause prefixes across page break and nested square bullet lists",
+      "fixture": "fixtures/243_counter_style_iso_standard_clauses_multipage.json"
+    },
+    {
+      "id": "244_counter_style_additive_and_pad_audit_checklist",
+      "description": "Security audit checklist using @counter-style numeric pad with CHK- prefix, lower-roman sub-items, and evidence matrix",
+      "fixture": "fixtures/244_counter_style_additive_and_pad_audit_checklist.json"
+    },
+    {
+      "id": "245_counter_style_patent_claims_and_definitions",
+      "description": "Patent claims sheet combining @counter-style Claim prefix with decimal-leading-zero and lower-alpha dependent elements",
+      "fixture": "fixtures/245_counter_style_patent_claims_and_definitions.json"
+    },
+    {
+      "id": "246_multipage_financial_consolidation_rowspan_colspan",
+      "description": "Two-page IFRS consolidated financial schedule with table-layout: fixed, repeating 2-row rowspan/colspan thead, tfoot, and 8 regional rowspan=3 entity clusters",
+      "fixture": "fixtures/246_multipage_financial_consolidation_rowspan_colspan.json"
+    },
+    {
+      "id": "247_multipage_budget_variance_fixed_rowspan_grid",
+      "description": "Two-page departmental budget vs actual variance schedule with table-layout: fixed, repeating 2-row thead, and rowspan=4 cost-center blocks",
+      "fixture": "fixtures/247_multipage_budget_variance_fixed_rowspan_grid.json"
+    },
+    {
+      "id": "248_logistics_multimodal_freight_matrix_rowspan",
+      "description": "Multimodal ocean and rail freight tariff matrix with 2-row colspan/rowspan header, table-layout: fixed, and nested rowspan corridor groups",
+      "fixture": "fixtures/248_logistics_multimodal_freight_matrix_rowspan.json"
+    },
+    {
+      "id": "249_clinical_trial_cohort_matrix_rowspan_colspan",
+      "description": "Phase III clinical trial cohort efficacy matrix combining table-layout: fixed, rowspan/colspan headers, and PDF/UA-1 /TH /ColSpan /RowSpan structure attributes",
+      "fixture": "fixtures/249_clinical_trial_cohort_matrix_rowspan_colspan.json"
+    },
+    {
+      "id": "250_quarterly_saas_cohort_retention_fixed_grid",
+      "description": "Landscape A4 SaaS quarterly net dollar retention cohort matrix with table-layout: fixed, rowspan segments, colspan quarters, and heat-shaded cells",
+      "fixture": "fixtures/250_quarterly_saas_cohort_retention_fixed_grid.json"
+    },
+    {
+      "id": "251_manufacturing_bom_assembly_rowspan_multipage",
+      "description": "Two-page manufacturing Bill of Materials (BOM) with table-layout: fixed, repeating thead, and 11 rowspan=3 sub-assembly roll-up clusters",
+      "fixture": "fixtures/251_manufacturing_bom_assembly_rowspan_multipage.json"
+    },
+    {
+      "id": "252_pass14_comprehensive_pdfua_seal_counter_rowspan_showcase",
+      "description": "Pass 14 milestone showcase uniting PDF/UA-1 tagged accessibility (validate-pdfua), PDF/A-3b (validate-pdfa), ISO 32000 SHA-256 /ByteRange integrity seal (verify-seal + tamper rejection), CSS @counter-style, and rowspan/colspan table-layout: fixed grid",
+      "fixture": "fixtures/252_pass14_comprehensive_pdfua_seal_counter_rowspan_showcase.json"
     }
   ]
 }

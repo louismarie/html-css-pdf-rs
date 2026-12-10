@@ -23,10 +23,12 @@ pub mod merge;
 pub mod metrics_data;
 pub mod pdf;
 pub mod resources;
+pub mod seal;
 pub mod style;
 pub mod svg;
 pub mod ttf;
 pub mod validate_pdfa;
+pub mod validate_pdfua;
 pub mod values;
 
 use std::collections::BTreeMap;
@@ -52,10 +54,18 @@ use crate::pdf::PageGeometry;
 pub use crate::pdf::{Attachment, PdfInfo, PdfMetadata};
 pub use crate::resources::FileAccess;
 use crate::resources::ResourceLoader;
+pub use crate::seal::{
+    seal_pdf_bytes, seal_pdf_document, verify_pdf_seal, verify_pdf_seal_strict, PdfSealOptions,
+    PdfSealVerificationReport,
+};
 pub use crate::ttf::FontCache;
 use crate::ttf::FontRegistry;
 pub use crate::validate_pdfa::{
     validate_pdfa3, validate_pdfa3_strict, PdfA3ValidationReport, PdfACheck,
+};
+pub use crate::validate_pdfua::{
+    build_struct_tree, extract_document_lang, validate_pdfua, validate_pdfua_strict, PdfUACheck,
+    PdfUAValidationReport, StructElemNode, StructTableAttrs,
 };
 use crate::values::{parse_color, parse_length, split_components, Color, Len};
 
@@ -166,6 +176,15 @@ pub struct RenderOptions {
     /// and emits the Factur-X XMP extension schema matching `profile`).
     #[serde(default)]
     pub facturx: Option<FacturXConfig>,
+    /// Emit ISO 14289-1 (PDF/UA-1) accessible tagged PDF structure (`/MarkInfo << /Marked true >>`,
+    /// `/Lang` from `<html lang>`, `/ViewerPreferences << /DisplayDocTitle true >>`, `/StructTreeRoot`
+    /// with `/Document`, `/H1`..`/H6`, `/P`, `/L`/`/LI`, `/Table`/`/TR`/`/TH`/`/TD`, `/Figure` `/Alt`,
+    /// `/Link`, marked-content `BDC`/`EMC`, and XMP `pdfuaid:part=1`).
+    #[serde(default, alias = "tagged")]
+    pub pdfua: bool,
+    /// Optional ISO 32000-1 SHA-256 `/ByteRange` tamper-evident PDF integrity seal applied to the output.
+    #[serde(default)]
+    pub seal: Option<PdfSealOptions>,
 }
 
 fn default_bookmarks() -> bool {
@@ -207,6 +226,8 @@ impl Default for RenderOptions {
             interactive_forms: false,
             encryption: None,
             facturx: None,
+            pdfua: false,
+            seal: None,
         }
     }
 }
@@ -676,6 +697,7 @@ fn eval_margin_content(
     total_pages: usize,
     page_strings: &BTreeMap<String, String>,
     custom_counters: &BTreeMap<String, usize>,
+    counter_styles: &BTreeMap<String, css::CounterStyleRule>,
 ) -> String {
     let mut out = String::new();
     for tok in split_components(expr) {
@@ -690,13 +712,20 @@ fn eval_margin_content(
                 let inner = low.get(8..low.len().saturating_sub(1)).unwrap_or("").trim();
                 let mut parts = inner.split(',');
                 let name = parts.next().unwrap_or("").trim();
-                let style = parts.next().unwrap_or("decimal").trim();
+                let cstyle = parts.next().unwrap_or("decimal").trim();
+                let fmt_val = |v: usize| -> String {
+                    if counter_styles.contains_key(cstyle) {
+                        style::format_counter_style_value(v as i64, cstyle, counter_styles, false)
+                    } else {
+                        format_page_counter(v, cstyle)
+                    }
+                };
                 match name {
-                    "page" => out.push_str(&format_page_counter(page_num, style)),
-                    "pages" => out.push_str(&format_page_counter(total_pages, style)),
+                    "page" => out.push_str(&fmt_val(page_num)),
+                    "pages" => out.push_str(&fmt_val(total_pages)),
                     other => {
                         if let Some(&v) = custom_counters.get(other) {
-                            out.push_str(&format_page_counter(v, style));
+                            out.push_str(&fmt_val(v));
                         }
                     }
                 }
@@ -926,6 +955,7 @@ fn build_margin_box_items_for_page(
     page_count: usize,
     page_strings: &BTreeMap<String, String>,
     custom_counters: &BTreeMap<String, usize>,
+    counter_styles: &BTreeMap<String, css::CounterStyleRule>,
     fonts: &FontRegistry,
     print_background: bool,
 ) -> Vec<Item> {
@@ -937,6 +967,7 @@ fn build_margin_box_items_for_page(
             page_count,
             page_strings,
             custom_counters,
+            counter_styles,
         );
         if spec.uppercase {
             text = text.to_uppercase();
@@ -1333,6 +1364,9 @@ pub fn render_html_to_pdf_with_cache(
         LayoutEngine::new_with_resources(&doc, &styles, Some(&pseudos), &fonts, resources);
     engine.set_page_dimensions(named_dims, first_page_h);
     engine.set_print_background(opts.print_background);
+    if !sheet.counter_styles.is_empty() {
+        engine.set_counter_styles(&sheet.counter_styles);
+    }
     let layout_w = default_geom.content_width() / eff_scale;
     let layout_h = default_geom.content_height() / eff_scale;
     let slices = engine.layout_root_sized(layout_w, layout_h);
@@ -1369,6 +1403,7 @@ pub fn render_html_to_pdf_with_cache(
             page_count,
             pstrings,
             &pcounters,
+            &sheet.counter_styles,
             &fonts,
             opts.print_background,
         );
@@ -1405,16 +1440,24 @@ pub fn render_html_to_pdf_with_cache(
 
     let first_geom = page_geoms.first().copied().unwrap_or(default_geom);
     let extracted_text = collect_extracted_text(&paged.pages, &margin_items);
+    let doc_lang = extract_document_lang(&doc);
     let meta = PdfMetadata {
         title: doc.title.clone(),
         author: doc.meta.author.clone(),
         subject: doc.meta.subject.clone(),
         keywords: doc.meta.keywords.clone(),
+        lang: doc_lang.clone(),
     };
     let effective_pdfa3 = opts.pdfa3 || opts.facturx.is_some();
     if effective_pdfa3 && opts.encryption.is_some() {
         return Err(RenderError::InvalidInput(
             "ISO 19005-3 PDF/A-3 forbids PDF encryption".to_string(),
+        ));
+    }
+    if opts.seal.is_some() && opts.encryption.is_some() {
+        return Err(RenderError::InvalidInput(
+            "cannot combine PDF encryption with ISO 32000 integrity seal in the same pass"
+                .to_string(),
         ));
     }
 
@@ -1434,7 +1477,17 @@ pub fn render_html_to_pdf_with_cache(
         None
     };
 
-    let written = pdf::write_pdf_per_page_with_facturx(
+    let struct_tree_opt = if opts.pdfua {
+        Some(build_struct_tree(&doc, &styles))
+    } else {
+        None
+    };
+    let tagging_opt = struct_tree_opt.as_ref().map(|tree| pdf::PdfTagging {
+        struct_tree: tree,
+        lang: doc_lang.clone().unwrap_or_else(|| "en-US".to_string()),
+    });
+
+    let written = pdf::write_pdf_per_page_full(
         &paged.pages,
         &margin_items,
         &engine.images,
@@ -1447,10 +1500,13 @@ pub fn render_html_to_pdf_with_cache(
         eff_scale,
         opts.interactive_forms,
         facturx_meta.as_ref(),
+        tagging_opt.as_ref(),
     )?;
 
     let bytes = if let Some(ref enc) = opts.encryption {
         encrypt::encrypt_pdf_bytes(&written.bytes, enc)?
+    } else if let Some(ref seal_opts) = opts.seal {
+        seal::seal_pdf_bytes(&written.bytes, seal_opts)?
     } else {
         written.bytes
     };
@@ -4525,5 +4581,169 @@ Line two</textarea>
             let art = render_html_to_pdf(&html, &RenderOptions::default());
             prop_assert!(art.is_ok());
         }
+
+        #[test]
+        fn proptest_pass14_pdfua_seal_counter_style_and_rowspan_never_panic(
+            sys_idx in 0usize..6,
+            pad_len in 0usize..5,
+            rowspan in 1usize..5,
+            colspan in 1usize..4,
+            use_pdfua in proptest::bool::ANY,
+            use_seal in proptest::bool::ANY,
+            reversed in proptest::bool::ANY,
+        ) {
+            let sys_rule = match sys_idx {
+                0 => "system: extends decimal-leading-zero; prefix: \"REQ-\"; suffix: \": \";".to_string(),
+                1 => "system: extends upper-roman; prefix: \"Art. \"; suffix: \" - \";".to_string(),
+                2 => format!("system: numeric; symbols: \"0\" \"1\" \"2\" \"3\" \"4\" \"5\" \"6\" \"7\" \"8\" \"9\"; pad: {pad_len} \"0\"; prefix: \"S\"; suffix: \") \";"),
+                3 => "system: cyclic; symbols: \"A\" \"B\" \"C\"; suffix: \" \";".to_string(),
+                4 => "system: fixed 1; symbols: \"One\" \"Two\"; fallback: upper-alpha; suffix: \". \";".to_string(),
+                _ => "system: symbolic; symbols: \"*\" \"#\"; suffix: \" \";".to_string(),
+            };
+            let rev_attr = if reversed { " reversed" } else { "" };
+            let html = format!(
+                "<!doctype html><html lang=\"en-US\"><head><title>Pass14 Prop</title><style>\
+                 @counter-style fuzz-cs {{ {sys_rule} }}\
+                 ol {{ list-style-type: fuzz-cs; padding-left: 48pt; }}\
+                 table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}\
+                 th, td {{ border: 1px solid #94a3b8; padding: 4pt; }}\
+                 </style></head><body>\
+                 <h1>Spec Heading</h1><h2>Section</h2>\
+                 <ol{rev_attr}><li>Alpha</li><li>Beta</li><li>Gamma</li></ol>\
+                 <table><thead><tr><th colspan=\"{colspan}\">Hdr</th><th>End</th></tr></thead>\
+                 <tbody><tr><td rowspan=\"{rowspan}\">Span</td><td>R1</td></tr>\
+                 <tr><td>R2</td></tr><tr><td>R3</td></tr></tbody></table></body></html>"
+            );
+            let opts = RenderOptions {
+                pdfua: use_pdfua,
+                seal: if use_seal {
+                    Some(PdfSealOptions::default())
+                } else {
+                    None
+                },
+                ..RenderOptions::default()
+            };
+            let art = render_html_to_pdf(&html, &opts);
+            prop_assert!(art.is_ok());
+            if let Ok(a) = art {
+                if use_pdfua {
+                    let ua = validate_pdfua(&a.bytes);
+                    prop_assert!(ua.valid && ua.is_pdfua1);
+                }
+                if use_seal {
+                    let sr = verify_pdf_seal(&a.bytes);
+                    prop_assert!(sr.valid && sr.sealed && !sr.tampered);
+                    let mut flipped = a.bytes.clone();
+                    let idx = 80.min(flipped.len().saturating_sub(1));
+                    if let Some(b) = flipped.get_mut(idx) {
+                        *b ^= 0x01;
+                    }
+                    let tr = verify_pdf_seal(&flipped);
+                    prop_assert!(!tr.valid && tr.tampered);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pass14_counter_style_list_types_and_multipage_rowspan_colspan_fixed() {
+        let mut body_rows = String::new();
+        for g in 1..=14 {
+            body_rows.push_str(&format!(
+                "<tr><td rowspan=\"3\">Region {g:02}</td><td>Cloud</td><td>100</td><td>120</td></tr>\
+                 <tr><td>Enterprise</td><td>200</td><td>240</td></tr>\
+                 <tr><td>Support</td><td>50</td><td>60</td></tr>\
+                 <tr><td colspan=\"2\">Subtotal Region {g:02}</td><td>350</td><td>420</td></tr>"
+            ));
+        }
+        let html = format!(
+            r#"<!doctype html><html lang="en-US"><head><title>Pass 14 Counter &amp; Table Test</title><style>
+            @page {{ size: A4; margin: 16mm; }}
+            @counter-style spec-req {{ system: extends decimal-leading-zero; prefix: "REQ-"; suffix: ": "; }}
+            @counter-style pad-num {{ system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"; pad: 3 "0"; prefix: "ID-"; suffix: ") "; }}
+            @counter-style rom-art {{ system: extends upper-roman; prefix: "Art. "; suffix: " — "; }}
+            ol.req {{ list-style-type: spec-req; padding-left: 52pt; }}
+            ol.pad {{ list-style-type: pad-num; padding-left: 48pt; }}
+            ol.rom {{ list-style: rom-art; padding-left: 56pt; }}
+            ol.dlz {{ list-style-type: decimal-leading-zero; padding-left: 30pt; }}
+            ol.rev {{ list-style-type: upper-alpha; padding-left: 28pt; }}
+            table {{ width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 9pt; }}
+            th, td {{ border: 1px solid #64748b; padding: 5pt; }}
+            </style></head><body>
+            <h1>Engineering Specification</h1>
+            <ol class="req"><li>Determinism</li><li>Safety</li></ol>
+            <ol class="pad"><li>Core</li><li>CLI</li></ol>
+            <ol class="rom"><li>Scope</li><li>Term</li></ol>
+            <ol class="dlz"><li>Zero-padded one</li><li>Zero-padded two</li></ol>
+            <ol class="rev" reversed><li>Top</li><li>Mid</li><li>Low</li></ol>
+            <table>
+              <colgroup><col style="width: 24%;"><col style="width: 36%;"><col style="width: 20%;"><col style="width: 20%;"></colgroup>
+              <thead>
+                <tr><th rowspan="2">Entity</th><th rowspan="2">Line</th><th colspan="2">FY 2026</th></tr>
+                <tr><th>H1</th><th>H2</th></tr>
+              </thead>
+              <tfoot><tr><td colspan="2">Grand Total</td><td>4900</td><td>5880</td></tr></tfoot>
+              <tbody>{body_rows}</tbody>
+            </table>
+            </body></html>"#
+        );
+        let art = must_render(&html, &RenderOptions::default());
+        assert!(
+            art.page_count >= 2,
+            "expected multi-page table, got {}",
+            art.page_count
+        );
+        assert!(art.extracted_text.contains("REQ-01:"));
+        assert!(art.extracted_text.contains("REQ-02:"));
+        assert!(art.extracted_text.contains("ID-001)"));
+        assert!(art.extracted_text.contains("ID-002)"));
+        assert!(art.extracted_text.contains("Art. I —"));
+        assert!(art.extracted_text.contains("Art. II —"));
+        assert!(art.extracted_text.contains("01."));
+        assert!(art.extracted_text.contains("C."));
+        assert!(art.extracted_text.contains("Subtotal Region 14"));
+        assert!(art.extracted_text.matches("FY 2026").count() >= art.page_count);
+    }
+
+    #[test]
+    fn tbody_break_inside_avoid_keeps_rowspan_group_and_repeats_header_footer() {
+        let mut groups = String::new();
+        for g in 1..=10 {
+            groups.push_str(&format!(
+                "<tbody class=\"grp\">\
+                 <tr><td rowspan=\"3\">Group {g:02}</td><td>Line A</td><td>10</td></tr>\
+                 <tr><td>Line B</td><td>20</td></tr>\
+                 <tr><td>Line C</td><td>30</td></tr>\
+                 <tr><td colspan=\"2\">Subtotal Group {g:02}</td><td>60</td></tr>\
+                 </tbody>"
+            ));
+        }
+        let html = format!(
+            r#"<!doctype html><html lang="en-US"><head><title>Tbody Keep Test</title><style>
+            @page {{ size: A4; margin: 15mm; }}
+            table {{ width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 9pt; }}
+            th, td {{ border: 0.75pt solid #94a3b8; padding: 6pt; }}
+            tbody.grp {{ break-inside: avoid; }}
+            </style></head><body>
+            <table>
+              <thead><tr><th>Group</th><th>Line</th><th>Amt</th></tr></thead>
+              <tfoot><tr><td colspan="2">Grand Footer</td><td>600</td></tr></tfoot>
+              {groups}
+            </table>
+            </body></html>"#
+        );
+        let art = must_render(&html, &RenderOptions::default());
+        assert!(art.page_count >= 2, "expected multi-page table");
+        assert!(
+            art.extracted_text.matches("Grand Footer").count() >= art.page_count,
+            "expected repeating tfoot on every page"
+        );
+        assert!(
+            art.extracted_text.matches("Group").count() >= 10,
+            "expected all 10 groups preserved"
+        );
+        // Verify deterministic byte-for-byte output
+        let art2 = must_render(&html, &RenderOptions::default());
+        assert_eq!(art.bytes, art2.bytes);
     }
 }

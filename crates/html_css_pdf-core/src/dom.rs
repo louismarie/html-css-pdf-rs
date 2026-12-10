@@ -796,7 +796,11 @@ pub fn parse(html: &str) -> Document {
                         "title" => {
                             let t = entities::decode(&text);
                             let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-                            if b.doc.title.is_none() {
+                            if b.in_scope("svg", &[]).is_some() {
+                                if !t.is_empty() {
+                                    b.append(id, NodeData::Text(t));
+                                }
+                            } else if b.doc.title.is_none() {
                                 b.doc.title = Some(t);
                             }
                         }

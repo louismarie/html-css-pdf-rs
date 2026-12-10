@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
     extract_embedded_file, inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache,
-    validate_facturx_pdf, validate_pdfa3, Attachment, FacturXConfig, FacturXProfile, FontCache,
-    PdfEncryption, RenderOptions,
+    validate_facturx_pdf, validate_pdfa3, validate_pdfua, verify_pdf_seal, Attachment,
+    FacturXConfig, FacturXProfile, FontCache, PdfEncryption, PdfSealOptions, RenderOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -126,6 +126,16 @@ struct Fixture {
     facturx_xml: Option<String>,
     #[serde(default)]
     facturx_profile: Option<String>,
+    #[serde(default, alias = "tagged")]
+    pdfua: bool,
+    #[serde(default)]
+    expect_pdfua_missing_alt: bool,
+    #[serde(default)]
+    seal: bool,
+    #[serde(default)]
+    seal_signer: Option<String>,
+    #[serde(default)]
+    seal_reason: Option<String>,
 }
 
 fn default_pages() -> usize {
@@ -572,11 +582,25 @@ fn eval_fixture(
     } else {
         None
     };
+    let seal_opts = if fixture.seal {
+        let mut s = PdfSealOptions::default();
+        if let Some(ref signer) = fixture.seal_signer {
+            s.signer = signer.clone();
+        }
+        if let Some(ref reason) = fixture.seal_reason {
+            s.reason = reason.clone();
+        }
+        Some(s)
+    } else {
+        None
+    };
     let mut opts = RenderOptions {
         pdfa3: fixture.pdfa3 || facturx.is_some(),
         interactive_forms: fixture.interactive_forms,
         encryption,
         facturx,
+        pdfua: fixture.pdfua,
+        seal: seal_opts,
         ..RenderOptions::default()
     };
     for att in &fixture.attachments {
@@ -778,6 +802,52 @@ fn eval_fixture(
                 }
             }
             Err(e) => failures.push(format!("Factur-X round-trip extract failed: {e}")),
+        }
+    }
+    if fixture.pdfua {
+        let ua = validate_pdfua(&art.bytes);
+        if fixture.expect_pdfua_missing_alt {
+            if ua.valid || ua.figures_missing_alt == 0 {
+                failures.push(format!(
+                    "expected validate_pdfua to reject missing /Figure /Alt, got valid={} missing_alt={}",
+                    ua.valid, ua.figures_missing_alt
+                ));
+            }
+        } else if !ua.valid || !ua.is_pdfua1 {
+            failures.push(format!(
+                "validate_pdfua failed: errors=[{}] warnings=[{}]",
+                ua.errors.join("; "),
+                ua.warnings.join("; ")
+            ));
+        }
+    }
+    if fixture.seal {
+        let seal_rep = verify_pdf_seal(&art.bytes);
+        if !seal_rep.valid || !seal_rep.sealed || seal_rep.tampered {
+            failures.push(format!(
+                "verify_pdf_seal failed: {}",
+                seal_rep.errors.join("; ")
+            ));
+        } else {
+            // Negative 1-byte tamper test: flip 1 bit inside the covered PDF body and verify rejection.
+            let mut tampered = art.bytes.clone();
+            let flip_idx = 128.min(tampered.len().saturating_sub(1));
+            if let Some(byte) = tampered.get_mut(flip_idx) {
+                *byte ^= 0x01;
+            }
+            let t_rep = verify_pdf_seal(&tampered);
+            if t_rep.valid || !t_rep.tampered {
+                failures.push("verify_pdf_seal failed to detect 1-byte body tamper".to_string());
+            }
+            // Negative shadow-attack test: append 1 trailing byte after %%EOF and verify rejection.
+            let mut appended = art.bytes.clone();
+            appended.push(b' ');
+            let a_rep = verify_pdf_seal(&appended);
+            if a_rep.valid || !a_rep.tampered {
+                failures.push(
+                    "verify_pdf_seal failed to detect trailing byte shadow attack".to_string(),
+                );
+            }
         }
     }
     if let Some(exp_att) = fixture.expected_attachments {

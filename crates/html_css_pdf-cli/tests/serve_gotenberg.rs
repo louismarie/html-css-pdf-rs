@@ -1137,3 +1137,209 @@ fn cli_validate_pdfa_split_and_encrypt_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_pdfua_validate_seal_verify_and_gotenberg_pdfua_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let tmp = std::env::temp_dir().join(format!("html-css-pdf-pass14-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+
+    let tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    let good_html = format!(
+        r#"<!doctype html><html lang="en-US"><head><meta charset="utf-8"><title>Accessible Certificate</title></head>
+        <body><h1>Certificate of Accessibility</h1><h2>Compliance Summary</h2>
+        <p>Verified against <a href="https://example.org/pdfua">ISO 14289-1</a>.</p>
+        <ul><li>Tagged headings</li><li>Alternative text</li></ul>
+        <figure><img src="{tiny_png}" width="24" height="24" alt="Official compliance badge"><figcaption>Badge</figcaption></figure>
+        </body></html>"#
+    );
+    let bad_html = format!(
+        r#"<!doctype html><html lang="en-US"><head><meta charset="utf-8"><title>Missing Alt</title></head>
+        <body><h1>Report</h1><h4>Skipped Heading</h4><img src="{tiny_png}" width="24" height="24"></body></html>"#
+    );
+
+    let good_html_path = tmp.join("good.html");
+    let bad_html_path = tmp.join("bad.html");
+    let good_pdf = tmp.join("good.pdf");
+    let bad_pdf = tmp.join("bad.pdf");
+    let sealed_pdf = tmp.join("sealed.pdf");
+    let tampered_pdf = tmp.join("tampered.pdf");
+    std::fs::write(&good_html_path, &good_html).expect("write good html");
+    std::fs::write(&bad_html_path, &bad_html).expect("write bad html");
+
+    // 1. CLI `render --pdfua` + `validate-pdfua --json` (PASS)
+    let r1 = Command::new(bin)
+        .args([
+            "render",
+            good_html_path.to_str().expect("utf8"),
+            "-o",
+            good_pdf.to_str().expect("utf8"),
+            "--pdfua",
+        ])
+        .output()
+        .expect("render --pdfua");
+    assert!(
+        r1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+
+    let v1 = Command::new(bin)
+        .args(["validate-pdfua", good_pdf.to_str().expect("utf8"), "--json"])
+        .output()
+        .expect("validate-pdfua good");
+    assert!(
+        v1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&v1.stderr)
+    );
+    let v1_json: serde_json::Value = serde_json::from_slice(&v1.stdout).expect("parse json");
+    assert_eq!(v1_json["valid"], serde_json::json!(true));
+    assert_eq!(v1_json["is_pdfua1"], serde_json::json!(true));
+    assert_eq!(v1_json["lang"], serde_json::json!("en-US"));
+    assert_eq!(v1_json["figures_missing_alt"], serde_json::json!(0));
+
+    // 2. CLI `render --tagged` (alias) on missing-alt + skipped H1->H4 -> `validate-pdfua --json` (FAIL)
+    let r2 = Command::new(bin)
+        .args([
+            "render",
+            bad_html_path.to_str().expect("utf8"),
+            "-o",
+            bad_pdf.to_str().expect("utf8"),
+            "--tagged",
+        ])
+        .output()
+        .expect("render --tagged");
+    assert!(r2.status.success());
+
+    let v2 = Command::new(bin)
+        .args(["validate-pdfua", bad_pdf.to_str().expect("utf8"), "--json"])
+        .output()
+        .expect("validate-pdfua bad");
+    assert!(
+        !v2.status.success(),
+        "missing /Alt must fail validate-pdfua"
+    );
+    let v2_json: serde_json::Value = serde_json::from_slice(&v2.stdout).expect("parse bad json");
+    assert_eq!(v2_json["valid"], serde_json::json!(false));
+    assert_eq!(v2_json["figures_missing_alt"], serde_json::json!(1));
+    assert_eq!(
+        v2_json["heading_hierarchy_monotonic"],
+        serde_json::json!(false)
+    );
+
+    // 3. CLI `seal` + `verify-seal --json` (INTACT) + 1-byte tamper (REJECTED)
+    let sl = Command::new(bin)
+        .args([
+            "seal",
+            good_pdf.to_str().expect("utf8"),
+            "-o",
+            sealed_pdf.to_str().expect("utf8"),
+            "--signer",
+            "Pass14 Auditor",
+            "--reason",
+            "Integrity Test",
+        ])
+        .output()
+        .expect("cli seal");
+    assert!(
+        sl.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sl.stderr)
+    );
+
+    let vs1 = Command::new(bin)
+        .args(["verify-seal", sealed_pdf.to_str().expect("utf8"), "--json"])
+        .output()
+        .expect("verify-seal intact");
+    assert!(
+        vs1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&vs1.stderr)
+    );
+    let vs1_json: serde_json::Value = serde_json::from_slice(&vs1.stdout).expect("seal json");
+    assert_eq!(vs1_json["valid"], serde_json::json!(true));
+    assert_eq!(vs1_json["tampered"], serde_json::json!(false));
+    assert_eq!(vs1_json["signer"], serde_json::json!("Pass14 Auditor"));
+
+    // Flip 1 byte in sealed PDF and confirm verify-seal exits non-zero with tampered=true
+    let mut tampered_bytes = std::fs::read(&sealed_pdf).expect("read sealed");
+    tampered_bytes[120] ^= 0x01;
+    std::fs::write(&tampered_pdf, &tampered_bytes).expect("write tampered");
+    let vs2 = Command::new(bin)
+        .args([
+            "verify-seal",
+            tampered_pdf.to_str().expect("utf8"),
+            "--json",
+        ])
+        .output()
+        .expect("verify-seal tampered");
+    assert!(!vs2.status.success(), "tampered PDF must fail verify-seal");
+    let vs2_json: serde_json::Value = serde_json::from_slice(&vs2.stdout).expect("tamper json");
+    assert_eq!(vs2_json["valid"], serde_json::json!(false));
+    assert_eq!(vs2_json["tampered"], serde_json::json!(true));
+
+    // 4. Gotenberg HTTP `POST /forms/chromium/convert/html` with `pdfua=true` and `seal=true`
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind free port");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let mut child = Command::new(bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+
+    let mut ready = false;
+    for _ in 0..80 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = Vec::new();
+            if s.read_to_end(&mut buf).is_ok()
+                && String::from_utf8_lossy(&buf).contains(r#"{"status":"up"}"#)
+            {
+                ready = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(ready, "serve failed to boot");
+
+    let boundary = "----Pass14PdfUaSealBoundary";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    mp.extend_from_slice(b"Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\nContent-Type: text/html\r\n\r\n");
+    mp.extend_from_slice(good_html.as_bytes());
+    mp.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    mp.extend_from_slice(b"Content-Disposition: form-data; name=\"pdfua\"\r\n\r\ntrue");
+    mp.extend_from_slice(format!("\r\n--{boundary}\r\n").as_bytes());
+    mp.extend_from_slice(b"Content-Disposition: form-data; name=\"seal\"\r\n\r\ntrue");
+    mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let req = format!(
+        "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        mp.len()
+    );
+    conn.write_all(req.as_bytes()).expect("write head");
+    conn.write_all(&mp).expect("write body");
+    let mut resp = Vec::new();
+    conn.read_to_end(&mut resp).expect("read resp");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let sep = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("http sep");
+    let head = String::from_utf8_lossy(&resp[..sep]);
+    assert!(head.contains("200 OK"), "unexpected response: {head}");
+    let pdf_body = &resp[sep + 4..];
+    assert!(html_css_pdf_core::validate_pdfua(pdf_body).is_pdfua1);
+    assert!(html_css_pdf_core::verify_pdf_seal(pdf_body).valid);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

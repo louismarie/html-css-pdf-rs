@@ -1,0 +1,24 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfua": true,
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/ColSpan 2",
+    "/RowSpan 2",
+    "/RowSpan 3",
+    "/StructTreeRoot"
+  ],
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>Phase III Clinical Cohort Efficacy Matrix</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.5; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 4pt 0; color: #0f172a; }\nh2 { font-size: 11.25pt; margin: 11pt 0 4pt 0; color: #1e3a8a; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2pt; }\nh3 { font-size: 9.75pt; margin: 8pt 0 3pt 0; color: #0f766e; }\np { margin: 0 0 6pt 0; }\n.meta { font-size: 8.25pt; color: #475569; margin: 0 0 10pt 0; }\n.banner { background: #0f172a; color: #ffffff; padding: 11pt 14pt; border-radius: 4pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 2pt 0; }\n.banner .meta { color: #cbd5e1; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.25pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\ntbody.grp { break-inside: avoid; }\n.num { text-align: right; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.zebra { background: #f8fafc; }\n.cat { background: #eff6ff; color: #1e3a8a; font-weight: bold; vertical-align: middle; }\nfigure { margin: 8pt 0; padding: 8pt; border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; }\nfigcaption { font-size: 8.25pt; color: #475569; margin-top: 4pt; }\na { color: #1d4ed8; text-decoration: underline; }\n\ntable { table-layout: fixed; font-size: 8.4pt; }\n</style></head>\n<body>\n  <h1>Phase III Clinical Study — Primary Efficacy Matrix</h1>\n  <p class=\"meta\">Protocol CT-2026-408 · Double-Blind Randomized Multicenter Cohort (N = 1,240) · PDF/UA-1</p>\n  <h2>1. Endpoint Stratification by Biomarker Subgroup</h2>\n  <table>\n    <colgroup><col style=\"width: 20%;\"><col style=\"width: 24%;\"><col style=\"width: 14%;\"><col style=\"width: 14%;\"><col style=\"width: 14%;\"><col style=\"width: 14%;\"></colgroup>\n    <thead>\n      <tr>\n        <th rowspan=\"2\" scope=\"col\">Biomarker</th>\n        <th rowspan=\"2\" scope=\"col\">Clinical Endpoint</th>\n        <th colspan=\"2\" scope=\"col\" style=\"text-align:center;\">Active Arm (n=620)</th>\n        <th colspan=\"2\" scope=\"col\" style=\"text-align:center;\">Placebo (n=620)</th>\n      </tr>\n      <tr>\n        <th scope=\"col\" class=\"num\">Response</th><th scope=\"col\" class=\"num\">95% CI</th>\n        <th scope=\"col\" class=\"num\">Response</th><th scope=\"col\" class=\"num\">p-value</th>\n      </tr>\n    </thead>\n    <tbody>\n      <tr><td class=\"cat\" rowspan=\"3\">Cohort A<br>(High Express.)</td><td>Overall Response (ORR)</td><td class=\"num\">68.4%</td><td class=\"num\">63.1–73.4</td><td class=\"num\">31.2%</td><td class=\"num\">&lt;0.001</td></tr>\n      <tr class=\"zebra\"><td>Complete Remission</td><td class=\"num\">24.8%</td><td class=\"num\">20.2–29.9</td><td class=\"num\">7.4%</td><td class=\"num\">&lt;0.001</td></tr>\n      <tr><td>12-Month PFS</td><td class=\"num\">79.2%</td><td class=\"num\">74.5–83.6</td><td class=\"num\">46.8%</td><td class=\"num\">&lt;0.001</td></tr>\n      <tr><td class=\"cat\" rowspan=\"2\">Cohort B<br>(Baseline)</td><td>Overall Response (ORR)</td><td class=\"num\">51.6%</td><td class=\"num\">45.9–57.2</td><td class=\"num\">29.5%</td><td class=\"num\">0.002</td></tr>\n      <tr class=\"zebra\"><td>12-Month PFS</td><td class=\"num\">64.1%</td><td class=\"num\">58.4–69.5</td><td class=\"num\">44.2%</td><td class=\"num\">0.004</td></tr>\n    </tbody>\n  </table>\n</body></html>",
+  "expected_text_snippets": [
+    "Phase III Clinical Study",
+    "68.4%",
+    "Complete Remission",
+    "0.004"
+  ]
+}

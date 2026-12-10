@@ -1,0 +1,24 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfua": true,
+  "expected_min_links": 3,
+  "expected_min_internal_links": 2,
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/Type /OBJR",
+    "/StructParent ",
+    "/StructTreeRoot"
+  ],
+  "html": "<!doctype html>\n<html lang=\"en-US\"><head><meta charset=\"utf-8\"><title>2027 Employee Benefits Enrollment Guide</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.5; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; margin: 0 0 4pt 0; color: #0f172a; }\nh2 { font-size: 11.25pt; margin: 11pt 0 4pt 0; color: #1e3a8a; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2pt; }\nh3 { font-size: 9.75pt; margin: 8pt 0 3pt 0; color: #0f766e; }\np { margin: 0 0 6pt 0; }\n.meta { font-size: 8.25pt; color: #475569; margin: 0 0 10pt 0; }\n.banner { background: #0f172a; color: #ffffff; padding: 11pt 14pt; border-radius: 4pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 2pt 0; }\n.banner .meta { color: #cbd5e1; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.25pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\ntbody.grp { break-inside: avoid; }\n.num { text-align: right; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.zebra { background: #f8fafc; }\n.cat { background: #eff6ff; color: #1e3a8a; font-weight: bold; vertical-align: middle; }\nfigure { margin: 8pt 0; padding: 8pt; border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; }\nfigcaption { font-size: 8.25pt; color: #475569; margin-top: 4pt; }\na { color: #1d4ed8; text-decoration: underline; }\n</style></head>\n<body>\n  <div class=\"banner\">\n    <h1>2027 Employee Health &amp; Retirement Benefits Guide</h1>\n    <p class=\"meta\">Accessible Open Enrollment Handbook · PDF/UA-1 Tagged Navigation</p>\n  </div>\n  <h2>Table of Contents</h2>\n  <ul>\n    <li><a href=\"#medical\">Section 1: Medical Plan Comparison</a></li>\n    <li><a href=\"#retirement\">Section 2: 401(k) Employer Match &amp; Portal</a></li>\n  </ul>\n  <h2 id=\"medical\">1. Medical Plan Comparison</h2>\n  <table>\n    <thead><tr><th scope=\"col\">Plan Tier</th><th scope=\"col\" class=\"num\">Monthly Premium</th><th scope=\"col\" class=\"num\">Annual Deductible</th><th scope=\"col\" class=\"num\">Out-of-Pocket Max</th></tr></thead>\n    <tbody>\n      <tr><td>HDHP + HSA Saver</td><td class=\"num\">$145</td><td class=\"num\">$1,800</td><td class=\"num\">$4,200</td></tr>\n      <tr class=\"zebra\"><td>PPO Core Network</td><td class=\"num\">$240</td><td class=\"num\">$750</td><td class=\"num\">$3,500</td></tr>\n      <tr><td>PPO Premier Plus</td><td class=\"num\">$335</td><td class=\"num\">$250</td><td class=\"num\">$2,000</td></tr>\n    </tbody>\n  </table>\n  <h2 id=\"retirement\">2. Retirement Match &amp; Enrollment Portal</h2>\n  <p>The company matches 100% of employee contributions up to 5% of eligible base salary with immediate vesting. Submit elections before November 30 at <a href=\"https://benefits.example.org/enroll\">benefits.example.org/enroll</a>.</p>\n</body></html>",
+  "expected_text_snippets": [
+    "2027 Employee Health & Retirement Benefits Guide",
+    "HDHP + HSA Saver",
+    "benefits.example.org/enroll"
+  ]
+}
