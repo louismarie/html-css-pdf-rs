@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    inspect_pdf, merge_pdfs, render_html_to_pdf, Attachment, FileAccess, FontCache, PageSize,
-    RenderOptions,
+    inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf, Attachment, FileAccess, FontCache,
+    PageSize, PdfEncryption, RenderOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -89,6 +89,22 @@ enum Command {
         /// Emit interactive ISO 32000-1 PDF /AcroForm fillable fields for HTML form controls
         #[arg(long = "interactive-forms")]
         interactive_forms: bool,
+
+        /// Encrypt output PDF with a user password required to open/view (ISO 32000-1 128-bit RC4)
+        #[arg(long = "user-password")]
+        user_password: Option<String>,
+
+        /// Encrypt output PDF with an owner password granting full unrestricted access
+        #[arg(long = "owner-password")]
+        owner_password: Option<String>,
+
+        /// Restrict printing in the encrypted PDF permission flags
+        #[arg(long = "no-print")]
+        no_print: bool,
+
+        /// Restrict copying/extracting text and graphics in the encrypted PDF permission flags
+        #[arg(long = "no-copy")]
+        no_copy: bool,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -115,6 +131,22 @@ enum Command {
         /// Output merged PDF path
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
+
+        /// Encrypt merged PDF with a user password required to open/view
+        #[arg(long = "user-password")]
+        user_password: Option<String>,
+
+        /// Encrypt merged PDF with an owner password granting full unrestricted access
+        #[arg(long = "owner-password")]
+        owner_password: Option<String>,
+
+        /// Restrict printing in the encrypted merged PDF permission flags
+        #[arg(long = "no-print")]
+        no_print: bool,
+
+        /// Restrict copying/extracting text and graphics in the encrypted merged PDF permission flags
+        #[arg(long = "no-copy")]
+        no_copy: bool,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -171,6 +203,23 @@ fn load_attachments(paths: &[PathBuf], mimes: &[String]) -> Result<Vec<Attachmen
     Ok(out)
 }
 
+fn build_encryption(
+    user_password: Option<String>,
+    owner_password: Option<String>,
+    no_print: bool,
+    no_copy: bool,
+) -> Option<PdfEncryption> {
+    if user_password.is_none() && owner_password.is_none() && !no_print && !no_copy {
+        return None;
+    }
+    Some(PdfEncryption {
+        user_password: user_password.unwrap_or_default(),
+        owner_password,
+        allow_print: !no_print,
+        allow_copy: !no_copy,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_options(
     page_size: Option<&str>,
@@ -183,6 +232,7 @@ fn build_options(
     bookmarks: bool,
     file_access: Option<&str>,
     interactive_forms: bool,
+    encryption: Option<PdfEncryption>,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -220,6 +270,7 @@ fn build_options(
     opts.pdfa3 = pdfa3;
     opts.bookmarks = bookmarks;
     opts.interactive_forms = interactive_forms;
+    opts.encryption = encryption;
 
     Ok(opts)
 }
@@ -248,6 +299,10 @@ fn run(cli: Cli) -> Result<(), String> {
             no_bookmarks,
             file_access,
             interactive_forms,
+            user_password,
+            owner_password,
+            no_print,
+            no_copy,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -266,6 +321,7 @@ fn run(cli: Cli) -> Result<(), String> {
             };
 
             let attachments = load_attachments(&attach, &attach_mime)?;
+            let encryption = build_encryption(user_password, owner_password, no_print, no_copy);
             let opts = build_options(
                 page_size.as_deref(),
                 landscape,
@@ -277,6 +333,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 bookmarks && !no_bookmarks,
                 file_access.as_deref(),
                 interactive_forms,
+                encryption,
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -322,7 +379,14 @@ fn run(cli: Cli) -> Result<(), String> {
             handle.wait();
             Ok(())
         }
-        Some(Command::Merge { inputs, output }) => {
+        Some(Command::Merge {
+            inputs,
+            output,
+            user_password,
+            owner_password,
+            no_print,
+            no_copy,
+        }) => {
             let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(inputs.len());
             for path in &inputs {
                 let data = fs::read(path)
@@ -330,7 +394,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 buffers.push(data);
             }
             let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
-            let art = merge_pdfs(&slices).map_err(|e| e.to_string())?;
+            let enc = build_encryption(user_password, owner_password, no_print, no_copy);
+            let art =
+                merge_pdfs_with_encryption(&slices, enc.as_ref()).map_err(|e| e.to_string())?;
             if let Some(parent) = output.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent)
@@ -378,6 +444,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     info.form_field_count, info.has_acroform
                 );
                 println!("Attached:   {}", info.attachment_count);
+                println!("Encrypted:  {}", info.is_encrypted);
                 println!(
                     "PDF/A-3b:   xmp={} icc={} id={} unembedded_fonts={}",
                     info.has_xmp_metadata,
@@ -438,6 +505,7 @@ mod tests {
             false,
             Some("base-dir"),
             true,
+            None,
         );
         assert!(opts.is_ok());
         if let Ok(o) = opts {
@@ -467,6 +535,7 @@ mod tests {
             true,
             None,
             false,
+            None,
         )
         .is_err());
         assert!(build_options(
@@ -480,6 +549,7 @@ mod tests {
             true,
             None,
             false,
+            None,
         )
         .is_err());
         assert!(build_options(
@@ -493,6 +563,7 @@ mod tests {
             true,
             Some("bogus"),
             false,
+            None,
         )
         .is_err());
     }

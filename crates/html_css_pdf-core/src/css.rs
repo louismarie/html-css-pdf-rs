@@ -805,7 +805,12 @@ fn parse_into(css: &str, sheet: &mut Stylesheet, depth: usize) {
                         parse_into(body, sheet, depth + 1);
                     }
                 }
-                "supports" | "layer" | "document" => parse_into(body, sheet, depth + 1),
+                "supports" => {
+                    if supports_applies(args) {
+                        parse_into(body, sheet, depth + 1);
+                    }
+                }
+                "layer" | "document" => parse_into(body, sheet, depth + 1),
                 "page" => parse_page_block(args, body, sheet),
                 "font-face" => parse_font_face_block(body, sheet),
                 _ => {}
@@ -833,6 +838,457 @@ fn parse_into(css: &str, sheet: &mut Stylesheet, depth: usize) {
         }
         rest = rest.get(close + 1..).unwrap_or("");
     }
+}
+
+/// Evaluate a CSS `@supports` feature query (`not`, `and`, `or`, parenthesized
+/// `(property: value)` declarations, and `selector(...)` checks).
+pub fn supports_applies(cond: &str) -> bool {
+    eval_supports(cond.trim(), 0).unwrap_or(false)
+}
+
+const MAX_SUPPORTS_DEPTH: usize = 32;
+
+fn strip_outer_parens(s: &str) -> Option<&str> {
+    let t = s.trim();
+    if !t.starts_with('(') || !t.ends_with(')') {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return if i + 1 == bytes.len() {
+                            t.get(1..i)
+                        } else {
+                            None
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Split `s` on a top-level ASCII keyword (`and` or `or`) bounded by whitespace or parens.
+fn split_supports_op<'a>(s: &'a str, kw: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let bytes = s.as_bytes();
+    let kw_len = kw.len();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ if depth == 0 => {
+                if let Some(cand) = s.get(i..i + kw_len) {
+                    if cand.eq_ignore_ascii_case(kw) {
+                        let prev_ok = i > 0
+                            && bytes
+                                .get(i - 1)
+                                .is_some_and(|&c| c.is_ascii_whitespace() || c == b')');
+                        let next_ok = bytes
+                            .get(i + kw_len)
+                            .is_some_and(|&c| c.is_ascii_whitespace() || c == b'(');
+                        if prev_ok && next_ok {
+                            parts.push(s.get(start..i).unwrap_or("").trim());
+                            start = i + kw_len;
+                            i = start;
+                            continue;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(s.get(start..).unwrap_or("").trim());
+    parts
+}
+
+fn eval_supports(expr: &str, depth: usize) -> Option<bool> {
+    if depth > MAX_SUPPORTS_DEPTH {
+        return None;
+    }
+    let t = expr.trim();
+    if t.is_empty() {
+        return None;
+    }
+    // Check top-level `or` / `and` before stripping outer parens.
+    let or_parts = split_supports_op(t, "or");
+    if or_parts.len() > 1 {
+        let mut any_true = false;
+        for p in or_parts {
+            if eval_supports(p, depth + 1)? {
+                any_true = true;
+            }
+        }
+        return Some(any_true);
+    }
+    let and_parts = split_supports_op(t, "and");
+    if and_parts.len() > 1 {
+        let mut all_true = true;
+        for p in and_parts {
+            if !eval_supports(p, depth + 1)? {
+                all_true = false;
+            }
+        }
+        return Some(all_true);
+    }
+    // Prefix `not (...)`
+    if let Some(head) = t.get(..3) {
+        if head.eq_ignore_ascii_case("not") {
+            let rest = t.get(3..).unwrap_or("");
+            if rest
+                .as_bytes()
+                .first()
+                .is_some_and(|&b| b.is_ascii_whitespace() || b == b'(')
+            {
+                return eval_supports(rest.trim(), depth + 1).map(|v| !v);
+            }
+        }
+    }
+    // `selector(...)`
+    if t.len() > 10 {
+        if let Some(head) = t.get(..9) {
+            if head.eq_ignore_ascii_case("selector(") && t.ends_with(')') {
+                let inner = t.get(9..t.len() - 1).unwrap_or("").trim();
+                return Some(!inner.is_empty() && parse_selector(inner).is_some());
+            }
+        }
+    }
+    // Parenthesized group or `(property: value)` declaration
+    if let Some(inner) = strip_outer_parens(t) {
+        let inner = inner.trim();
+        // If inner starts with `not`, `(`, `selector(`, or contains top-level `and`/`or`, recurse.
+        let inner_low = inner.to_ascii_lowercase();
+        let is_compound = inner.starts_with('(')
+            || inner_low.starts_with("not ")
+            || inner_low.starts_with("not(")
+            || inner_low.starts_with("selector(")
+            || split_supports_op(inner, "and").len() > 1
+            || split_supports_op(inner, "or").len() > 1;
+        if is_compound {
+            return eval_supports(inner, depth + 1);
+        }
+        if let Some(colon) = inner.find(':') {
+            let prop = inner.get(..colon).unwrap_or("").trim();
+            let val = inner.get(colon + 1..).unwrap_or("").trim();
+            return Some(supports_declaration(prop, val));
+        }
+        return Some(false);
+    }
+    Some(false)
+}
+
+fn supports_declaration(raw_prop: &str, raw_val: &str) -> bool {
+    if raw_prop.is_empty() || raw_prop.contains(|c: char| c.is_whitespace() || c == '{' || c == '}')
+    {
+        return false;
+    }
+    let mut val = raw_val.trim();
+    if let Some(bang) = val.to_ascii_lowercase().rfind("!important") {
+        if val
+            .get(bang + "!important".len()..)
+            .is_some_and(|t| t.trim().is_empty())
+        {
+            val = val.get(..bang).unwrap_or("").trim();
+        }
+    }
+    if val.is_empty() {
+        return false;
+    }
+    if raw_prop.starts_with("--") {
+        return true;
+    }
+    let prop = raw_prop.to_ascii_lowercase();
+    let vlow = val.to_ascii_lowercase();
+    if matches!(vlow.as_str(), "inherit" | "initial" | "unset") {
+        return is_supported_property(&prop);
+    }
+    match prop.as_str() {
+        "display" => matches!(
+            vlow.as_str(),
+            "block"
+                | "inline"
+                | "inline-block"
+                | "flex"
+                | "inline-flex"
+                | "grid"
+                | "inline-grid"
+                | "table"
+                | "inline-table"
+                | "table-row"
+                | "table-cell"
+                | "table-row-group"
+                | "table-header-group"
+                | "table-footer-group"
+                | "table-column"
+                | "table-column-group"
+                | "table-caption"
+                | "list-item"
+                | "none"
+                | "flow-root"
+                | "contents"
+        ),
+        "position" => matches!(
+            vlow.as_str(),
+            "static" | "relative" | "absolute" | "fixed" | "sticky"
+        ),
+        "writing-mode" => matches!(
+            vlow.as_str(),
+            "horizontal-tb" | "vertical-rl" | "vertical-lr"
+        ),
+        "direction" => matches!(vlow.as_str(), "ltr" | "rtl"),
+        "clip-path" | "-webkit-clip-path" => {
+            vlow == "none"
+                || vlow.starts_with("inset(")
+                || vlow.starts_with("circle(")
+                || vlow.starts_with("polygon(")
+        }
+        "filter" => vlow == "none" || vlow.contains("grayscale(") || vlow.contains("opacity("),
+        "grid-template-columns" | "grid-template-rows" => vlow != "subgrid" && vlow != "masonry",
+        "object-fit" => matches!(
+            vlow.as_str(),
+            "fill" | "contain" | "cover" | "none" | "scale-down"
+        ),
+        "box-sizing" => matches!(vlow.as_str(), "content-box" | "border-box"),
+        "float" => matches!(
+            vlow.as_str(),
+            "none" | "left" | "right" | "inline-start" | "inline-end"
+        ),
+        "clear" => matches!(
+            vlow.as_str(),
+            "none" | "left" | "right" | "both" | "inline-start" | "inline-end"
+        ),
+        "table-layout" => matches!(vlow.as_str(), "auto" | "fixed"),
+        "border-collapse" => matches!(vlow.as_str(), "collapse" | "separate"),
+        _ => is_supported_property(&prop),
+    }
+}
+
+fn is_supported_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "display"
+            | "position"
+            | "z-index"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "inset"
+            | "inset-inline"
+            | "inset-inline-start"
+            | "inset-inline-end"
+            | "inset-block"
+            | "inset-block-start"
+            | "inset-block-end"
+            | "width"
+            | "min-width"
+            | "max-width"
+            | "height"
+            | "min-height"
+            | "max-height"
+            | "inline-size"
+            | "min-inline-size"
+            | "max-inline-size"
+            | "block-size"
+            | "min-block-size"
+            | "max-block-size"
+            | "aspect-ratio"
+            | "box-sizing"
+            | "margin"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "margin-inline"
+            | "margin-inline-start"
+            | "margin-inline-end"
+            | "margin-block"
+            | "margin-block-start"
+            | "margin-block-end"
+            | "padding"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "padding-inline"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "padding-block"
+            | "padding-block-start"
+            | "padding-block-end"
+            | "border"
+            | "border-width"
+            | "border-style"
+            | "border-color"
+            | "border-radius"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-top-width"
+            | "border-right-width"
+            | "border-bottom-width"
+            | "border-left-width"
+            | "border-top-style"
+            | "border-right-style"
+            | "border-bottom-style"
+            | "border-left-style"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "border-inline"
+            | "border-inline-start"
+            | "border-inline-end"
+            | "border-block"
+            | "border-block-start"
+            | "border-block-end"
+            | "border-collapse"
+            | "border-spacing"
+            | "outline"
+            | "outline-width"
+            | "outline-style"
+            | "outline-color"
+            | "outline-offset"
+            | "color"
+            | "background"
+            | "background-color"
+            | "background-image"
+            | "background-size"
+            | "background-position"
+            | "background-repeat"
+            | "box-shadow"
+            | "opacity"
+            | "filter"
+            | "clip-path"
+            | "-webkit-clip-path"
+            | "transform"
+            | "transform-origin"
+            | "font"
+            | "font-family"
+            | "font-size"
+            | "font-weight"
+            | "font-style"
+            | "line-height"
+            | "text-align"
+            | "text-decoration"
+            | "text-decoration-line"
+            | "text-decoration-color"
+            | "text-transform"
+            | "text-indent"
+            | "text-overflow"
+            | "letter-spacing"
+            | "word-spacing"
+            | "white-space"
+            | "overflow"
+            | "overflow-x"
+            | "overflow-y"
+            | "overflow-wrap"
+            | "word-wrap"
+            | "word-break"
+            | "vertical-align"
+            | "visibility"
+            | "float"
+            | "clear"
+            | "flex"
+            | "flex-direction"
+            | "flex-wrap"
+            | "flex-flow"
+            | "flex-grow"
+            | "flex-shrink"
+            | "flex-basis"
+            | "justify-content"
+            | "justify-items"
+            | "justify-self"
+            | "align-items"
+            | "align-self"
+            | "align-content"
+            | "place-items"
+            | "place-self"
+            | "order"
+            | "gap"
+            | "row-gap"
+            | "column-gap"
+            | "grid-gap"
+            | "grid-template-columns"
+            | "grid-template-rows"
+            | "grid-template-areas"
+            | "grid-auto-rows"
+            | "grid-column"
+            | "grid-column-start"
+            | "grid-column-end"
+            | "grid-row"
+            | "grid-row-start"
+            | "grid-row-end"
+            | "grid-area"
+            | "columns"
+            | "column-count"
+            | "column-rule"
+            | "column-rule-width"
+            | "column-rule-style"
+            | "column-rule-color"
+            | "column-span"
+            | "break-before"
+            | "break-after"
+            | "break-inside"
+            | "page-break-before"
+            | "page-break-after"
+            | "page-break-inside"
+            | "orphans"
+            | "widows"
+            | "page"
+            | "writing-mode"
+            | "direction"
+            | "list-style"
+            | "list-style-type"
+            | "table-layout"
+            | "caption-side"
+            | "object-fit"
+            | "accent-color"
+            | "counter-reset"
+            | "counter-increment"
+            | "counter-set"
+            | "content"
+            | "string-set"
+    )
 }
 
 pub fn parse_stylesheet(css: &str) -> Stylesheet {

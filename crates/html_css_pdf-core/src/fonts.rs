@@ -19,7 +19,7 @@ pub enum Family {
     /// Custom family registered via `@font-face` (index into `FontRegistry::custom_families`).
     Custom(u16),
     /// Broad-coverage system font family (0=DejaVuSans, 1=DejaVuSerif, 2=FreeSans,
-    /// 3=FreeSerif, 4=FreeMono, 5=DroidSansFallback).
+    /// 3=FreeSerif, 4=FreeMono, 5=DroidSansFallback, 6=LiberationMono, 7=DejaVuSansMono).
     System(u8),
 }
 
@@ -57,7 +57,7 @@ impl FontKey {
         let fam = match self.family {
             Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5) => 0,
             Family::Serif | Family::System(1 | 3) => 4,
-            Family::Mono | Family::System(4) => 8,
+            Family::Mono | Family::System(4 | 6 | 7) => 8,
             Family::System(_) => 0,
         };
         fam + usize::from(self.bold) + 2 * usize::from(self.italic)
@@ -104,10 +104,10 @@ impl FontKey {
             (Family::Serif | Family::System(1 | 3), true, false) => "Times-Bold",
             (Family::Serif | Family::System(1 | 3), false, true) => "Times-Italic",
             (Family::Serif | Family::System(1 | 3), true, true) => "Times-BoldItalic",
-            (Family::Mono | Family::System(4), false, false) => "Courier",
-            (Family::Mono | Family::System(4), true, false) => "Courier-Bold",
-            (Family::Mono | Family::System(4), false, true) => "Courier-Oblique",
-            (Family::Mono | Family::System(4), true, true) => "Courier-BoldOblique",
+            (Family::Mono | Family::System(4 | 6 | 7), false, false) => "Courier",
+            (Family::Mono | Family::System(4 | 6 | 7), true, false) => "Courier-Bold",
+            (Family::Mono | Family::System(4 | 6 | 7), false, true) => "Courier-Oblique",
+            (Family::Mono | Family::System(4 | 6 | 7), true, true) => "Courier-BoldOblique",
             (Family::System(_), false, false) => "Helvetica",
             (Family::System(_), true, false) => "Helvetica-Bold",
             (Family::System(_), false, true) => "Helvetica-Oblique",
@@ -133,10 +133,10 @@ impl FontKey {
             (Family::Serif | Family::System(1 | 3), true, false) => &md::SERIF_BOLD_WIDTHS,
             (Family::Serif | Family::System(1 | 3), false, true) => &md::SERIF_ITALIC_WIDTHS,
             (Family::Serif | Family::System(1 | 3), true, true) => &md::SERIF_BOLD_ITALIC_WIDTHS,
-            (Family::Mono | Family::System(4), false, false) => &md::MONO_REGULAR_WIDTHS,
-            (Family::Mono | Family::System(4), true, false) => &md::MONO_BOLD_WIDTHS,
-            (Family::Mono | Family::System(4), false, true) => &md::MONO_ITALIC_WIDTHS,
-            (Family::Mono | Family::System(4), true, true) => &md::MONO_BOLD_ITALIC_WIDTHS,
+            (Family::Mono | Family::System(4 | 6 | 7), false, false) => &md::MONO_REGULAR_WIDTHS,
+            (Family::Mono | Family::System(4 | 6 | 7), true, false) => &md::MONO_BOLD_WIDTHS,
+            (Family::Mono | Family::System(4 | 6 | 7), false, true) => &md::MONO_ITALIC_WIDTHS,
+            (Family::Mono | Family::System(4 | 6 | 7), true, true) => &md::MONO_BOLD_ITALIC_WIDTHS,
             (Family::System(_), false, false) => &md::SANS_REGULAR_WIDTHS,
             (Family::System(_), true, false) => &md::SANS_BOLD_WIDTHS,
             (Family::System(_), false, true) => &md::SANS_ITALIC_WIDTHS,
@@ -150,7 +150,7 @@ impl FontKey {
                 md::SANS_REGULAR_VMETRICS
             }
             Family::Serif | Family::System(1 | 3) => md::SERIF_REGULAR_VMETRICS,
-            Family::Mono | Family::System(4) => md::MONO_REGULAR_VMETRICS,
+            Family::Mono | Family::System(4 | 6 | 7) => md::MONO_REGULAR_VMETRICS,
             Family::System(_) => md::SANS_REGULAR_VMETRICS,
         }
     }
@@ -174,7 +174,7 @@ impl FontKey {
     /// gap are each rounded to whole CSS pixels.
     pub fn line_metrics(self, size_pt: f64) -> LineMetrics {
         let vm = self.vmetrics();
-        let px = size_pt / 0.75;
+        let px = ((size_pt / 0.75) * 100.0 + 1e-6).floor() / 100.0;
         let asc = (vm.ascent * px / 1000.0).round();
         let desc = (vm.descent * px / 1000.0).round();
         let gap = (vm.line_gap * px / 1000.0).round();
@@ -255,8 +255,10 @@ fn resolve_single_family(name: &str, custom: &BTreeMap<String, u16>) -> Option<F
         | "tahoma" | "nimbus sans" | "open sans" => Some(Family::Sans),
         "times" | "times new roman" | "liberation serif" | "serif" | "georgia" | "nimbus roman"
         | "cambria" => Some(Family::Serif),
-        "courier" | "courier new" | "liberation mono" | "monospace" | "consolas" | "menlo"
-        | "monaco" | "nimbus mono ps" | "dejavu sans mono" => Some(Family::Mono),
+        "courier" | "courier new" | "monospace" | "consolas" | "menlo" | "monaco"
+        | "nimbus mono ps" => Some(Family::Mono),
+        "liberation mono" => Some(Family::System(6)),
+        "dejavu sans mono" => Some(Family::System(7)),
         "dejavu sans" => Some(Family::System(0)),
         "dejavu serif" => Some(Family::System(1)),
         "freesans" | "free sans" => Some(Family::System(2)),

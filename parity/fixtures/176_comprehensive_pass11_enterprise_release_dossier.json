@@ -1,0 +1,30 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "user_password": "pass11-release-ok",
+  "owner_password": "pass11-owner-admin",
+  "expected_pdf_strings": [
+    "/Filter /Standard",
+    "/V 2 /R 3 /Length 128"
+  ],
+  "forbidden_pdf_strings": [
+    "PASS11_UNSUPPORTED_HIDDEN"
+  ],
+  "expected_pdfinfo_snippets": [
+    "Encrypted:",
+    "yes"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Pass 11 Enterprise Release Dossier</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 8.8pt; color: #0f172a; margin: 0; }\n.hero { background: linear-gradient(125deg, #0f172a, #1d4ed8); color: #ffffff; padding: 14pt 16pt 24pt 16pt; clip-path: polygon(0% 0%, 100% 0%, 100% 82%, 0% 100%); margin-bottom: 12pt; }\n.hero h1 { margin: 0 0 3pt 0; font-size: 14.5pt; }\n.hide-unsup { display: none; }\n@supports (display: masonry) { .hide-unsup { display: block; } }\n.grid { display: block; }\n@supports (display: grid) and (clip-path: circle(50%)) {\n  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9pt; margin-bottom: 12pt; }\n}\n.card { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 9pt; background: #f8fafc; }\n.mono-card { filter: grayscale(100%); border: 1.5pt solid #dc2626; background: #fef2f2; }\n.avatar { width: 34pt; height: 34pt; clip-path: circle(50% at 50% 50%); float: left; margin-right: 8pt; }\ntable { width: 100%; border-collapse: collapse; margin-top: 8pt; }\nth { background: #1e293b; color: #ffffff; padding: 5pt 6pt; text-align: left; font-size: 8pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 4.5pt 6pt; font-size: 8.4pt; }\n</style></head><body>\n<div class=\"hero\">\n  <h1>ENTERPRISE RELEASE DOSSIER — PASS 11 MILESTONE</h1>\n  <div style=\"font-size:8.4pt;opacity:0.9;\">ISO 32000-1 Encryption · @supports · clip-path · filter: grayscale/opacity · High-SSIM Fidelity</div>\n</div>\n<div class=\"hide-unsup\">PASS11_UNSUPPORTED_HIDDEN</div>\n<div class=\"grid\">\n  <div class=\"card\"><img class=\"avatar\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKUlEQVR4nGO4o6aGFYkt9sKKVJNfY0UMowaNGjRq0KhBowaNGjTwBgEAlsW2n14xiWkAAAAASUVORK5CYII=\" alt=\"av\"><strong>Clip-Path Avatar</strong><div style=\"font-size:8pt;color:#475569;\">Native W n circular &amp; polygon clipping</div></div>\n  <div class=\"card mono-card\"><strong>Grayscale Proof ✓</strong><div style=\"font-size:8pt;color:#b91c1c;\">Rec. 709 monochrome print card</div></div>\n  <div class=\"card\"><strong>Encrypted Output ✓</strong><div style=\"font-size:8pt;color:#0f766e;\">128-bit RC4 Standard Security Handler</div></div>\n</div>\n<table>\n  <thead><tr><th>Capability</th><th>Standard</th><th>Verification</th></tr></thead>\n  <tbody>\n    <tr><td>PDF Password Encryption</td><td>ISO 32000-1 §7.6 (V=2 R=3)</td><td>Poppler pdfinfo + pdftotext -upw ✓</td></tr>\n    <tr><td>CSS Feature Queries</td><td>CSS Conditional Rules L3/L4</td><td>Live Headless Chromium SSIM ✓</td></tr>\n    <tr><td>Vector Clip-Path &amp; Filter</td><td>CSS Masking / Filter Effects</td><td>Native PDF W n + Rec. 709 ✓</td></tr>\n  </tbody>\n</table>\n<p style=\"margin-top:10pt;font-size:8.3pt;color:#475569;\">Documentation &amp; Parity Report: <a href=\"https://example.org/pass11-dossier\">https://example.org/pass11-dossier</a></p>\n</body></html>",
+  "expected_text_snippets": [
+    "PASS 11 MILESTONE",
+    "Clip-Path Avatar",
+    "ISO 32000-1",
+    "https://example.org/pass11-dossier"
+  ],
+  "forbidden_text_snippets": [
+    "PASS11_UNSUPPORTED_HIDDEN"
+  ]
+}

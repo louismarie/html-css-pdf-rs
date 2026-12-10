@@ -351,6 +351,32 @@ pub struct PseudoStyles {
 
 /// Fully computed style of one element. Lengths are in pt (or percentages
 /// that are resolved during layout).
+/// Radius specifier for CSS `clip-path: circle(...)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClipCircleRadius {
+    Len(Len),
+    ClosestSide,
+    FarthestSide,
+}
+
+/// Parsed CSS `clip-path` basic shape.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClipPath {
+    /// `inset(top right bottom left [round radius])`
+    Inset { sides: [Len; 4], radius: f64 },
+    /// `circle([radius] [at cx cy])`
+    Circle {
+        radius: ClipCircleRadius,
+        cx: Len,
+        cy: Len,
+    },
+    /// `polygon([nonzero|evenodd,] x1 y1, x2 y2, ...)`
+    Polygon {
+        even_odd: bool,
+        points: Vec<(Len, Len)>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
@@ -370,6 +396,12 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformOp>,
     pub transform_origin: TransformOrigin,
     pub opacity: f64,
+    /// CSS `clip-path` basic shape (`inset()`, `circle()`, `polygon()`).
+    pub clip_path: Option<ClipPath>,
+    /// Own `filter: grayscale(...)` amount (`0.0..=1.0`) specified directly on this element.
+    pub own_grayscale: f64,
+    /// Effective accumulated grayscale amount (`0.0..=1.0`) including ancestors.
+    pub filter_grayscale: f64,
     pub table_layout_fixed: bool,
     pub family: Family,
     pub family_fallbacks: [Option<Family>; 3],
@@ -489,6 +521,9 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::default(),
             opacity: 1.0,
+            clip_path: None,
+            own_grayscale: 0.0,
+            filter_grayscale: 0.0,
             table_layout_fixed: false,
             family: Family::Serif,
             family_fallbacks: [None, None, None],
@@ -2821,6 +2856,7 @@ fn compute(
         widows: parent.widows,
         writing_mode: parent.writing_mode,
         direction: parent.direction,
+        filter_grayscale: parent.filter_grayscale,
         ..initial.clone()
     };
     if sp.is_empty() {
@@ -3807,6 +3843,32 @@ fn compute(
             }
         }
     }
+    if let Some(v) = get("clip-path").or_else(|| get("-webkit-clip-path")) {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.clip_path = None;
+        } else if low == "inherit" {
+            cs.clip_path = parent.clip_path.clone();
+        } else {
+            cs.clip_path = parse_clip_path(&v, em, rem);
+        }
+    }
+    if let Some(v) = get("filter") {
+        let low = v.to_ascii_lowercase();
+        if low == "none" || low == "initial" {
+            cs.own_grayscale = 0.0;
+        } else if low == "inherit" {
+            cs.own_grayscale = parent.own_grayscale;
+        } else {
+            let (gray, f_op) = parse_css_filter(&v);
+            cs.own_grayscale = gray;
+            if f_op < 1.0 - 1e-4 {
+                cs.opacity = (cs.opacity * f_op).clamp(0.0, 1.0);
+            }
+        }
+        cs.filter_grayscale =
+            (1.0 - (1.0 - parent.filter_grayscale) * (1.0 - cs.own_grayscale)).clamp(0.0, 1.0);
+    }
     if let Some(v) = get("table-layout") {
         let low = v.to_ascii_lowercase();
         if low == "inherit" {
@@ -3816,6 +3878,185 @@ fn compute(
         }
     }
     cs
+}
+
+fn parse_clip_axis(tok: &str, is_x: bool, em: f64, rem: f64) -> Option<Len> {
+    match tok.trim().to_ascii_lowercase().as_str() {
+        "left" if is_x => Some(Len::Percent(0.0)),
+        "right" if is_x => Some(Len::Percent(100.0)),
+        "top" if !is_x => Some(Len::Percent(0.0)),
+        "bottom" if !is_x => Some(Len::Percent(100.0)),
+        "center" => Some(Len::Percent(50.0)),
+        _ => parse_length(tok, em, rem),
+    }
+}
+
+fn parse_clip_path(raw: &str, em: f64, rem: f64) -> Option<ClipPath> {
+    let s = raw.trim();
+    let open = s.find('(')?;
+    let close = s.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let fn_name = s.get(..open)?.trim().to_ascii_lowercase();
+    let inner = s.get(open + 1..close)?.trim();
+    match fn_name.as_str() {
+        "inset" => {
+            // `inset(t [r [b [l]]] [round radius])`
+            let toks = split_components(inner);
+            if toks.is_empty() {
+                return None;
+            }
+            let round_pos = toks.iter().position(|t| t.eq_ignore_ascii_case("round"));
+            let side_toks = match round_pos {
+                Some(idx) => toks.get(..idx).unwrap_or(&[]),
+                None => toks.as_slice(),
+            };
+            let mut lens = Vec::with_capacity(4);
+            for t in side_toks {
+                lens.push(parse_length(t, em, rem)?);
+            }
+            let sides = match lens.as_slice() {
+                [a] => [*a, *a, *a, *a],
+                [a, b] => [*a, *b, *a, *b],
+                [a, b, c] => [*a, *b, *c, *b],
+                [a, b, c, d] => [*a, *b, *c, *d],
+                _ => return None,
+            };
+            let radius = round_pos
+                .and_then(|idx| toks.get(idx + 1))
+                .and_then(|t| parse_length(t, em, rem))
+                .and_then(|l| l.resolve(0.0))
+                .map_or(0.0, |v| v.max(0.0));
+            Some(ClipPath::Inset { sides, radius })
+        }
+        "circle" => {
+            let toks = split_components(inner);
+            let at_pos = toks.iter().position(|t| t.eq_ignore_ascii_case("at"));
+            let rad_toks = match at_pos {
+                Some(idx) => toks.get(..idx).unwrap_or(&[]),
+                None => toks.as_slice(),
+            };
+            let radius = match rad_toks.first().map(|s| s.trim().to_ascii_lowercase()) {
+                None => ClipCircleRadius::ClosestSide,
+                Some(ref k) if k == "closest-side" => ClipCircleRadius::ClosestSide,
+                Some(ref k) if k == "farthest-side" => ClipCircleRadius::FarthestSide,
+                Some(_) => {
+                    let r_tok = rad_toks.first()?;
+                    ClipCircleRadius::Len(parse_length(r_tok, em, rem)?)
+                }
+            };
+            let (cx, cy) = match at_pos {
+                None => (Len::Percent(50.0), Len::Percent(50.0)),
+                Some(idx) => {
+                    let pos_toks = toks.get(idx + 1..).unwrap_or(&[]);
+                    match pos_toks {
+                        [a] => {
+                            let low = a.to_ascii_lowercase();
+                            if low == "top" || low == "bottom" {
+                                (Len::Percent(50.0), parse_clip_axis(a, false, em, rem)?)
+                            } else {
+                                (parse_clip_axis(a, true, em, rem)?, Len::Percent(50.0))
+                            }
+                        }
+                        [a, b, ..] => (
+                            parse_clip_axis(a, true, em, rem)?,
+                            parse_clip_axis(b, false, em, rem)?,
+                        ),
+                        [] => return None,
+                    }
+                }
+            };
+            Some(ClipPath::Circle { radius, cx, cy })
+        }
+        "polygon" => {
+            let mut even_odd = false;
+            let mut points = Vec::new();
+            for (idx, seg) in inner.split(',').enumerate() {
+                let st = seg.trim();
+                if st.is_empty() {
+                    continue;
+                }
+                if idx == 0 {
+                    if st.eq_ignore_ascii_case("evenodd") {
+                        even_odd = true;
+                        continue;
+                    }
+                    if st.eq_ignore_ascii_case("nonzero") {
+                        continue;
+                    }
+                }
+                let coords = split_components(st);
+                if coords.len() < 2 {
+                    return None;
+                }
+                let px = parse_length(coords.first()?, em, rem)?;
+                let py = parse_length(coords.get(1)?, em, rem)?;
+                points.push((px, py));
+                if points.len() >= 256 {
+                    break;
+                }
+            }
+            if points.len() < 3 {
+                return None;
+            }
+            Some(ClipPath::Polygon { even_odd, points })
+        }
+        _ => None,
+    }
+}
+
+/// Parse CSS `filter: grayscale(...) opacity(...)` returning `(grayscale_0_to_1, opacity_0_to_1)`.
+fn parse_css_filter(raw: &str) -> (f64, f64) {
+    let mut grayscale = 0.0f64;
+    let mut opacity = 1.0f64;
+    let mut rest = raw.trim();
+    let parse_unit_factor = |arg: &str, default_empty: f64| -> Option<f64> {
+        let a = arg.trim();
+        if a.is_empty() {
+            return Some(default_empty);
+        }
+        if let Some(pct) = a.strip_suffix('%') {
+            let v = pct.trim().parse::<f64>().ok()?;
+            if v.is_finite() {
+                return Some((v / 100.0).clamp(0.0, 1.0));
+            }
+            return None;
+        }
+        let v = a.parse::<f64>().ok()?;
+        if v.is_finite() {
+            Some(v.clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    };
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let Some(open) = rest.find('(') else {
+            break;
+        };
+        let fn_name = rest.get(..open).unwrap_or("").trim().to_ascii_lowercase();
+        let after_open = rest.get(open + 1..).unwrap_or("");
+        let Some(close) = after_open.find(')') else {
+            break;
+        };
+        let arg = after_open.get(..close).unwrap_or("");
+        match fn_name.as_str() {
+            "grayscale" => {
+                if let Some(g) = parse_unit_factor(arg, 1.0) {
+                    grayscale = (1.0 - (1.0 - grayscale) * (1.0 - g)).clamp(0.0, 1.0);
+                }
+            }
+            "opacity" => {
+                if let Some(o) = parse_unit_factor(arg, 1.0) {
+                    opacity = (opacity * o).clamp(0.0, 1.0);
+                }
+            }
+            _ => {}
+        }
+        rest = after_open.get(close + 1..).unwrap_or("");
+    }
+    (grayscale, opacity)
 }
 
 fn parse_background_position(v: &str, em: f64, rem: f64) -> Option<(Len, Len)> {

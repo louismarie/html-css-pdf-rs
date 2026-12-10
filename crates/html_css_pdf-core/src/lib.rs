@@ -12,6 +12,7 @@
 pub mod bidi;
 pub mod css;
 pub mod dom;
+pub mod encrypt;
 pub mod entities;
 pub mod fonts;
 pub mod images;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::css::{Declaration, PageRule, Stylesheet};
+pub use crate::encrypt::{encrypt_pdf_bytes, PdfEncryption};
 use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
 pub use crate::merge::merge_pdfs;
@@ -142,6 +144,9 @@ pub struct RenderOptions {
     /// `/FT /Btn`, `/FT /Ch`) aligned to laid-out HTML form controls (`<input>`, `<select>`, `<textarea>`).
     #[serde(default)]
     pub interactive_forms: bool,
+    /// Optional ISO 32000-1 §7.6 PDF Standard Security Handler encryption (user/owner passwords and permissions).
+    #[serde(default)]
+    pub encryption: Option<PdfEncryption>,
 }
 
 fn default_bookmarks() -> bool {
@@ -181,6 +186,7 @@ impl Default for RenderOptions {
             header_html: None,
             footer_html: None,
             interactive_forms: false,
+            encryption: None,
         }
     }
 }
@@ -1399,14 +1405,37 @@ pub fn render_html_to_pdf_with_cache(
         opts.interactive_forms,
     )?;
 
+    let bytes = if let Some(ref enc) = opts.encryption {
+        if opts.pdfa3 {
+            return Err(RenderError::InvalidInput(
+                "ISO 19005-3 PDF/A-3 forbids PDF encryption".to_string(),
+            ));
+        }
+        encrypt::encrypt_pdf_bytes(&written.bytes, enc)?
+    } else {
+        written.bytes
+    };
+
     Ok(PdfArtifact {
-        bytes: written.bytes,
+        bytes,
         page_count,
         page_width_pt: first_geom.width_pt,
         page_height_pt: first_geom.height_pt,
         extracted_text,
         vector_op_count: written.vector_op_count,
     })
+}
+
+/// Merge multiple PDF byte buffers and optionally apply ISO 32000-1 PDF encryption.
+pub fn merge_pdfs_with_encryption(
+    inputs: &[&[u8]],
+    encryption: Option<&PdfEncryption>,
+) -> Result<PdfArtifact, RenderError> {
+    let mut art = merge_pdfs(inputs)?;
+    if let Some(enc) = encryption {
+        art.bytes = encrypt::encrypt_pdf_bytes(&art.bytes, enc)?;
+    }
+    Ok(art)
 }
 
 /// Inspect a raw PDF byte slice and return its structural [`PdfInfo`].
@@ -3866,5 +3895,171 @@ Line two</textarea>
             prefixed.extend_from_slice(&a);
             let _ = merge_pdfs(&[&prefixed]);
         }
+
+        #[test]
+        fn fuzz_pass11_supports_clip_path_filter_and_encryption_never_panic(
+            cond in "[a-zA-Z0-9():\\- %.,!]{0,60}",
+            clip in prop_oneof![
+                "none",
+                "inset(10% 5pt round 4pt)",
+                "circle(50% at center)",
+                "polygon(50% 0%, 100% 100%, 0% 100%)",
+                "polygon(evenodd, 0 0, 100% 0, 50% 100%)",
+                "inset(bad)",
+                "circle(bogus at 10px)",
+                "polygon(10% 20%)"
+            ],
+            filt in prop_oneof![
+                "none",
+                "grayscale(100%)",
+                "grayscale(0.5) opacity(0.8)",
+                "opacity(60%)",
+                "grayscale() blur(4px)",
+                "invalid(999%)"
+            ],
+            upw in "[a-zA-Z0-9!@#$_\\-]{0,16}",
+            opw in "[a-zA-Z0-9!@#$_\\-]{0,16}",
+            allow_print in proptest::bool::ANY,
+            allow_copy in proptest::bool::ANY,
+        ) {
+            let html = format!(
+                r#"<!doctype html><html><head><meta charset="utf-8"><style>
+                @supports ({cond}) {{ .x {{ color: #1d4ed8; }} }}
+                @supports not ({cond}) {{ .x {{ color: #0f766e; }} }}
+                .box {{ width: 120pt; height: 60pt; background: #2563eb; clip-path: {clip}; filter: {filt}; }}
+                </style></head><body><div class="box"><span class="x">Pass 11</span></div></body></html>"#
+            );
+            let mut opts = RenderOptions::default();
+            if !upw.is_empty() || !opw.is_empty() || !allow_print || !allow_copy {
+                opts.encryption = Some(PdfEncryption {
+                    user_password: upw,
+                    owner_password: if opw.is_empty() { None } else { Some(opw) },
+                    allow_print,
+                    allow_copy,
+                });
+            }
+            let res = render_html_to_pdf(&html, &opts);
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                prop_assert!(inspect_pdf(&art.bytes).is_ok());
+            }
+        }
+
+        #[test]
+        fn fuzz_pass11_encrypt_malformed_pdf_never_panics(
+            raw in proptest::collection::vec(proptest::num::u8::ANY, 0..512),
+        ) {
+            let enc = PdfEncryption {
+                user_password: "pw".to_string(),
+                owner_password: Some("opw".to_string()),
+                allow_print: false,
+                allow_copy: false,
+            };
+            let _ = encrypt_pdf_bytes(&raw, &enc);
+            let mut prefixed = b"%PDF-1.7\n".to_vec();
+            prefixed.extend_from_slice(&raw);
+            let _ = encrypt_pdf_bytes(&prefixed, &enc);
+        }
+    }
+
+    #[test]
+    fn supports_queries_clip_path_and_grayscale_filter_render_accurately() {
+        assert!(css::supports_applies("(display: grid)"));
+        assert!(css::supports_applies(
+            "(display: grid) and (clip-path: circle(50%))"
+        ));
+        assert!(css::supports_applies(
+            "(display: bogus) or (filter: grayscale(100%))"
+        ));
+        assert!(css::supports_applies("not (display: masonry)"));
+        assert!(!css::supports_applies("not (display: flex)"));
+        assert!(!css::supports_applies("(unknown-prop: 123)"));
+        assert!(css::supports_applies("selector(.card > p)"));
+        assert!(css::supports_applies("(--brand-color: #1e3a8a)"));
+
+        let html = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+            @page { size: A4; margin: 14mm; }
+            .card { padding: 8pt; background: #dc2626; color: #1d4ed8; }
+            @supports (display: grid) and (clip-path: polygon(0 0, 100% 0, 50% 100%)) {
+                .enhanced { display: block; }
+            }
+            @supports not (display: grid) {
+                .fallback { display: block; }
+            }
+            @supports (display: masonry) {
+                .unsupported { display: block; }
+            }
+            .fallback, .unsupported { display: none; }
+            .circle-clip { width: 60pt; height: 60pt; background: #2563eb; clip-path: circle(50% at 50% 50%); }
+            .poly-clip { width: 80pt; height: 50pt; background: #16a34a; clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); }
+            .inset-clip { width: 80pt; height: 40pt; background: #9333ea; clip-path: inset(4pt 6pt round 4pt); }
+            .mono { filter: grayscale(100%) opacity(0.8); background: #ef4444; color: #22c55e; padding: 6pt; }
+        </style></head><body>
+            <div class="enhanced">ENHANCED_OK</div>
+            <div class="fallback">FALLBACK_SHOULD_HIDE</div>
+            <div class="unsupported">UNSUPPORTED_SHOULD_HIDE</div>
+            <div class="circle-clip"></div>
+            <div class="poly-clip"></div>
+            <div class="inset-clip"></div>
+            <div class="mono">Monochrome Card</div>
+        </body></html>"#;
+
+        let art = must_render(html, &RenderOptions::default());
+        assert!(art.extracted_text.contains("ENHANCED_OK"));
+        assert!(!art.extracted_text.contains("FALLBACK_SHOULD_HIDE"));
+        assert!(!art.extracted_text.contains("UNSUPPORTED_SHOULD_HIDE"));
+        let raw = String::from_utf8_lossy(&art.bytes);
+        // Circle, polygon, and inset all emit native PDF `W n` clipping paths.
+        assert!(
+            raw.matches("W n").count() >= 3,
+            "expected >=3 native PDF W n clip paths"
+        );
+        // Grayscale card converts pure red (#ef4444) into equal-channel R=G=B gray and applies opacity ExtGState.
+        let info = inspect_pdf(&art.bytes).expect("inspect pdf");
+        assert!(
+            info.extgstate_count >= 1,
+            "expected ExtGState for filter: opacity(0.8)"
+        );
+        assert!(
+            !raw.contains("0.937 0.267 0.267 rg"),
+            "red background inside grayscale(100%) must be desaturated"
+        );
+    }
+
+    #[test]
+    fn native_iso32000_encryption_is_deterministic_and_forbids_pdfa3() {
+        let html = r#"<!doctype html><html><head><meta charset="utf-8"><title>Payslip 2026</title>
+            <style>@page { size: A4; margin: 14mm; } body { font-family: Helvetica, sans-serif; }</style>
+            </head><body><h1>Confidential Payslip</h1><p>Net: 4,250.00 €</p></body></html>"#;
+        let opts = RenderOptions {
+            encryption: Some(PdfEncryption {
+                user_password: "user-pass-42".to_string(),
+                owner_password: Some("owner-pass-99".to_string()),
+                allow_print: false,
+                allow_copy: true,
+            }),
+            ..RenderOptions::default()
+        };
+        let a = must_render(html, &opts);
+        let b = must_render(html, &opts);
+        assert_eq!(a.bytes, b.bytes, "encrypted PDF must be byte-deterministic");
+        let info = inspect_pdf(&a.bytes).expect("inspect encrypted pdf");
+        assert!(info.is_encrypted);
+        assert!(info.has_trailer_id);
+        assert!(info.has_xref && info.has_eof);
+        let raw = String::from_utf8_lossy(&a.bytes);
+        assert!(raw.contains("/Filter /Standard"));
+        assert!(raw.contains("/V 2 /R 3 /Length 128"));
+        assert!(
+            !raw.contains("Confidential Payslip"),
+            "plaintext content must not appear unencrypted in encrypted PDF streams"
+        );
+
+        // PDF/A-3 explicitly forbids encryption per ISO 19005-3.
+        let bad_opts = RenderOptions {
+            pdfa3: true,
+            ..opts
+        };
+        assert!(render_html_to_pdf(html, &bad_opts).is_err());
     }
 }

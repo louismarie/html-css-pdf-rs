@@ -562,3 +562,196 @@ fn cli_merge_and_gotenberg_pdfengines_merge_three_mixed_docs_poppler_zero_stderr
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_render_merge_and_gotenberg_serve_iso32000_encryption_poppler_live() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let port = free_port();
+    let tmp = std::env::temp_dir().join(format!("html-css-pdf-encrypt-test-{port}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+    let html_path = tmp.join("payslip.html");
+    let enc_pdf = tmp.join("payslip_enc.pdf");
+    let plain_pdf = tmp.join("plain.pdf");
+    let merged_enc_pdf = tmp.join("merged_enc.pdf");
+    let html = r#"<!doctype html><html><head><meta charset="utf-8"><title>Confidential Medical Record — Éclair</title>
+        <style>@page { size: A4; margin: 14mm; } body { font-family: Helvetica, sans-serif; font-size: 10pt; }</style>
+        </head><body><h1>PATIENT RECORD #MED-2026-991</h1><p>Patient: Clara Lindqvist · Balance: 4 250,00 €</p></body></html>"#;
+    std::fs::write(&html_path, html).expect("write html");
+
+    // 1. CLI render with --user-password --owner-password --no-print --no-copy
+    let out = Command::new(bin)
+        .args([
+            "render",
+            html_path.to_str().expect("utf8"),
+            "-o",
+            enc_pdf.to_str().expect("utf8"),
+            "--user-password",
+            "patient2026",
+            "--owner-password",
+            "hospitalAdmin!",
+            "--no-print",
+            "--no-copy",
+        ])
+        .output()
+        .expect("run encrypted render");
+    assert!(
+        out.status.success(),
+        "render failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let enc_bytes = std::fs::read(&enc_pdf).expect("read enc pdf");
+    let enc_info = inspect_pdf(&enc_bytes).expect("inspect enc pdf");
+    assert!(enc_info.is_encrypted);
+
+    // 2. CLI merge with --user-password
+    let out_plain = Command::new(bin)
+        .args([
+            "render",
+            html_path.to_str().expect("utf8"),
+            "-o",
+            plain_pdf.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("render plain");
+    assert!(out_plain.status.success());
+    let out_merge = Command::new(bin)
+        .args([
+            "merge",
+            plain_pdf.to_str().expect("utf8"),
+            plain_pdf.to_str().expect("utf8"),
+            "-o",
+            merged_enc_pdf.to_str().expect("utf8"),
+            "--user-password",
+            "mergeSecret99",
+            "--no-print",
+        ])
+        .output()
+        .expect("merge encrypted");
+    assert!(
+        out_merge.status.success(),
+        "merge failed: {}",
+        String::from_utf8_lossy(&out_merge.stderr)
+    );
+
+    // 3. Gotenberg HTTP serve with userPassword & ownerPassword
+    let mut child = Command::new(bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let mut ready = false;
+    for _ in 0..80 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = Vec::new();
+            if s.read_to_end(&mut buf).is_ok()
+                && String::from_utf8_lossy(&buf).contains(r#"{"status":"up"}"#)
+            {
+                ready = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(ready, "serve binary failed to become healthy");
+
+    let boundary = "----EncBoundary991";
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\nContent-Type: text/html\r\n\r\n{html}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"userPassword\"\r\n\r\nhttpUser42\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"ownerPassword\"\r\n\r\nhttpOwner99\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"noPrint\"\r\n\r\ntrue\r\n\
+         --{boundary}--\r\n"
+    );
+    let req = format!(
+        "POST /forms/chromium/convert/html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, _, http_enc_bytes) = http_request(port, req.as_bytes());
+    assert_eq!(status, 200);
+    let http_enc_pdf = tmp.join("http_enc.pdf");
+    std::fs::write(&http_enc_pdf, &http_enc_bytes).expect("write http enc");
+
+    // 4. Verify LIVE with Poppler (wrong/missing password rejected, correct -upw succeeds with zero stderr)
+    if Command::new("which")
+        .arg("pdfinfo")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let no_pw = Command::new("pdfinfo")
+            .arg(&enc_pdf)
+            .output()
+            .expect("pdfinfo no pw");
+        assert!(
+            !no_pw.status.success(),
+            "encrypted PDF must fail without password"
+        );
+
+        let bad_pw = Command::new("pdfinfo")
+            .args(["-upw", "wrong-pass"])
+            .arg(&enc_pdf)
+            .output()
+            .expect("pdfinfo bad pw");
+        assert!(
+            !bad_pw.status.success(),
+            "encrypted PDF must reject wrong password"
+        );
+
+        let ok_info = Command::new("pdfinfo")
+            .args(["-upw", "patient2026"])
+            .arg(&enc_pdf)
+            .output()
+            .expect("pdfinfo ok");
+        assert!(ok_info.status.success());
+        assert!(
+            String::from_utf8_lossy(&ok_info.stderr).trim().is_empty(),
+            "pdfinfo emitted stderr: {}",
+            String::from_utf8_lossy(&ok_info.stderr)
+        );
+        let info_out = String::from_utf8_lossy(&ok_info.stdout);
+        assert!(info_out.contains("Encrypted:") && info_out.contains("yes"));
+        assert!(info_out.contains("print:no") && info_out.contains("copy:no"));
+
+        let ok_txt = Command::new("pdftotext")
+            .args(["-upw", "patient2026"])
+            .arg(&enc_pdf)
+            .arg("-")
+            .output()
+            .expect("pdftotext ok");
+        assert!(ok_txt.status.success());
+        assert!(String::from_utf8_lossy(&ok_txt.stderr).trim().is_empty());
+        let txt = String::from_utf8_lossy(&ok_txt.stdout);
+        assert!(txt.contains("PATIENT RECORD #MED-2026-991"));
+        assert!(txt.contains("4 250,00 €"));
+
+        // Verify merged encrypted PDF (2 pages) & HTTP encrypted PDF
+        let m_info = Command::new("pdfinfo")
+            .args(["-upw", "mergeSecret99"])
+            .arg(&merged_enc_pdf)
+            .output()
+            .expect("pdfinfo merged");
+        assert!(m_info.status.success());
+        assert!(String::from_utf8_lossy(&m_info.stderr).trim().is_empty());
+        let m_out = String::from_utf8_lossy(&m_info.stdout);
+        assert!(m_out.contains("Pages:") && m_out.contains("2"));
+        assert!(m_out.contains("print:no"));
+
+        let h_txt = Command::new("pdftotext")
+            .args(["-upw", "httpUser42"])
+            .arg(&http_enc_pdf)
+            .arg("-")
+            .output()
+            .expect("pdftotext http enc");
+        assert!(h_txt.status.success());
+        assert!(String::from_utf8_lossy(&h_txt.stderr).trim().is_empty());
+        assert!(String::from_utf8_lossy(&h_txt.stdout).contains("Clara Lindqvist"));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

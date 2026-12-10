@@ -1,0 +1,18 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>CSS @supports Progressive Enhancement</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.2pt; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 4pt 0; font-size: 14pt; color: #1e3a8a; }\n.sub { font-size: 8.5pt; color: #475569; margin-bottom: 12pt; border-bottom: 1.5pt solid #1e3a8a; padding-bottom: 6pt; }\n.legacy-warn { display: block; background: #fee2e2; border: 1px solid #dc2626; padding: 8pt; margin-bottom: 10pt; }\n.unsupported-only { display: none; background: #fef08a; padding: 8pt; }\n.cards { display: block; }\n.card { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 9pt 11pt; background: #f8fafc; margin-bottom: 8pt; }\n.badge { display: inline-block; padding: 2pt 6pt; border-radius: 3pt; font-size: 7.8pt; font-weight: bold; background: #e2e8f0; color: #334155; }\n@supports (display: grid) and (gap: 10pt) {\n  .legacy-warn { display: none; }\n  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; }\n  .card { margin-bottom: 0; border-top: 3pt solid #2563eb; }\n}\n@supports (clip-path: circle(50%)) or (filter: grayscale(100%)) {\n  .badge.ok { background: #dcfce7; color: #166534; }\n}\n@supports not (display: masonry) {\n  .masonry-note { background: #eff6ff; border-left: 3pt solid #1d4ed8; padding: 7pt 10pt; margin-top: 10pt; font-size: 8.6pt; }\n}\n@supports (display: masonry) {\n  .unsupported-only { display: block; }\n}\n@supports selector(.card > h2) {\n  .card > h2 { margin: 0 0 5pt 0; font-size: 10pt; color: #1e3a8a; }\n}\n</style></head><body>\n<h1>CSS Conditional Rules Level 3/4 — @supports Feature Queries</h1>\n<div class=\"sub\">Progressive Enhancement Verification · Grid + Clip-Path + Filter + Selector Feature Detection</div>\n<div class=\"legacy-warn\">LEGACY_FALLBACK_ACTIVE</div>\n<div class=\"unsupported-only\">UNSUPPORTED_MASONRY_ACTIVE</div>\n<div class=\"cards\">\n  <div class=\"card\"><h2>Grid &amp; Gap Support</h2><p style=\"margin:0 0 6pt 0;\">Matched <code>(display: grid) and (gap: 10pt)</code> enabling 3-column print layout.</p><span class=\"badge ok\">ACTIVE</span></div>\n  <div class=\"card\"><h2>Clip-Path &amp; Filter</h2><p style=\"margin:0 0 6pt 0;\">Matched <code>(clip-path: circle(50%)) or (filter: grayscale(100%))</code>.</p><span class=\"badge ok\">ACTIVE</span></div>\n  <div class=\"card\"><h2>Selector Query</h2><p style=\"margin:0 0 6pt 0;\">Matched <code>selector(.card &gt; h2)</code> for child combinator styling.</p><span class=\"badge ok\">ACTIVE</span></div>\n</div>\n<div class=\"masonry-note\"><strong>Negated Query Verified:</strong> <code>@supports not (display: masonry)</code> correctly activated fallback guidance while excluding unsupported rules.</div>\n</body></html>",
+  "expected_text_snippets": [
+    "CSS Conditional Rules",
+    "Grid & Gap Support",
+    "Negated Query Verified",
+    "ACTIVE"
+  ],
+  "forbidden_text_snippets": [
+    "LEGACY_FALLBACK_ACTIVE",
+    "UNSUPPORTED_MASONRY_ACTIVE"
+  ]
+}

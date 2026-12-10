@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
     inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache, Attachment, FontCache,
-    RenderOptions,
+    PdfEncryption, RenderOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +88,14 @@ struct Fixture {
     pdfa3: bool,
     #[serde(default)]
     interactive_forms: bool,
+    #[serde(default)]
+    user_password: Option<String>,
+    #[serde(default)]
+    owner_password: Option<String>,
+    #[serde(default)]
+    no_print: bool,
+    #[serde(default)]
+    no_copy: bool,
     html: String,
     #[serde(default)]
     expected_text_snippets: Vec<String>,
@@ -274,11 +282,15 @@ print(f"{elapsed_ms:.3f} {rss_mb:.2f}")
 fn extract_pdftotext(
     pdf_path: &Path,
     require_zero_stderr: bool,
+    user_password: Option<&str>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let out = SysCommand::new("pdftotext")
-        .arg(pdf_path)
-        .arg("-")
-        .output()?;
+    let mut cmd = SysCommand::new("pdftotext");
+    if let Some(pw) = user_password {
+        if !pw.is_empty() {
+            cmd.args(["-upw", pw]);
+        }
+    }
+    let out = cmd.arg(pdf_path).arg("-").output()?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         return Err(format!("pdftotext failed: {stderr}").into());
@@ -299,9 +311,37 @@ fn has_tool(name: &str) -> bool {
 /// Validate a rendered PDF with Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`) and require
 /// exit code 0 + completely empty stderr (catches syntax errors, broken xref, corrupt JPEG/PNG
 /// streams, invalid PDF numbers, or broken fonts that a permissive parser might hide).
-fn validate_poppler_zero_stderr(pdf_path: &Path, work_dir: &Path) -> Result<(), String> {
+/// When `user_password` is provided, also verifies that Poppler rejects missing/wrong passwords!
+fn validate_poppler_zero_stderr(
+    pdf_path: &Path,
+    work_dir: &Path,
+    user_password: Option<&str>,
+) -> Result<(), String> {
+    if let Some(pw) = user_password {
+        if !pw.is_empty() && has_tool("pdfinfo") {
+            let no_pw = SysCommand::new("pdfinfo")
+                .arg(pdf_path)
+                .output()
+                .map_err(|e| format!("pdfinfo spawn failed: {e}"))?;
+            if no_pw.status.success() {
+                return Err("encrypted PDF unexpectedly opened without password".to_string());
+            }
+            let wrong_pw = SysCommand::new("pdfinfo")
+                .args(["-upw", "__wrong_password__"])
+                .arg(pdf_path)
+                .output()
+                .map_err(|e| format!("pdfinfo spawn failed: {e}"))?;
+            if wrong_pw.status.success() {
+                return Err("encrypted PDF unexpectedly opened with wrong password".to_string());
+            }
+        }
+    }
     if has_tool("pdfinfo") {
-        let out = SysCommand::new("pdfinfo")
+        let mut cmd = SysCommand::new("pdfinfo");
+        if let Some(pw) = user_password.filter(|s| !s.is_empty()) {
+            cmd.args(["-upw", pw]);
+        }
+        let out = cmd
             .arg(pdf_path)
             .output()
             .map_err(|e| format!("pdfinfo spawn failed: {e}"))?;
@@ -311,7 +351,11 @@ fn validate_poppler_zero_stderr(pdf_path: &Path, work_dir: &Path) -> Result<(), 
         }
     }
     if has_tool("pdftotext") {
-        let out = SysCommand::new("pdftotext")
+        let mut cmd = SysCommand::new("pdftotext");
+        if let Some(pw) = user_password.filter(|s| !s.is_empty()) {
+            cmd.args(["-upw", pw]);
+        }
+        let out = cmd
             .arg(pdf_path)
             .arg("-")
             .output()
@@ -323,8 +367,12 @@ fn validate_poppler_zero_stderr(pdf_path: &Path, work_dir: &Path) -> Result<(), 
     }
     if has_tool("pdftoppm") {
         let prefix = work_dir.join("poppler_check");
-        let out = SysCommand::new("pdftoppm")
-            .args(["-png", "-r", "72", "-f", "1", "-l", "2"])
+        let mut cmd = SysCommand::new("pdftoppm");
+        cmd.args(["-png", "-r", "72", "-f", "1", "-l", "2"]);
+        if let Some(pw) = user_password.filter(|s| !s.is_empty()) {
+            cmd.args(["-upw", pw]);
+        }
+        let out = cmd
             .arg(pdf_path)
             .arg(&prefix)
             .output()
@@ -341,15 +389,17 @@ fn compute_ssim_via_pil(
     rust_pdf: &Path,
     chrome_pdf: &Path,
     work_dir: &Path,
+    user_password: Option<&str>,
 ) -> Result<f64, Box<dyn std::error::Error>> {
     let rust_prefix = work_dir.join("rust_page");
     let chrome_prefix = work_dir.join("chrome_page");
 
-    let r1 = SysCommand::new("pdftoppm")
-        .args(["-png", "-r", "96"])
-        .arg(rust_pdf)
-        .arg(&rust_prefix)
-        .output()?;
+    let mut cmd1 = SysCommand::new("pdftoppm");
+    cmd1.args(["-png", "-r", "96"]);
+    if let Some(pw) = user_password.filter(|s| !s.is_empty()) {
+        cmd1.args(["-upw", pw]);
+    }
+    let r1 = cmd1.arg(rust_pdf).arg(&rust_prefix).output()?;
     let r1_err = String::from_utf8_lossy(&r1.stderr);
     if !r1.status.success() {
         return Err(format!("pdftoppm (rust) failed: {r1_err}").into());
@@ -483,9 +533,24 @@ fn eval_fixture(
     fixture: &Fixture,
     chromium_bin: Option<&str>,
 ) -> Result<CaseReport, Box<dyn std::error::Error>> {
+    let encryption = if fixture.user_password.is_some()
+        || fixture.owner_password.is_some()
+        || fixture.no_print
+        || fixture.no_copy
+    {
+        Some(PdfEncryption {
+            user_password: fixture.user_password.clone().unwrap_or_default(),
+            owner_password: fixture.owner_password.clone(),
+            allow_print: !fixture.no_print,
+            allow_copy: !fixture.no_copy,
+        })
+    } else {
+        None
+    };
     let mut opts = RenderOptions {
         pdfa3: fixture.pdfa3,
         interactive_forms: fixture.interactive_forms,
+        encryption,
         ..RenderOptions::default()
     };
     for att in &fixture.attachments {
@@ -553,8 +618,13 @@ fn eval_fixture(
     } else {
         failures.push("missing /MediaBox".to_string());
     }
-    if fixture.expect_vector_ops && (art.vector_op_count == 0 || info.vector_op_count == 0) {
+    if fixture.expect_vector_ops
+        && (art.vector_op_count == 0 || (!info.is_encrypted && info.vector_op_count == 0))
+    {
         failures.push("expected vector drawing ops > 0".to_string());
+    }
+    if opts.encryption.is_some() && !info.is_encrypted {
+        failures.push("expected encrypted PDF (/Encrypt missing)".to_string());
     }
     if !deterministic {
         failures.push("non-deterministic output bytes".to_string());
@@ -689,10 +759,40 @@ fn eval_fixture(
                     (rw - cw).abs() <= 1.0 && (rh - ch).abs() <= 1.0
                 });
 
-        let rust_pdftotext = extract_pdftotext(&rust_pdf, true)?;
-        let chrome_pdftotext = extract_pdftotext(&chrome_pdf, false)?;
+        let upw = fixture.user_password.as_deref();
+        if let Some(pw) = upw.filter(|s| !s.is_empty()) {
+            if has_tool("pdfinfo") {
+                let no_pw = SysCommand::new("pdfinfo").arg(&rust_pdf).output()?;
+                if no_pw.status.success() {
+                    failures.push("encrypted PDF opened without password".to_string());
+                }
+                let bad_pw = SysCommand::new("pdfinfo")
+                    .args(["-upw", "__wrong_password__"])
+                    .arg(&rust_pdf)
+                    .output()?;
+                if bad_pw.status.success() {
+                    failures.push("encrypted PDF opened with wrong password".to_string());
+                }
+            }
+            if has_tool("pdftotext") {
+                let no_pw = SysCommand::new("pdftotext")
+                    .arg(&rust_pdf)
+                    .arg("-")
+                    .output()?;
+                if no_pw.status.success() {
+                    failures.push("encrypted PDF text extracted without password".to_string());
+                }
+            }
+            let _ = pw;
+        }
+        let rust_pdftotext = extract_pdftotext(&rust_pdf, true, upw)?;
+        let chrome_pdftotext = extract_pdftotext(&chrome_pdf, false, None)?;
         if has_tool("pdfinfo") {
-            let out = SysCommand::new("pdfinfo").arg(&rust_pdf).output()?;
+            let mut cmd = SysCommand::new("pdfinfo");
+            if let Some(pw) = upw.filter(|s| !s.is_empty()) {
+                cmd.args(["-upw", pw]);
+            }
+            let out = cmd.arg(&rust_pdf).output()?;
             let err = String::from_utf8_lossy(&out.stderr);
             if !out.status.success() || !err.trim().is_empty() {
                 failures.push(format!("pdfinfo(rust.pdf) stderr: {}", err.trim()));
@@ -746,7 +846,7 @@ fn eval_fixture(
             }
         }
 
-        let ssim = compute_ssim_via_pil(&rust_pdf, &chrome_pdf, &work_dir)?;
+        let ssim = compute_ssim_via_pil(&rust_pdf, &chrome_pdf, &work_dir, upw)?;
         if !page_count_match {
             failures.push(format!(
                 "oracle page count mismatch: rust={} vs chromium={}",
@@ -778,11 +878,16 @@ fn eval_fixture(
         fs::create_dir_all(&work_dir)?;
         let rust_pdf = work_dir.join("rust.pdf");
         fs::write(&rust_pdf, &art.bytes)?;
-        if let Err(msg) = validate_poppler_zero_stderr(&rust_pdf, &work_dir) {
+        let upw = fixture.user_password.as_deref();
+        if let Err(msg) = validate_poppler_zero_stderr(&rust_pdf, &work_dir, upw) {
             failures.push(format!("Poppler validation failed: {msg}"));
         }
         if !fixture.expected_pdfinfo_snippets.is_empty() && has_tool("pdfinfo") {
-            let out = SysCommand::new("pdfinfo").arg(&rust_pdf).output()?;
+            let mut cmd = SysCommand::new("pdfinfo");
+            if let Some(pw) = upw.filter(|s| !s.is_empty()) {
+                cmd.args(["-upw", pw]);
+            }
+            let out = cmd.arg(&rust_pdf).output()?;
             let info_out = String::from_utf8_lossy(&out.stdout);
             for pat in &fixture.expected_pdfinfo_snippets {
                 if !info_out.contains(pat.as_str()) {

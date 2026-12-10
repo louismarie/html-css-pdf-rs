@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Nordic Modernism — Exhibition Catalog</title><style>\n@page { size: A4; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: Georgia, \"Times New Roman\", serif; font-size: 9.4pt; color: #1e293b; margin: 0; line-height: 1.45; }\n.masthead { text-align: center; border-bottom: 1.5pt solid #0f172a; padding-bottom: 10pt; margin-bottom: 14pt; }\n.masthead h1 { margin: 0 0 3pt 0; font-size: 18pt; letter-spacing: 1pt; }\n.gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 14pt; margin-bottom: 14pt; }\n.plate { border: 1px solid #cbd5e1; padding: 10pt; background: #fafaf9; }\n.frame { height: 96pt; background: linear-gradient(135deg, #1d4ed8, #16a34a, #f59e0b); clip-path: inset(4pt 4pt round 3pt); margin-bottom: 8pt; display: flex; align-items: center; justify-content: center; }\n.archival { filter: grayscale(100%); }\n.cap { font-size: 8.4pt; color: #475569; font-style: italic; }\n</style></head><body>\n<div class=\"masthead\">\n  <h1>NORDIC MODERNISM · 1924–1968</h1>\n  <div style=\"font-size:8.6pt;color:#64748b;\">Kunsthalle Nord · Permanent Collection &amp; Archival Print Catalogue</div>\n</div>\n<div class=\"gallery\">\n  <div class=\"plate\">\n    <div class=\"frame\"><img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKUlEQVR4nGO4o6aGFYkt9sKKVJNfY0UMowaNGjRq0KhBowaNGjTwBgEAlsW2n14xiWkAAAAASUVORK5CYII=\" style=\"width:56pt;height:56pt;border:2pt solid #ffffff;\" alt=\"p1\"></div>\n    <strong>Plate I — Chromatic Study No. 7</strong>\n    <div class=\"cap\">Oil &amp; tempera on linen, 92 × 74 cm. Full-color reproduction plate.</div>\n  </div>\n  <div class=\"plate archival\">\n    <div class=\"frame\"><img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKUlEQVR4nGO4o6aGFYkt9sKKVJNfY0UMowaNGjRq0KhBowaNGjTwBgEAlsW2n14xiWkAAAAASUVORK5CYII=\" style=\"width:56pt;height:56pt;border:2pt solid #ffffff;\" alt=\"p2\"></div>\n    <strong>Plate II — Archival Silver Gelatin Proof</strong>\n    <div class=\"cap\">Monochrome catalog contact sheet rendered via CSS filter: grayscale(100%).</div>\n  </div>\n</div>\n<p><strong>Curatorial Note:</strong> Across four decades of geometric abstraction, northern European studios explored the interplay between industrial color pigments and high-contrast monochrome print editions. Each catalog entry pairs the restored chromatic study with its corresponding archival tonal proof for conservation reference.</p>\n</body></html>",
+  "expected_text_snippets": [
+    "NORDIC MODERNISM",
+    "Plate I",
+    "Archival Silver Gelatin Proof",
+    "Curatorial Note"
+  ]
+}

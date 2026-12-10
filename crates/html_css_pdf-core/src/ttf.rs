@@ -443,7 +443,8 @@ impl TtfFont {
 
     /// Blink-compatible rounded line metrics at `size_pt`.
     pub fn line_metrics(&self, size_pt: f64) -> LineMetrics {
-        let px = size_pt / 0.75;
+        // Blink quantizes computed font-size in CSS px to 0.01 px (`floor(px * 100) / 100`).
+        let px = ((size_pt / 0.75) * 100.0 + 1e-6).floor() / 100.0;
         let asc = (self.vmetrics.ascent * px / 1000.0).round();
         let desc = (self.vmetrics.descent * px / 1000.0).round();
         let gap = (self.vmetrics.line_gap * px / 1000.0).round();
@@ -537,8 +538,8 @@ impl LazyTtf {
     }
 }
 
-/// Number of broad-coverage system fallback families indexed by `Family::System(0..6)`.
-const NUM_SYSTEM_FAMILIES: usize = 6;
+/// Number of broad-coverage system fallback families indexed by `Family::System(0..8)`.
+const NUM_SYSTEM_FAMILIES: usize = 8;
 
 /// Loaded TrueType font registry for a render pass. Cheap to clone: all system
 /// face slots share the same parsed `Arc<TtfFont>` instances via [`FontCache`].
@@ -548,7 +549,8 @@ pub struct FontRegistry {
     fallback_regular: LazyTtf,
     fallback_bold: LazyTtf,
     /// Broad-coverage system families (`[regular, bold, italic, bold_italic]`):
-    /// 0=DejaVuSans, 1=DejaVuSerif, 2=FreeSans, 3=FreeSerif, 4=FreeMono, 5=DroidSansFallback.
+    /// 0=DejaVuSans, 1=DejaVuSerif, 2=FreeSans, 3=FreeSerif, 4=FreeMono,
+    /// 5=DroidSansFallback, 6=LiberationMono, 7=DejaVuSansMono.
     system_families: [[LazyTtf; 4]; NUM_SYSTEM_FAMILIES],
     /// Per-custom-family `[regular, bold, italic, bold_italic]` faces loaded from `@font-face`.
     custom_families: Vec<[Option<Arc<TtfFont>>; 4]>,
@@ -947,6 +949,24 @@ impl FontRegistry {
                     &["DroidSansFallbackFull.ttf"],
                 ],
             ),
+            (
+                "LiberationMono",
+                [
+                    &["LiberationMono-Regular.ttf"],
+                    &["LiberationMono-Bold.ttf"],
+                    &["LiberationMono-Italic.ttf"],
+                    &["LiberationMono-BoldItalic.ttf"],
+                ],
+            ),
+            (
+                "DejaVuSansMono",
+                [
+                    &["DejaVuSansMono.ttf"],
+                    &["DejaVuSansMono-Bold.ttf"],
+                    &["DejaVuSansMono-Oblique.ttf"],
+                    &["DejaVuSansMono-BoldOblique.ttf"],
+                ],
+            ),
         ];
         let system_families: [[LazyTtf; 4]; NUM_SYSTEM_FAMILIES] = std::array::from_fn(|fam_idx| {
             let Some(&(ps_name, slot_cands)) = SYS_SPECS.get(fam_idx) else {
@@ -1049,7 +1069,7 @@ impl FontRegistry {
         // Walk multi-tier system Unicode fallback families matched to generic style.
         let tiers: &[u8] = match stack.primary.family {
             Family::Serif | Family::System(1 | 3) => &[1, 3, 0, 2, 5],
-            Family::Mono | Family::System(4) => &[4, 0, 2, 3, 5],
+            Family::Mono | Family::System(4 | 6 | 7) => &[7, 4, 0, 2, 3, 5],
             _ => &[0, 2, 3, 5],
         };
         for &tier in tiers {
@@ -1202,6 +1222,53 @@ impl FontRegistry {
         } else {
             key.line_metrics(size_pt)
         }
+    }
+
+    /// Collect `LineMetrics` of any distinct fallback fonts actually used to render `text`
+    /// with `stack` at `size_pt`. Fast path returns empty when all glyphs are covered by the
+    /// primary face and no Arabic contextual shaping applies.
+    pub fn used_fallback_line_metrics(
+        &self,
+        stack: FontStack,
+        text: &str,
+        size_pt: f64,
+    ) -> Vec<LineMetrics> {
+        let primary_ref = PdfFontRef::Primary(stack.primary);
+        let Some(primary_tf) = self.get(primary_ref) else {
+            return Vec::new();
+        };
+        let has_arabic = crate::bidi::has_arabic_letters(text);
+        if !has_arabic && text.chars().all(|c| primary_tf.glyph_id(c).is_some()) {
+            return Vec::new();
+        }
+        let chars: Vec<char> = if has_arabic {
+            text.chars().collect()
+        } else {
+            Vec::new()
+        };
+        let mut seen: Vec<PdfFontRef> = Vec::new();
+        let mut out: Vec<LineMetrics> = Vec::new();
+        for (idx, ch) in text.chars().enumerate() {
+            let shaped_ch = if has_arabic {
+                crate::bidi::arabic_display_char(&chars, idx, true)
+            } else {
+                ch
+            };
+            let resolved = self.resolve_glyph_in_stack(stack, shaped_ch).or_else(|| {
+                if shaped_ch != ch {
+                    self.resolve_glyph_in_stack(stack, ch)
+                } else {
+                    None
+                }
+            });
+            if let Some((fref, tf, _)) = resolved {
+                if fref != primary_ref && !seen.contains(&fref) {
+                    seen.push(fref);
+                    out.push(tf.line_metrics(size_pt));
+                }
+            }
+        }
+        out
     }
 
     /// Shape a visual left-to-right text string into one or more contiguous runs,

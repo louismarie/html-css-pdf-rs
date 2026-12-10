@@ -1,0 +1,28 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "user_password": "board-q4-2026",
+  "owner_password": "corp-secretary-key",
+  "expected_pdf_strings": [
+    "/Filter /Standard",
+    "/V 2 /R 3 /Length 128"
+  ],
+  "forbidden_pdf_strings": [
+    "RES-2026-12-A",
+    "Unanimous"
+  ],
+  "expected_pdfinfo_snippets": [
+    "Encrypted:",
+    "yes"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Board Resolution Minutes — Q4 2026</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Georgia, \"Times New Roman\", serif; font-size: 9.5pt; color: #0f172a; margin: 0; line-height: 1.5; }\nh1 { font-size: 14pt; margin: 0 0 4pt 0; border-bottom: 1.5pt solid #0f172a; padding-bottom: 6pt; }\ntable { width: 100%; border-collapse: collapse; margin: 10pt 0; font-family: Helvetica, Arial, sans-serif; font-size: 8.6pt; }\nth { background: #1e293b; color: #ffffff; padding: 5pt 7pt; text-align: left; }\ntd { border: 1px solid #cbd5e1; padding: 5pt 7pt; }\n</style></head><body>\n<h1>MINUTES OF THE BOARD OF DIRECTORS — RESOLUTION RES-2026-12-A</h1>\n<p><strong>Date &amp; Quorum:</strong> Held on 10 December 2026 at 14:00 CET. All five directors were present, constituting a full quorum under Article 11 of the Bylaws.</p>\n<p><strong>RESOLVED,</strong> that the FY 2027 Annual Operating Plan, capital expenditure budget of EUR 4,850,000, and appointment of independent external auditors for fiscal year 2027 are hereby approved in full.</p>\n<table>\n  <thead><tr><th>Director</th><th>Role</th><th>Vote</th><th>Signature Status</th></tr></thead>\n  <tbody>\n    <tr><td>Hélène Delacroix</td><td>Chair of the Board</td><td>In Favor</td><td>Recorded</td></tr>\n    <tr><td>Dr. Lukas Weber</td><td>Lead Independent Director</td><td>In Favor</td><td>Recorded</td></tr>\n    <tr><td>Priya Subramanian</td><td>Audit Committee Chair</td><td>In Favor</td><td>Recorded</td></tr>\n    <tr><td>Thomas Lind</td><td>Chief Executive Officer</td><td>In Favor</td><td>Recorded</td></tr>\n  </tbody>\n</table>\n<p><strong>Outcome:</strong> Carried by Unanimous Consent (4-0). Certified by Corporate Secretary, Geneva.</p>\n</body></html>",
+  "expected_text_snippets": [
+    "RES-2026-12-A",
+    "Hélène Delacroix",
+    "EUR 4,850,000",
+    "Unanimous Consent"
+  ]
+}

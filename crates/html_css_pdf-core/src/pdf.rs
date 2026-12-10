@@ -126,6 +126,8 @@ pub struct PdfInfo {
     pub has_acroform: bool,
     #[serde(default)]
     pub form_field_count: usize,
+    #[serde(default)]
+    pub is_encrypted: bool,
 }
 
 /// Largest magnitude emitted for any PDF number operand. Anything beyond ±10^7 pt (≈3.5 km)
@@ -1437,7 +1439,9 @@ fn render_item(
         Item::Link { .. }
         | Item::Anchor { .. }
         | Item::Bookmark { .. }
-        | Item::FormField { .. } => {
+        | Item::FormField { .. }
+        | Item::PushGrayscale(_)
+        | Item::PopGrayscale => {
             // Non-painting interactive annotation, destination, outline, or AcroForm field marker.
         }
     }
@@ -3196,6 +3200,9 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
     let shading_count =
         lossy.matches("/ShadingType 2").count() + lossy.matches("/ShadingType 3").count();
     let extgstate_count = lossy.matches("/Type /ExtGState").count();
+    let is_encrypted = lossy.contains("/Encrypt ")
+        || lossy.contains("/Encrypt<")
+        || lossy.contains("/Filter /Standard");
 
     Ok(PdfInfo {
         version,
@@ -3220,6 +3227,7 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         outline_count,
         has_acroform,
         form_field_count,
+        is_encrypted,
     })
 }
 

@@ -762,6 +762,126 @@
       "id": "152_comprehensive_pass10_global_enterprise_dossier",
       "description": "Comprehensive Pass 10 global enterprise dossier unifying CSS logical properties, LTR + RTL Hebrew/Arabic BiDi with 1,250.00 EUR amounts, per-glyph multi-font fallback, SVG architecture, CSS Grid, and /Link annotations",
       "fixture": "fixtures/152_comprehensive_pass10_global_enterprise_dossier.json"
+    },
+    {
+      "id": "153_css_supports_progressive_enhancement",
+      "description": "CSS @supports feature query showcase testing (prop: val), and/or/not combinators, selector(), and unsupported fallback exclusion",
+      "fixture": "fixtures/153_css_supports_progressive_enhancement.json"
+    },
+    {
+      "id": "154_clip_path_circle_polygon_inset_avatars_badges",
+      "description": "CSS clip-path showcase exercising circle(), polygon() diamonds/hexagons/chevrons, and inset(... round ...) native PDF W n clipping paths",
+      "fixture": "fixtures/154_clip_path_circle_polygon_inset_avatars_badges.json"
+    },
+    {
+      "id": "155_filter_grayscale_opacity_monochrome_print_cards",
+      "description": "CSS filter: grayscale(100%), grayscale(50%), and opacity() across colored cards, SVG icons, linear gradients, and raster PNG swatches",
+      "fixture": "fixtures/155_filter_grayscale_opacity_monochrome_print_cards.json"
+    },
+    {
+      "id": "156_encrypted_confidential_payslip_poppler_live",
+      "description": "ISO 32000-1 128-bit RC4 password-encrypted confidential payroll statement verified live with Poppler (wrong-password rejection, pdfinfo Encrypted: yes, pdftotext -upw, pdftoppm -upw SSIM)",
+      "fixture": "fixtures/156_encrypted_confidential_payslip_poppler_live.json"
+    },
+    {
+      "id": "157_encrypted_medical_record_no_print_no_copy",
+      "description": "Password-encrypted confidential patient medical discharge summary with both no-print and no-copy ISO 32000-1 permission restrictions verified live via Poppler",
+      "fixture": "fixtures/157_encrypted_medical_record_no_print_no_copy.json"
+    },
+    {
+      "id": "158_eu_multilingual_customs_declaration_cn23",
+      "description": "Multi-language EU customs declaration (EN/FR/DE/ES/PL) with HS tariff codes, EUR.1 origin clause, accented European typography, and logical border framing",
+      "fixture": "fixtures/158_eu_multilingual_customs_declaration_cn23.json"
+    },
+    {
+      "id": "159_enterprise_saas_invoice_qr_sepa_transfer_stub",
+      "description": "Enterprise SaaS annual invoice with inline SVG EPC/SEPA QR code, clickable payment link, and dashed perforated bank transfer payment stub",
+      "fixture": "fixtures/159_enterprise_saas_invoice_qr_sepa_transfer_stub.json"
+    },
+    {
+      "id": "160_stock_portfolio_quarterly_statement_svg_charts",
+      "description": "Wealth management quarterly equity portfolio statement featuring SVG NAV line chart, sector bar chart, KPI grid, and holdings table",
+      "fixture": "fixtures/160_stock_portfolio_quarterly_statement_svg_charts.json"
+    },
+    {
+      "id": "161_conference_badge_sheet_clip_path_cutlines",
+      "description": "4-up printable conference attendee badge sheet using CSS Grid, dashed scissor cutlines, clip-path: circle() avatars, and polygon speaker ribbons",
+      "fixture": "fixtures/161_conference_badge_sheet_clip_path_cutlines.json"
+    },
+    {
+      "id": "162_clinical_trial_protocol_cover_and_schedule",
+      "description": "Multi-page Phase III clinical trial protocol synopsis and 30-visit assessment schedule with repeating thead and break-inside: avoid protocol box",
+      "fixture": "fixtures/162_clinical_trial_protocol_cover_and_schedule.json"
+    },
+    {
+      "id": "163_museum_exhibition_catalog_grayscale_gallery",
+      "description": "Museum exhibition catalog combining full-color artwork plates, filter: grayscale(100%) archival plates, clip-path: inset() framing, and serif curatorial essays",
+      "fixture": "fixtures/163_museum_exhibition_catalog_grayscale_gallery.json"
+    },
+    {
+      "id": "164_dense_three_column_financial_footnote_table",
+      "description": "Dense 3-column financial annual report footnote disclosure using CSS multi-column flow (columns: 3, column-rule, column-span: all) above a compact IFRS comparative table",
+      "fixture": "fixtures/164_dense_three_column_financial_footnote_table.json"
+    },
+    {
+      "id": "165_architectural_permit_cover_sheet_landscape",
+      "description": "A4 landscape architectural building permit cover sheet with technical border frame, SVG site plan parcel diagram, code compliance table, and engineering title block",
+      "fixture": "fixtures/165_architectural_permit_cover_sheet_landscape.json"
+    },
+    {
+      "id": "166_encrypted_board_resolution_minutes",
+      "description": "Password-encrypted corporate board of directors resolution minutes verified live via Poppler with user/owner passwords",
+      "fixture": "fixtures/166_encrypted_board_resolution_minutes.json"
+    },
+    {
+      "id": "167_clip_path_diagonal_hero_marketing_onesheet",
+      "description": "Product marketing one-sheet with polygon() diagonal hero banner, inset() callout frame, CSS Grid feature cards, and clickable CTA link",
+      "fixture": "fixtures/167_clip_path_diagonal_hero_marketing_onesheet.json"
+    },
+    {
+      "id": "168_supports_grid_fallback_financial_summary",
+      "description": "Executive financial summary testing complex nested @supports ((display: grid) and (border-radius: 4pt)) plus negative @supports not (display: grid) exclusion",
+      "fixture": "fixtures/168_supports_grid_fallback_financial_summary.json"
+    },
+    {
+      "id": "169_supply_chain_cold_chain_temperature_log",
+      "description": "Pharmaceutical cold-chain shipment temperature audit featuring SVG sensor telemetry graph with min/max dashed thresholds and lot excursion table",
+      "fixture": "fixtures/169_supply_chain_cold_chain_temperature_log.json"
+    },
+    {
+      "id": "170_multipage_software_sbom_license_manifest",
+      "description": "Multi-page CycloneDX-style Software Bill of Materials (SBOM) with repeating thead, 36 dependency entries, and clickable SPDX license /Link annotations",
+      "fixture": "fixtures/170_multipage_software_sbom_license_manifest.json"
+    },
+    {
+      "id": "171_patent_filing_abstract_and_svg_schematic",
+      "description": "Patent application cover & claims sheet combining CSS counter-increment numbered claims, two-column specification text, and crisp SVG vector schematic diagram",
+      "fixture": "fixtures/171_patent_filing_abstract_and_svg_schematic.json"
+    },
+    {
+      "id": "172_maritime_charter_party_laytime_statement",
+      "description": "Maritime shipping laytime & demurrage settlement statement with port time-log ledger, percentage count rates, and net settlement calculation",
+      "fixture": "fixtures/172_maritime_charter_party_laytime_statement.json"
+    },
+    {
+      "id": "173_renewable_energy_solar_yield_audit_report",
+      "description": "Solar PV utility plant annual generation audit with SVG 12-month yield bar chart, KPI performance cards, and grid feed-in tariff schedule",
+      "fixture": "fixtures/173_renewable_energy_solar_yield_audit_report.json"
+    },
+    {
+      "id": "174_cybersecurity_penetration_test_executive_brief",
+      "description": "Cybersecurity penetration test executive brief with clip-path polygon risk posture gauge, CVSS severity badges, and remediation SLA matrix",
+      "fixture": "fixtures/174_cybersecurity_penetration_test_executive_brief.json"
+    },
+    {
+      "id": "175_multilingual_rtl_hebrew_arabic_customs_packing_list",
+      "description": "Bilingual RTL Hebrew and Arabic customs packing list with LTR SKUs, weights, and CSS logical spacing",
+      "fixture": "fixtures/175_multilingual_rtl_hebrew_arabic_customs_packing_list.json"
+    },
+    {
+      "id": "176_comprehensive_pass11_enterprise_release_dossier",
+      "description": "Comprehensive Pass 11 enterprise dossier unifying @supports feature queries, clip-path polygon/circle/inset, filter: grayscale/opacity, ISO 32000-1 password encryption, SVG chart, CSS Grid, and clickable links",
+      "fixture": "fixtures/176_comprehensive_pass11_enterprise_release_dossier.json"
     }
   ]
 }

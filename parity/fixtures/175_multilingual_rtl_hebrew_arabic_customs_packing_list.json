@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html dir=\"rtl\" lang=\"he\"><head><meta charset=\"utf-8\"><title>רשימת אריזה בינלאומית</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9.2pt; color: #0f172a; margin: 0; direction: rtl; }\n.hdr { background: #1e3a8a; color: #ffffff; padding: 10pt 14pt; border-radius: 4pt; display: flex; justify-content: space-between; margin-block-end: 12pt; }\n.hdr h1 { margin: 0; font-size: 13.5pt; }\n.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-block-end: 12pt; }\n.card { border: 1px solid #cbd5e1; border-inline-start: 3.5pt solid #2563eb; padding: 8pt 10pt; background: #f8fafc; font-size: 8.6pt; }\ntable { width: 100%; border-collapse: collapse; margin-block-end: 10pt; }\nth { background: #0f172a; color: #ffffff; padding: 5.5pt 7pt; text-align: start; font-size: 8.2pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 5.5pt 7pt; text-align: start; font-size: 8.6pt; }\n.num { text-align: end; }\n</style></head><body>\n<div class=\"hdr\">\n  <div><h1>רשימת אריזה בינלאומית · قائمة التعبئة</h1><div style=\"font-size:8.2pt;color:#dbeafe;\">International Packing List · Ref PL-2026-5501</div></div>\n  <div style=\"text-align:end;font-size:8.4pt;\">Date: 2026-12-10<br>Port: ILHFA → NLRTM</div>\n</div>\n<div class=\"cards\">\n  <div class=\"card\"><strong>שולח / Exporter:</strong><br>Galilee Photonics Ltd · Haifa 31000<br>Ref: EXP-99201</div>\n  <div class=\"card\"><strong>נמען / Consignee:</strong><br>Delta Optics BV · Rotterdam 3011<br>Gross: 148.50 kg</div>\n</div>\n<table>\n  <thead><tr><th>מק״ט</th><th>תיאור טובין / Description</th><th class=\"num\">יחידות</th><th class=\"num\">משקל (kg)</th></tr></thead>\n  <tbody>\n    <tr><td>OPT-104</td><td>מודול לייזר מדויק — Optical Laser Module</td><td class=\"num\">24</td><td class=\"num\">48.00</td></tr>\n    <tr><td>OPT-209</td><td>מכלול עדשות קוורץ — Quartz Lens Assembly</td><td class=\"num\">40</td><td class=\"num\">62.50</td></tr>\n    <tr><td>OPT-312</td><td>وحدة تحكم حرارية — Thermal Controller Unit</td><td class=\"num\">16</td><td class=\"num\">38.00</td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "PL-2026-5501",
+    "OPT-104",
+    "OPT-312",
+    "148.50 kg"
+  ]
+}

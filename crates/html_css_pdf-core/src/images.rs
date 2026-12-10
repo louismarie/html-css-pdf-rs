@@ -8,7 +8,7 @@
 //!   present.
 //! - Embeds JPEG directly as `/DCTDecode` with zero recompression.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read as _};
 
 use crate::resources::{ResourceLoader, MAX_IMAGE_FILE_BYTES};
 use crate::ttf::zlib_compress;
@@ -55,6 +55,58 @@ pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
     pub encoding: ImageEncoding,
+}
+
+impl DecodedImage {
+    /// Return a copy of this image with CSS `filter: grayscale(amount)` (`0.0..=1.0`) applied
+    /// to RGB pixel data (for Flate-encoded PNG images).
+    pub fn with_grayscale(&self, amount: f64) -> DecodedImage {
+        let p = amount.clamp(0.0, 1.0);
+        if p <= 1e-4 {
+            return self.clone();
+        }
+        let ImageEncoding::FlateRgb {
+            compressed_rgb,
+            compressed_alpha,
+        } = &self.encoding
+        else {
+            return self.clone();
+        };
+        let mut decoder = flate2::read::ZlibDecoder::new(compressed_rgb.as_slice());
+        let mut rgb = Vec::new();
+        if decoder.read_to_end(&mut rgb).is_err() {
+            return self.clone();
+        }
+        let a = 1.0 - p;
+        for [pr, pg, pb] in rgb.as_chunks_mut::<3>().0 {
+            let r = f64::from(*pr);
+            let g = f64::from(*pg);
+            let b = f64::from(*pb);
+            *pr =
+                ((0.2126 + 0.7874 * a) * r + (0.7152 - 0.7152 * a) * g + (0.0722 - 0.0722 * a) * b)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            *pg =
+                ((0.2126 - 0.2126 * a) * r + (0.7152 + 0.2848 * a) * g + (0.0722 - 0.0722 * a) * b)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            *pb =
+                ((0.2126 - 0.2126 * a) * r + (0.7152 - 0.7152 * a) * g + (0.0722 + 0.9278 * a) * b)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+        }
+        let Some(recompressed) = zlib_compress(&rgb) else {
+            return self.clone();
+        };
+        DecodedImage {
+            width: self.width,
+            height: self.height,
+            encoding: ImageEncoding::FlateRgb {
+                compressed_rgb: recompressed,
+                compressed_alpha: compressed_alpha.clone(),
+            },
+        }
+    }
 }
 
 /// CSS `object-fit` mode for replaced images.

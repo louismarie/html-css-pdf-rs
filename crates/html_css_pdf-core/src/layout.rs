@@ -21,10 +21,10 @@ use crate::images::{self, DecodedImage};
 use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
     Align, BackgroundRepeat, BackgroundSize, BorderStyle, BoxShadow, CaptionSide, Clear,
-    ComputedStyle, CssGradient, Direction, Display, Float, GradientStop, GridLinePlacement,
-    GridTrack, Justify, LineHeight, LinearDirection, ListStyle, OverflowWrap, Position,
-    PseudoStyles, RadialShape, RadialSize, TextAlign, TextTransform, TransformOp, TransformOrigin,
-    VAlign, WhiteSpace, WordBreak, WritingMode,
+    ClipCircleRadius, ClipPath, ComputedStyle, CssGradient, Direction, Display, Float,
+    GradientStop, GridLinePlacement, GridTrack, Justify, LineHeight, LinearDirection, ListStyle,
+    OverflowWrap, Position, PseudoStyles, RadialShape, RadialSize, TextAlign, TextTransform,
+    TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak, WritingMode,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -264,6 +264,10 @@ pub enum Item {
     PushPathClip { ops: Vec<PathOp>, even_odd: bool },
     /// Restore PDF graphics state (`Q`).
     PopState,
+    /// Layout-internal marker applying CSS `filter: grayscale(amount)` across a subtree.
+    PushGrayscale(f64),
+    /// Layout-internal marker ending a `PushGrayscale` scope.
+    PopGrayscale,
 }
 
 impl Item {
@@ -303,7 +307,9 @@ impl Item {
             Item::PushState {
                 transform: None, ..
             }
-            | Item::PopState => {}
+            | Item::PopState
+            | Item::PushGrayscale(_)
+            | Item::PopGrayscale => {}
             Item::PushPathClip { ops, .. } => {
                 for op in ops {
                     match op {
@@ -464,6 +470,8 @@ pub struct Deco {
     pub outline_color: Color,
     pub outline_offset: f64,
     pub opacity: f64,
+    pub clip_path: Option<ClipPath>,
+    pub own_grayscale: f64,
     pub transform: Vec<TransformOp>,
     pub transform_origin: TransformOrigin,
     pub overflow_hidden: bool,
@@ -472,6 +480,196 @@ pub struct Deco {
     pub z_index: Option<i32>,
     pub rel_dy: f64,
     pub overlays: Vec<AbsOverlay>,
+}
+
+/// Resolve a CSS `clip-path` basic shape into PDF vector [`PathOp`] commands (y downwards, pt).
+fn resolve_clip_path_ops(cp: &ClipPath, x: f64, y: f64, w: f64, h: f64) -> (Vec<PathOp>, bool) {
+    const KAPPA: f64 = 0.552_284_749_830_793_6;
+    match cp {
+        ClipPath::Inset { sides, radius } => {
+            let t = sides[0].resolve_or(h, 0.0).max(0.0);
+            let r_in = sides[1].resolve_or(w, 0.0).max(0.0);
+            let b = sides[2].resolve_or(h, 0.0).max(0.0);
+            let l = sides[3].resolve_or(w, 0.0).max(0.0);
+            let x0 = x + l;
+            let y0 = y + t;
+            let cw = (w - l - r_in).max(0.0);
+            let ch = (h - t - b).max(0.0);
+            let x1 = x0 + cw;
+            let y1 = y0 + ch;
+            let rad = radius.min(cw * 0.5).min(ch * 0.5).max(0.0);
+            let mut ops = Vec::with_capacity(10);
+            if rad <= 1e-3 {
+                ops.push(PathOp::MoveTo(x0, y0));
+                ops.push(PathOp::LineTo(x1, y0));
+                ops.push(PathOp::LineTo(x1, y1));
+                ops.push(PathOp::LineTo(x0, y1));
+                ops.push(PathOp::Close);
+            } else {
+                let k = rad * KAPPA;
+                ops.push(PathOp::MoveTo(x0 + rad, y0));
+                ops.push(PathOp::LineTo(x1 - rad, y0));
+                ops.push(PathOp::CurveTo(
+                    x1 - rad + k,
+                    y0,
+                    x1,
+                    y0 + rad - k,
+                    x1,
+                    y0 + rad,
+                ));
+                ops.push(PathOp::LineTo(x1, y1 - rad));
+                ops.push(PathOp::CurveTo(
+                    x1,
+                    y1 - rad + k,
+                    x1 - rad + k,
+                    y1,
+                    x1 - rad,
+                    y1,
+                ));
+                ops.push(PathOp::LineTo(x0 + rad, y1));
+                ops.push(PathOp::CurveTo(
+                    x0 + rad - k,
+                    y1,
+                    x0,
+                    y1 - rad + k,
+                    x0,
+                    y1 - rad,
+                ));
+                ops.push(PathOp::LineTo(x0, y0 + rad));
+                ops.push(PathOp::CurveTo(
+                    x0,
+                    y0 + rad - k,
+                    x0 + rad - k,
+                    y0,
+                    x0 + rad,
+                    y0,
+                ));
+                ops.push(PathOp::Close);
+            }
+            (ops, false)
+        }
+        ClipPath::Circle { radius, cx, cy } => {
+            let cx_off = cx.resolve_or(w, w * 0.5);
+            let cy_off = cy.resolve_or(h, h * 0.5);
+            let ccx = x + cx_off;
+            let ccy = y + cy_off;
+            let r = match *radius {
+                ClipCircleRadius::ClosestSide => cx_off
+                    .abs()
+                    .min((w - cx_off).abs())
+                    .min(cy_off.abs())
+                    .min((h - cy_off).abs())
+                    .max(0.0),
+                ClipCircleRadius::FarthestSide => cx_off
+                    .abs()
+                    .max((w - cx_off).abs())
+                    .max(cy_off.abs())
+                    .max((h - cy_off).abs())
+                    .max(0.0),
+                ClipCircleRadius::Len(Len::Percent(p)) => {
+                    let diag = ((w * w + h * h) * 0.5).sqrt();
+                    (diag * p / 100.0).max(0.0)
+                }
+                ClipCircleRadius::Len(l) => l.resolve_or(w.min(h), 0.0).max(0.0),
+            };
+            let k = r * KAPPA;
+            let ops = vec![
+                PathOp::MoveTo(ccx, ccy - r),
+                PathOp::CurveTo(ccx + k, ccy - r, ccx + r, ccy - k, ccx + r, ccy),
+                PathOp::CurveTo(ccx + r, ccy + k, ccx + k, ccy + r, ccx, ccy + r),
+                PathOp::CurveTo(ccx - k, ccy + r, ccx - r, ccy + k, ccx - r, ccy),
+                PathOp::CurveTo(ccx - r, ccy - k, ccx - k, ccy - r, ccx, ccy - r),
+                PathOp::Close,
+            ];
+            (ops, false)
+        }
+        ClipPath::Polygon { even_odd, points } => {
+            let mut ops = Vec::with_capacity(points.len() + 1);
+            for (idx, &(px, py)) in points.iter().enumerate() {
+                let vx = x + px.resolve_or(w, 0.0);
+                let vy = y + py.resolve_or(h, 0.0);
+                if idx == 0 {
+                    ops.push(PathOp::MoveTo(vx, vy));
+                } else {
+                    ops.push(PathOp::LineTo(vx, vy));
+                }
+            }
+            if !ops.is_empty() {
+                ops.push(PathOp::Close);
+            }
+            (ops, *even_odd)
+        }
+    }
+}
+
+/// Apply all `PushGrayscale`/`PopGrayscale` scopes in a sorted page item list, mutating
+/// painted colors with the W3C Rec. 709 grayscale matrix and removing the internal markers.
+fn apply_page_grayscale_filters(items: &mut Vec<Item>) {
+    if !items
+        .iter()
+        .any(|it| matches!(it, Item::PushGrayscale(_) | Item::PopGrayscale))
+    {
+        return;
+    }
+    let mut stack: Vec<f64> = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
+    for mut item in std::mem::take(items) {
+        match item {
+            Item::PushGrayscale(g) => {
+                let prev = stack.last().copied().unwrap_or(0.0);
+                let eff = (1.0 - (1.0 - prev) * (1.0 - g.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+                stack.push(eff);
+                continue;
+            }
+            Item::PopGrayscale => {
+                stack.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let g = stack.last().copied().unwrap_or(0.0);
+        if g > 1e-4 {
+            match &mut item {
+                Item::Rect { color, .. }
+                | Item::RoundRect { color, .. }
+                | Item::RoundStroke { color, .. }
+                | Item::Line { color, .. }
+                | Item::Circle { color, .. }
+                | Item::Text { color, .. } => {
+                    *color = color.apply_grayscale(g);
+                }
+                Item::BoxShadow { shadow, .. } => {
+                    shadow.color = shadow.color.apply_grayscale(g);
+                }
+                Item::LinearGradient { stops, .. } | Item::RadialGradient { stops, .. } => {
+                    for s in stops.iter_mut() {
+                        s.color = s.color.apply_grayscale(g);
+                    }
+                }
+                Item::Path {
+                    fill,
+                    fill_gradient,
+                    stroke,
+                    ..
+                } => {
+                    if let Some(c) = fill {
+                        *c = c.apply_grayscale(g);
+                    }
+                    if let Some(fg) = fill_gradient {
+                        for s in fg.stops.iter_mut() {
+                            s.color = s.color.apply_grayscale(g);
+                        }
+                    }
+                    if let Some(st) = stroke {
+                        st.color = st.color.apply_grayscale(g);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(item);
+    }
+    *items = out;
 }
 
 fn mat_mul(m1: [f64; 6], m2: [f64; 6]) -> [f64; 6] {
@@ -1298,6 +1496,25 @@ impl<'a> Pager<'a> {
                     transform: tf,
                 });
             }
+            let push_gray = deco.own_grayscale > 1e-4;
+            if push_gray {
+                start_items.push(Item::PushGrayscale(deco.own_grayscale));
+            }
+            let push_clip_path = if let Some(ref cp) = deco.clip_path {
+                if deco.w > 0.0 && h > 0.0 {
+                    let (ops, even_odd) = resolve_clip_path_ops(cp, deco.x, top, deco.w, h);
+                    if !ops.is_empty() {
+                        start_items.push(Item::PushPathClip { ops, even_odd });
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
 
             // Outer box-shadows paint in reverse CSS order (first shadow on top).
             if h > 0.0 && deco.w > 0.0 {
@@ -1544,6 +1761,12 @@ impl<'a> Pager<'a> {
                 );
             }
 
+            if push_clip_path {
+                end_items.push(Item::PopState);
+            }
+            if push_gray {
+                end_items.push(Item::PopGrayscale);
+            }
             if push_state {
                 end_items.push(Item::PopState);
             }
@@ -1810,7 +2033,9 @@ impl<'a> Pager<'a> {
             .into_iter()
             .map(|mut p| {
                 p.sort_by(|(a, _), (b, _)| a.cmp(b));
-                p.into_iter().map(|(_, it)| it).collect()
+                let mut items: Vec<Item> = p.into_iter().map(|(_, it)| it).collect();
+                apply_page_grayscale_filters(&mut items);
+                items
             })
             .collect();
         PagedOutput {
@@ -1837,6 +2062,7 @@ struct RunStyle {
     letter_spacing: f64,
     word_spacing: f64,
     line_height: f64,
+    normal_line_height: bool,
     shift: f64,
     visible: bool,
     break_word: bool,
@@ -1860,10 +2086,13 @@ impl RunStyle {
             VAlign::Super => -(s.font_size * 0.48),
             _ => 0.0,
         };
-        let line_height = match s.line_height {
-            LineHeight::Normal => fonts.line_metrics(s.font(), s.font_size).normal_line_height,
-            LineHeight::Factor(f) => layout_unit(f * s.font_size),
-            LineHeight::Pt(v) => layout_unit(v),
+        let (line_height, normal_line_height) = match s.line_height {
+            LineHeight::Normal => (
+                fonts.line_metrics(s.font(), s.font_size).normal_line_height,
+                true,
+            ),
+            LineHeight::Factor(f) => (layout_unit(f * s.font_size), false),
+            LineHeight::Pt(v) => (layout_unit(v), false),
         };
         let wraps = s.white_space.wraps();
         let break_all = wraps && s.word_break == WordBreak::BreakAll;
@@ -1875,14 +2104,17 @@ impl RunStyle {
             font: s.font(),
             fallbacks: s.family_fallbacks,
             size: s.font_size,
-            color: s.color,
+            color: s.color.apply_grayscale(s.own_grayscale),
             underline: s.underline,
             line_through: s.line_through,
             overline: s.overline,
-            decoration_color: s.text_decoration_color,
+            decoration_color: s
+                .text_decoration_color
+                .map(|c| c.apply_grayscale(s.own_grayscale)),
             letter_spacing: s.letter_spacing,
             word_spacing: s.word_spacing,
             line_height,
+            normal_line_height,
             shift,
             visible: !s.visibility_hidden,
             break_word,
@@ -1909,6 +2141,23 @@ impl RunStyle {
             lm.ascent + half_top - self.shift,
             lm.descent + half_bot + self.shift,
         )
+    }
+
+    /// (above baseline, below baseline) of a word run, expanding to include any
+    /// fallback fonts used by glyphs in `text` under `line-height: normal`
+    /// (matching Blink's `InlineBoxState::IncludeUsedFonts`).
+    fn extent_for_text(&self, fonts: &FontRegistry, text: &str) -> (f64, f64) {
+        let (mut above, mut below) = self.extent(fonts);
+        if self.normal_line_height {
+            for fb_lm in fonts.used_fallback_line_metrics(self.font_stack(), text, self.size) {
+                let leading = fb_lm.normal_line_height - (fb_lm.ascent + fb_lm.descent);
+                let half_top = (leading / PX / 2.0).floor() * PX;
+                let half_bot = leading - half_top;
+                above = above.max(fb_lm.ascent + half_top - self.shift);
+                below = below.max(fb_lm.descent + half_bot + self.shift);
+            }
+        }
+        (above, below)
     }
 }
 
@@ -3067,7 +3316,14 @@ impl<'a> LayoutEngine<'a> {
                 svg::render_svg(self.doc, node, x, y, w, h, self.fonts, cs.color, cs.family);
             out.extend(svg_items);
         } else if name == "img" {
-            if let Some((image_id, iw, ih)) = self.load_image(node) {
+            if let Some((mut image_id, iw, ih)) = self.load_image(node) {
+                if cs.filter_grayscale > 1e-4 {
+                    if let Some(orig) = self.images.get(image_id).cloned() {
+                        let gray_img = orig.with_grayscale(cs.filter_grayscale);
+                        image_id = self.images.len();
+                        self.images.push(gray_img);
+                    }
+                }
                 let (dx, dy, dw, dh) = cs.object_fit.fit_rect(x, y, w, h, iw, ih);
                 let img_r = cs.resolved_border_radius(w, h);
                 if img_r > 0.0 {
@@ -3733,13 +3989,22 @@ impl<'a> LayoutEngine<'a> {
             s.background_image_url
                 .as_deref()
                 .and_then(|u| self.load_image_by_src(u))
-                .map(|(image_id, img_w, img_h)| BgImageSpec {
-                    image_id,
-                    img_w,
-                    img_h,
-                    size: s.background_size,
-                    position: s.background_position,
-                    repeat: s.background_repeat,
+                .map(|(mut image_id, img_w, img_h)| {
+                    if s.filter_grayscale > 1e-4 {
+                        if let Some(orig) = self.images.get(image_id).cloned() {
+                            let gray_img = orig.with_grayscale(s.filter_grayscale);
+                            image_id = self.images.len();
+                            self.images.push(gray_img);
+                        }
+                    }
+                    BgImageSpec {
+                        image_id,
+                        img_w,
+                        img_h,
+                        size: s.background_size,
+                        position: s.background_position,
+                        repeat: s.background_repeat,
+                    }
                 })
         } else {
             None
@@ -3756,6 +4021,8 @@ impl<'a> LayoutEngine<'a> {
             || !s.box_shadows.is_empty()
             || !s.transform.is_empty()
             || s.opacity < 1.0 - 1e-4
+            || s.clip_path.is_some()
+            || s.own_grayscale > 1e-4
             || (s.overflow_hidden && !is_root)
             || (s.position != Position::Static && s.z_index.is_some());
         if !force && ((eff_bg.is_none() && !has_border && !has_effects) || s.visibility_hidden) {
@@ -3783,6 +4050,8 @@ impl<'a> LayoutEngine<'a> {
             outline_color: s.outline_color.unwrap_or(s.color),
             outline_offset: s.outline_offset,
             opacity: s.opacity,
+            clip_path: s.clip_path.clone(),
+            own_grayscale: s.own_grayscale,
             transform: s.transform.clone(),
             transform_origin: s.transform_origin,
             overflow_hidden: s.overflow_hidden,
@@ -4064,10 +4333,10 @@ impl<'a> LayoutEngine<'a> {
                 bg: if st.visibility_hidden || !self.print_background {
                     None
                 } else {
-                    st.background
+                    st.background.map(|c| c.apply_grayscale(st.own_grayscale))
                 },
                 widths: st.border_width,
-                colors: st.border_color,
+                colors: st.border_color.map(|c| c.apply_grayscale(st.own_grayscale)),
                 styles: st.border_style,
                 pad,
                 margin_l,
@@ -4513,7 +4782,14 @@ impl<'a> LayoutEngine<'a> {
             }
             let parent_s = self.style(node);
             let is_root = node == self.doc.html || node == self.doc.body;
-            let include_floats = parent_s.is_bfc_root() || is_root || after_clear != Clear::None;
+            let is_grid_or_flex_item = self
+                .doc
+                .parent(node)
+                .is_some_and(|p| matches!(self.style(p).display, Display::Grid | Display::Flex));
+            let include_floats = parent_s.is_bfc_root()
+                || is_root
+                || is_grid_or_flex_item
+                || after_clear != Clear::None;
             let (rem_l, rem_r) = band.flush(flow, include_floats);
             if !include_floats {
                 self.uncleared_float_l = self.uncleared_float_l.max(rem_l);
@@ -4991,6 +5267,37 @@ impl<'a> LayoutEngine<'a> {
         let eff_r = s.resolved_border_radius(box_w, box_h);
         let mut items = Vec::new();
         if !s.visibility_hidden {
+            let tf = if !s.transform.is_empty() {
+                resolve_css_transform(&s.transform, s.transform_origin, bx, 0.0, box_w, box_h)
+            } else {
+                None
+            };
+            let push_state = s.opacity < 1.0 - 1e-4 || tf.is_some();
+            if push_state {
+                items.push(Item::PushState {
+                    opacity: s.opacity,
+                    transform: tf,
+                });
+            }
+            let push_gray = s.own_grayscale > 1e-4;
+            if push_gray {
+                items.push(Item::PushGrayscale(s.own_grayscale));
+            }
+            let push_clip_path = if let Some(ref cp) = s.clip_path {
+                if box_w > 0.0 && box_h > 0.0 {
+                    let (ops, even_odd) = resolve_clip_path_ops(cp, bx, 0.0, box_w, box_h);
+                    if !ops.is_empty() {
+                        items.push(Item::PushPathClip { ops, even_odd });
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if box_w > 0.0 && box_h > 0.0 {
                 for shadow in s.box_shadows.iter().rev() {
                     if !shadow.inset {
@@ -5057,6 +5364,18 @@ impl<'a> LayoutEngine<'a> {
                     h: ch,
                     target: LinkTarget::from_href(&uri),
                 });
+            }
+            if push_clip_path {
+                items.push(Item::PopState);
+            }
+            if push_gray {
+                items.push(Item::PopGrayscale);
+            }
+            if push_state {
+                items.push(Item::PopState);
+            }
+            if push_gray {
+                apply_page_grayscale_filters(&mut items);
             }
         }
         flow.add_margin(mt);
@@ -5254,10 +5573,10 @@ impl<'a> LayoutEngine<'a> {
                         bg: if cs.visibility_hidden || !self.print_background {
                             None
                         } else {
-                            cs.background
+                            cs.background.map(|c| c.apply_grayscale(cs.own_grayscale))
                         },
                         widths: cs.border_width,
-                        colors: cs.border_color,
+                        colors: cs.border_color.map(|c| c.apply_grayscale(cs.own_grayscale)),
                         styles: cs.border_style,
                         pad,
                         margin_l,
@@ -5339,6 +5658,25 @@ impl<'a> LayoutEngine<'a> {
                     transform: tf,
                 });
             }
+            let push_gray = cs.own_grayscale > 1e-4;
+            if push_gray {
+                items.push(Item::PushGrayscale(cs.own_grayscale));
+            }
+            let push_clip_path = if let Some(ref cp) = cs.clip_path {
+                if box_w > 0.0 && box_h > 0.0 {
+                    let (ops, even_odd) = resolve_clip_path_ops(cp, ml, mt, box_w, box_h);
+                    if !ops.is_empty() {
+                        items.push(Item::PushPathClip { ops, even_odd });
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if box_w > 0.0 && box_h > 0.0 {
                 for shadow in cs.box_shadows.iter().rev() {
                     if !shadow.inset {
@@ -5409,8 +5747,17 @@ impl<'a> LayoutEngine<'a> {
                     target: LinkTarget::from_href(&uri),
                 });
             }
+            if push_clip_path {
+                items.push(Item::PopState);
+            }
+            if push_gray {
+                items.push(Item::PopGrayscale);
+            }
             if push_state {
                 items.push(Item::PopState);
+            }
+            if push_gray {
+                apply_page_grayscale_filters(&mut items);
             }
         }
         let total_h = mt + box_h + mb;
@@ -6035,9 +6382,11 @@ impl<'a> LayoutEngine<'a> {
             let (mut above, mut below) = strut.extent(self.fonts);
             for p in &pieces {
                 let ext = match p {
-                    Piece::Word { st, .. } | Piece::Space { st, .. } => {
-                        inl.runs.get(*st).map(|r| r.extent(self.fonts))
-                    }
+                    Piece::Word { text, st, .. } => inl
+                        .runs
+                        .get(*st)
+                        .map(|r| r.extent_for_text(self.fonts, text)),
+                    Piece::Space { st, .. } => inl.runs.get(*st).map(|r| r.extent(self.fonts)),
                     Piece::Open(b) => inl.boxes.get(*b).map(|bx| bx.run.extent(self.fonts)),
                     Piece::Atomic { h, baseline, .. } => Some((*baseline, h - baseline)),
                     _ => None,

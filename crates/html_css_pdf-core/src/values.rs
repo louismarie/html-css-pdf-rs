@@ -36,6 +36,30 @@ impl Color {
             b: self.b * a + (1.0 - a),
         }
     }
+
+    /// Apply CSS `filter: grayscale(amount)` (`0.0..=1.0`) using the W3C Filter Effects Level 1
+    /// Rec. 709 color matrix.
+    pub fn apply_grayscale(self, amount: f64) -> Color {
+        let p = amount.clamp(0.0, 1.0);
+        if p <= 1e-4 {
+            return self;
+        }
+        let a = 1.0 - p;
+        Color {
+            r: ((0.2126 + 0.7874 * a) * self.r
+                + (0.7152 - 0.7152 * a) * self.g
+                + (0.0722 - 0.0722 * a) * self.b)
+                .clamp(0.0, 1.0),
+            g: ((0.2126 - 0.2126 * a) * self.r
+                + (0.7152 + 0.2848 * a) * self.g
+                + (0.0722 - 0.0722 * a) * self.b)
+                .clamp(0.0, 1.0),
+            b: ((0.2126 - 0.2126 * a) * self.r
+                + (0.7152 - 0.7152 * a) * self.g
+                + (0.0722 + 0.9278 * a) * self.b)
+                .clamp(0.0, 1.0),
+        }
+    }
 }
 
 /// A specified length before resolution against a containing block.

@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use html_css_pdf_core::{
-    merge_pdfs, render_html_to_pdf_with_cache, FileAccess, FontCache, RenderOptions,
+    merge_pdfs_with_encryption, render_html_to_pdf_with_cache, FileAccess, FontCache,
+    PdfEncryption, RenderOptions,
 };
 
 /// Maximum accepted HTTP request body size (64 MiB).
@@ -507,9 +508,24 @@ fn handle_gotenberg_merge(stream: &mut TcpStream, req: &HttpRequest) -> io::Resu
     // Gotenberg `/forms/pdfengines/merge` merges uploaded PDF files sorted lexicographically
     // by filename (preserving upload order on ties). Never accesses local filesystem.
     let mut pdf_parts: Vec<(String, usize, Vec<u8>)> = Vec::new();
+    let mut user_password: Option<String> = None;
+    let mut owner_password: Option<String> = None;
+    let mut no_print = false;
+    let mut no_copy = false;
     for (idx, part) in parts.into_iter().enumerate() {
         let is_file_part = part.filename.is_some() || part.name == "files";
-        if !is_file_part || part.body.is_empty() {
+        if !is_file_part {
+            let val = String::from_utf8_lossy(&part.body).trim().to_string();
+            match part.name.as_str() {
+                "userPassword" if !val.is_empty() => user_password = Some(val),
+                "ownerPassword" if !val.is_empty() => owner_password = Some(val),
+                "noPrint" => no_print = parse_gotenberg_bool(&val),
+                "noCopy" => no_copy = parse_gotenberg_bool(&val),
+                _ => {}
+            }
+            continue;
+        }
+        if part.body.is_empty() {
             continue;
         }
         let sort_key = part
@@ -530,9 +546,19 @@ fn handle_gotenberg_merge(stream: &mut TcpStream, req: &HttpRequest) -> io::Resu
 
     pdf_parts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let slices: Vec<&[u8]> = pdf_parts.iter().map(|p| p.2.as_slice()).collect();
+    let enc = if user_password.is_some() || owner_password.is_some() || no_print || no_copy {
+        Some(PdfEncryption {
+            user_password: user_password.unwrap_or_default(),
+            owner_password,
+            allow_print: !no_print,
+            allow_copy: !no_copy,
+        })
+    } else {
+        None
+    };
 
     let t0 = Instant::now();
-    match merge_pdfs(&slices) {
+    match merge_pdfs_with_encryption(&slices, enc.as_ref()) {
         Ok(art) => {
             let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
             write_response(
@@ -584,6 +610,10 @@ fn handle_gotenberg_html(
     let mut got_paper_w = false;
     let mut got_paper_h = false;
     let mut got_margin = false;
+    let mut enc_user_password: Option<String> = None;
+    let mut enc_owner_password: Option<String> = None;
+    let mut enc_no_print = false;
+    let mut enc_no_copy = false;
 
     for part in parts {
         if let Some(ref fname) = part.filename {
@@ -717,8 +747,29 @@ fn handle_gotenberg_html(
             "interactiveforms" => {
                 opts.interactive_forms = parse_gotenberg_bool(&val);
             }
+            "userPassword" if !val.is_empty() => {
+                enc_user_password = Some(val);
+            }
+            "ownerPassword" if !val.is_empty() => {
+                enc_owner_password = Some(val);
+            }
+            "noPrint" => {
+                enc_no_print = parse_gotenberg_bool(&val);
+            }
+            "noCopy" => {
+                enc_no_copy = parse_gotenberg_bool(&val);
+            }
             _ => {}
         }
+    }
+
+    if enc_user_password.is_some() || enc_owner_password.is_some() || enc_no_print || enc_no_copy {
+        opts.encryption = Some(PdfEncryption {
+            user_password: enc_user_password.unwrap_or_default(),
+            owner_password: enc_owner_password,
+            allow_print: !enc_no_print,
+            allow_copy: !enc_no_copy,
+        });
     }
 
     if let Some(hb) = header_bytes {

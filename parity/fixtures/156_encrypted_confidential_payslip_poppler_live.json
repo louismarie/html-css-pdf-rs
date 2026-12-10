@@ -1,0 +1,30 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "user_password": "payslip-2026-user",
+  "owner_password": "payroll-admin-2026",
+  "no_print": true,
+  "expected_pdf_strings": [
+    "/Filter /Standard",
+    "/V 2 /R 3 /Length 128"
+  ],
+  "forbidden_pdf_strings": [
+    "Claire Beaumont",
+    "4 412,50"
+  ],
+  "expected_pdfinfo_snippets": [
+    "Encrypted:",
+    "yes",
+    "print:no"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Confidential Monthly Payslip — Dec 2026</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\n.hdr { display: flex; justify-content: space-between; border-bottom: 2pt solid #0f172a; padding-bottom: 8pt; margin-bottom: 10pt; }\n.hdr h1 { margin: 0; font-size: 14pt; color: #0f172a; }\n.meta { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; background: #f8fafc; border: 1px solid #cbd5e1; padding: 8pt 10pt; margin-bottom: 12pt; font-size: 8.5pt; }\ntable { width: 100%; border-collapse: collapse; margin-bottom: 12pt; }\nth { background: #1e293b; color: #ffffff; padding: 5.5pt 7pt; text-align: left; font-size: 8.2pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 5pt 7pt; font-size: 8.6pt; }\n.num { text-align: right; }\n.net { background: #ecfdf5; border: 1.5pt solid #059669; border-radius: 4pt; padding: 10pt 12pt; display: flex; justify-content: space-between; align-items: center; }\n</style></head><body>\n<div class=\"hdr\">\n  <div><h1>CONFIDENTIAL PAYSLIP</h1><div style=\"font-size:8.4pt;color:#475569;\">Helios Systems SAS · 42 Rue de Rivoli, 75004 Paris</div></div>\n  <div style=\"text-align:right;font-size:8.4pt;\"><strong>Period:</strong> December 2026<br><strong>Pay Date:</strong> 2026-12-28</div>\n</div>\n<div class=\"meta\">\n  <div><strong>Employee:</strong> Claire Beaumont<br><strong>Employee ID:</strong> EMP-00482 · Senior Systems Engineer</div>\n  <div><strong>IBAN:</strong> FR76 3000 6000 0112 3456 7890 189<br><strong>Tax Regime:</strong> Standard Monthly Withholding</div>\n</div>\n<table>\n  <thead><tr><th>Code</th><th>Component</th><th class=\"num\">Base</th><th class=\"num\">Rate</th><th class=\"num\">Amount (EUR)</th></tr></thead>\n  <tbody>\n    <tr><td>100</td><td>Base Monthly Salary</td><td class=\"num\">151.67 h</td><td class=\"num\">38.24</td><td class=\"num\">5 800,00 €</td></tr>\n    <tr><td>210</td><td>On-Call Engineering Allowance</td><td class=\"num\">1.00</td><td class=\"num\">250.00</td><td class=\"num\">250,00 €</td></tr>\n    <tr><td>410</td><td>Social Security &amp; Pension Contributions</td><td class=\"num\">6 050,00</td><td class=\"num\">-18.40%</td><td class=\"num\">-1 113,20 €</td></tr>\n    <tr><td>520</td><td>Income Tax Withholding (PAS)</td><td class=\"num\">4 936,80</td><td class=\"num\">-10.62%</td><td class=\"num\">-524,30 €</td></tr>\n  </tbody>\n</table>\n<div class=\"net\">\n  <div><strong>NET PAY TRANSFERRED TO BANK ACCOUNT</strong><div style=\"font-size:8pt;color:#065f46;\">Protected under ISO 32000-1 Standard Security Handler (128-bit RC4)</div></div>\n  <div style=\"font-size:15pt;font-weight:bold;color:#065f46;\">4 412,50 €</div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "CONFIDENTIAL PAYSLIP",
+    "Claire Beaumont",
+    "4 412,50 €",
+    "EMP-00482"
+  ]
+}

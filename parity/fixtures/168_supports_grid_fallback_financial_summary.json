@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Executive Financial Summary FY2026</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 8pt 0; font-size: 14pt; color: #0f172a; border-bottom: 2pt solid #0f766e; padding-bottom: 5pt; }\n.no-grid-banner { display: block; padding: 8pt; background: #fee2e2; }\n.kpi-grid { display: block; }\n.kpi { border: 1px solid #cbd5e1; padding: 9pt; background: #f8fafc; margin-bottom: 8pt; }\n@supports ((display: grid) and (border-radius: 4pt)) {\n  .no-grid-banner { display: none; }\n  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8pt; margin-bottom: 12pt; }\n  .kpi { margin-bottom: 0; border-radius: 4pt; border-top: 3pt solid #0f766e; }\n}\n@supports not (display: grid) {\n  .kpi { background: #fef08a; }\n}\ntable { width: 100%; border-collapse: collapse; }\nth { background: #0f172a; color: #ffffff; padding: 5.5pt 7pt; text-align: left; font-size: 8.2pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 5pt 7pt; font-size: 8.6pt; }\n.num { text-align: right; }\n</style></head><body>\n<h1>FY 2026 EXECUTIVE FINANCIAL SUMMARY</h1>\n<div class=\"no-grid-banner\">NO_GRID_BANNER_SHOULD_BE_HIDDEN</div>\n<div class=\"kpi-grid\">\n  <div class=\"kpi\"><div style=\"font-size:7.6pt;color:#64748b;\">ARR</div><div style=\"font-size:13pt;font-weight:bold;\">€18.4M</div></div>\n  <div class=\"kpi\"><div style=\"font-size:7.6pt;color:#64748b;\">GROSS MARGIN</div><div style=\"font-size:13pt;font-weight:bold;\">82.6%</div></div>\n  <div class=\"kpi\"><div style=\"font-size:7.6pt;color:#64748b;\">NET RETENTION</div><div style=\"font-size:13pt;font-weight:bold;\">124%</div></div>\n  <div class=\"kpi\"><div style=\"font-size:7.6pt;color:#64748b;\">FREE CASH FLOW</div><div style=\"font-size:13pt;font-weight:bold;\">+€3.1M</div></div>\n</div>\n<table>\n  <thead><tr><th>Segment</th><th class=\"num\">Q1</th><th class=\"num\">Q2</th><th class=\"num\">Q3</th><th class=\"num\">Q4</th><th class=\"num\">FY Total</th></tr></thead>\n  <tbody>\n    <tr><td>EMEA Enterprise</td><td class=\"num\">2,140</td><td class=\"num\">2,390</td><td class=\"num\">2,680</td><td class=\"num\">3,010</td><td class=\"num\"><strong>10,220</strong></td></tr>\n    <tr><td>North America</td><td class=\"num\">1,280</td><td class=\"num\">1,490</td><td class=\"num\">1,740</td><td class=\"num\">2,020</td><td class=\"num\"><strong>6,530</strong></td></tr>\n    <tr><td>APAC Partners</td><td class=\"num\">340</td><td class=\"num\">390</td><td class=\"num\">440</td><td class=\"num\">480</td><td class=\"num\"><strong>1,650</strong></td></tr>\n  </tbody>\n</table>\n</body></html>",
+  "expected_text_snippets": [
+    "FY 2026 EXECUTIVE FINANCIAL SUMMARY",
+    "€18.4M",
+    "10,220",
+    "North America"
+  ],
+  "forbidden_text_snippets": [
+    "NO_GRID_BANNER_SHOULD_BE_HIDDEN"
+  ]
+}

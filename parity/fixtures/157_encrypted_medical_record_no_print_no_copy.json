@@ -1,0 +1,32 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "user_password": "med-dob-19880412",
+  "owner_password": "clinic-records-master",
+  "no_print": true,
+  "no_copy": true,
+  "expected_pdf_strings": [
+    "/Filter /Standard",
+    "/V 2 /R 3 /Length 128"
+  ],
+  "forbidden_pdf_strings": [
+    "MRN-884120",
+    "Atorvastatin"
+  ],
+  "expected_pdfinfo_snippets": [
+    "Encrypted:",
+    "yes",
+    "print:no",
+    "copy:no"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Confidential Patient Discharge Summary</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\n.banner { background: #0f766e; color: #ffffff; padding: 10pt 14pt; border-radius: 4pt; display: flex; justify-content: space-between; align-items: center; margin-bottom: 12pt; }\n.banner h1 { margin: 0; font-size: 13.5pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 10pt; }\n.box { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; background: #f8fafc; font-size: 8.5pt; }\ntable { width: 100%; border-collapse: collapse; margin-top: 6pt; }\nth { background: #1e293b; color: #ffffff; padding: 5pt 7pt; text-align: left; font-size: 8.2pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 5pt 7pt; font-size: 8.5pt; }\n</style></head><body>\n<div class=\"banner\">\n  <div><h1>CONFIDENTIAL DISCHARGE SUMMARY</h1><div style=\"font-size:8.2pt;\">St. Aurelia Regional Medical Center · Cardiology Unit</div></div>\n  <div style=\"text-align:right;font-size:8.2pt;\">MRN-884120<br>Discharged: 2026-12-09</div>\n</div>\n<div class=\"grid2\">\n  <div class=\"box\"><strong>Patient:</strong> Martin Lindholm (DOB 1988-04-12)<br><strong>Attending:</strong> Dr. Sofia Alvarez, MD</div>\n  <div class=\"box\"><strong>Primary Diagnosis:</strong> Paroxysmal Atrial Fibrillation (I48.0)<br><strong>Condition at Discharge:</strong> Stable, Normal Sinus Rhythm</div>\n</div>\n<table>\n  <thead><tr><th>Medication</th><th>Dosage</th><th>Frequency</th><th>Duration</th></tr></thead>\n  <tbody>\n    <tr><td>Apixaban</td><td>5 mg oral</td><td>Twice daily</td><td>Ongoing (re-evaluate 90d)</td></tr>\n    <tr><td>Metoprolol Succinate</td><td>50 mg oral</td><td>Once daily</td><td>Ongoing</td></tr>\n    <tr><td>Atorvastatin</td><td>20 mg oral</td><td>Once nightly</td><td>Ongoing</td></tr>\n  </tbody>\n</table>\n<p style=\"margin-top:12pt;font-size:8.4pt;color:#334155;\"><strong>Follow-Up Instructions:</strong> Outpatient cardiology review in 14 days with 12-lead ECG. Seek urgent care for syncope, chest discomfort, or dyspnea.</p>\n</body></html>",
+  "expected_text_snippets": [
+    "CONFIDENTIAL DISCHARGE SUMMARY",
+    "MRN-884120",
+    "Atorvastatin",
+    "Dr. Sofia Alvarez"
+  ]
+}

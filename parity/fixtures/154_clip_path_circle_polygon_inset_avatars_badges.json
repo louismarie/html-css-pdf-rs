@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "W n"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>CSS clip-path Vector Clipping Showcase</title><style>\n@page { size: A4; margin: 15mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\n.hero { background: linear-gradient(135deg, #1e3a8a, #0284c7); color: #ffffff; padding: 16pt 18pt 26pt 18pt; clip-path: polygon(0% 0%, 100% 0%, 100% 78%, 0% 100%); margin-bottom: 14pt; }\n.hero h1 { margin: 0 0 4pt 0; font-size: 15pt; }\n.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt; margin-bottom: 14pt; }\n.card { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 10pt; background: #f8fafc; text-align: center; }\n.shape-wrap { height: 68pt; display: flex; align-items: center; justify-content: center; margin-bottom: 6pt; }\n.avatar { width: 58pt; height: 58pt; clip-path: circle(50% at 50% 50%); }\n.hex { width: 62pt; height: 58pt; background: #0f766e; clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%); display: flex; align-items: center; justify-content: center; color: #ffffff; font-weight: bold; }\n.inset-box { width: 84pt; height: 56pt; background: #7c3aed; clip-path: inset(6pt 8pt round 8pt); display: flex; align-items: center; justify-content: center; color: #ffffff; font-weight: bold; }\n.chevrons { display: flex; gap: 6pt; margin-top: 8pt; }\n.chev { flex: 1; background: #1e293b; color: #ffffff; padding: 8pt 14pt; font-size: 8.4pt; font-weight: bold; text-align: center; clip-path: polygon(0% 0%, 88% 0%, 100% 50%, 88% 100%, 0% 100%, 10% 50%); }\n</style></head><body>\n<div class=\"hero\">\n  <h1>Native PDF Vector Clipping — CSS clip-path</h1>\n  <div style=\"font-size:8.6pt;opacity:0.9;\">circle() · polygon() · inset() compiled directly to ISO 32000 W n clipping paths</div>\n</div>\n<div class=\"grid\">\n  <div class=\"card\">\n    <div class=\"shape-wrap\"><img class=\"avatar\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKUlEQVR4nGO4o6aGFYkt9sKKVJNfY0UMowaNGjRq0KhBowaNGjTwBgEAlsW2n14xiWkAAAAASUVORK5CYII=\" alt=\"avatar\"></div>\n    <strong>circle(50% at 50% 50%)</strong><div style=\"font-size:8pt;color:#475569;\">Circular clipped raster avatar</div>\n  </div>\n  <div class=\"card\">\n    <div class=\"shape-wrap\"><div class=\"hex\">HEX</div></div>\n    <strong>polygon(6-vertex)</strong><div style=\"font-size:8pt;color:#475569;\">Hexagonal badge geometry</div>\n  </div>\n  <div class=\"card\">\n    <div class=\"shape-wrap\"><div class=\"inset-box\">INSET</div></div>\n    <strong>inset(6pt 8pt round 8pt)</strong><div style=\"font-size:8pt;color:#475569;\">Rounded inset clip frame</div>\n  </div>\n</div>\n<div style=\"font-weight:bold;margin-bottom:4pt;\">Workflow Chevron Progression (polygon clip-path)</div>\n<div class=\"chevrons\">\n  <div class=\"chev\" style=\"background:#1e3a8a;\">1. Parse DOM</div>\n  <div class=\"chev\" style=\"background:#0369a1;\">2. Layout Box</div>\n  <div class=\"chev\" style=\"background:#0f766e;\">3. Clip W n</div>\n  <div class=\"chev\" style=\"background:#15803d;\">4. Emit PDF</div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Native PDF Vector Clipping",
+    "circle(50% at 50% 50%)",
+    "polygon(6-vertex)",
+    "Workflow Chevron Progression"
+  ]
+}

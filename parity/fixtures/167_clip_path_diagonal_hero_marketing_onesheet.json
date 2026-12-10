@@ -1,0 +1,18 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_min_links": 1,
+  "expected_pdf_strings": [
+    "W n"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>VectorFlow — Enterprise Print Engine Brief</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\n.hero { background: linear-gradient(120deg, #0f172a, #1e40af); color: #ffffff; padding: 18pt 18pt 30pt 18pt; clip-path: polygon(0% 0%, 100% 0%, 100% 80%, 0% 100%); margin-bottom: 14pt; }\n.hero h1 { margin: 0 0 5pt 0; font-size: 16pt; }\n.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt; margin-bottom: 14pt; }\n.feat { border: 1px solid #cbd5e1; border-radius: 5pt; padding: 10pt; background: #f8fafc; }\n.feat h2 { margin: 0 0 4pt 0; font-size: 10pt; color: #1e3a8a; }\n.cta { background: #eff6ff; border: 1.5pt solid #2563eb; padding: 12pt 14pt; clip-path: inset(0pt round 6pt); display: flex; justify-content: space-between; align-items: center; }\n</style></head><body>\n<div class=\"hero\">\n  <h1>SUB-4ms DETERMINISTIC HTML-TO-PDF ENGINE</h1>\n  <div style=\"font-size:9pt;opacity:0.9;\">Zero Headless Browser · Zero Unsafe Rust · 480+ PDFs/sec Per Node</div>\n</div>\n<div class=\"grid\">\n  <div class=\"feat\"><h2>160× Faster Renders</h2><p style=\"margin:0;\">Eliminates browser cold starts and 200+ MB renderer processes in serverless and container workloads.</p></div>\n  <div class=\"feat\"><h2>ISO 32000 Security</h2><p style=\"margin:0;\">Built-in 128-bit password encryption, print/copy permission control, PDF/A-3b, and AcroForm widgets.</p></div>\n  <div class=\"feat\"><h2>Gotenberg Drop-In</h2><p style=\"margin:0;\">Speaks standard multipart HTTP conversion and PDF merge routes out of the box.</p></div>\n</div>\n<div class=\"cta\">\n  <div><strong>Ready to Benchmark on Your Invoices?</strong><div style=\"font-size:8.4pt;color:#475569;\">Download the open-source MIT release and parity harness.</div></div>\n  <div><a href=\"https://docs.example.org/benchmark\">docs.example.org/benchmark</a></div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "DETERMINISTIC HTML-TO-PDF ENGINE",
+    "160× Faster Renders",
+    "ISO 32000 Security",
+    "docs.example.org/benchmark"
+  ]
+}

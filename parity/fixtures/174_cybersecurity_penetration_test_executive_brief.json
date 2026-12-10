@@ -1,0 +1,17 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "expected_pdf_strings": [
+    "W n"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Penetration Test Executive Brief</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 8.8pt; color: #0f172a; margin: 0; }\n.hdr { background: #0f172a; color: #ffffff; padding: 12pt 14pt; border-radius: 4pt; display: flex; justify-content: space-between; margin-bottom: 10pt; }\n.hdr h1 { margin: 0; font-size: 13.5pt; }\n.sev-bar { display: flex; gap: 5pt; margin-bottom: 12pt; }\n.sev { flex: 1; padding: 8pt 10pt; color: #ffffff; font-weight: bold; text-align: center; clip-path: polygon(0% 0%, 92% 0%, 100% 50%, 92% 100%, 0% 100%, 6% 50%); }\ntable { width: 100%; border-collapse: collapse; margin-bottom: 10pt; }\nth { background: #1e293b; color: #ffffff; padding: 5pt 6pt; text-align: left; font-size: 8pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 5pt 6pt; font-size: 8.4pt; }\n.pill { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.6pt; font-weight: bold; }\n.med { background: #fef3c7; color: #92400e; }\n.low { background: #dbeafe; color: #1e40af; }\n.fix { background: #dcfce7; color: #166534; }\n</style></head><body>\n<div class=\"hdr\">\n  <div><h1>APPLICATION SECURITY &amp; PENETRATION TEST BRIEF</h1><div style=\"font-size:8.2pt;color:#cbd5e1;\">Engagement #PT-2026-089 · OWASP ASVS Level 2 · External &amp; API Scope</div></div>\n  <div style=\"text-align:right;font-size:8.2pt;\">Retest: Verified<br>Critical/High: 0</div>\n</div>\n<div class=\"sev-bar\">\n  <div class=\"sev\" style=\"background:#b91c1c;\">CRITICAL: 0</div>\n  <div class=\"sev\" style=\"background:#ea580c;\">HIGH: 0</div>\n  <div class=\"sev\" style=\"background:#d97706;\">MEDIUM: 2</div>\n  <div class=\"sev\" style=\"background:#2563eb;\">LOW: 3</div>\n  <div class=\"sev\" style=\"background:#15803d;\">PASSED: 48</div>\n</div>\n<table>\n  <thead><tr><th>ID</th><th>Finding Summary</th><th>CVSS 3.1</th><th>Severity</th><th>Status</th></tr></thead>\n  <tbody>\n    <tr><td>PT-01</td><td>Multipart upload header missing strict size cap on legacy route</td><td>5.3</td><td><span class=\"pill med\">MEDIUM</span></td><td><span class=\"pill fix\">REMEDIATED</span></td></tr>\n    <tr><td>PT-02</td><td>Rate-limit burst window relaxed on unauthenticated health probe</td><td>4.8</td><td><span class=\"pill med\">MEDIUM</span></td><td><span class=\"pill fix\">REMEDIATED</span></td></tr>\n    <tr><td>PT-03</td><td>Verbose server banner header exposed minor patch version</td><td>2.6</td><td><span class=\"pill low\">LOW</span></td><td><span class=\"pill fix\">REMEDIATED</span></td></tr>\n  </tbody>\n</table>\n<p style=\"font-size:8.4pt;color:#334155;\"><strong>Executive Attestation:</strong> Zero critical or high vulnerabilities remained open after independent verification retesting on 2026-12-08. Memory-safety static guarantees (<code>#![forbid(unsafe_code)]</code>) eliminated buffer overflow and RCE classes.</p>\n</body></html>",
+  "expected_text_snippets": [
+    "PENETRATION TEST BRIEF",
+    "CRITICAL: 0",
+    "REMEDIATED",
+    "Executive Attestation"
+  ]
+}
