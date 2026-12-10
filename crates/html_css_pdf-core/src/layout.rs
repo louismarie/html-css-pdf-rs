@@ -2906,6 +2906,8 @@ pub struct LayoutEngine<'a> {
     parent_content_h: Option<f64>,
     /// `true` while laying out children inside a `writing-mode: vertical-*` local coordinate frame.
     in_vertical: bool,
+    /// `true` while laying out children inside a CSS multi-column container segment.
+    in_multicol: bool,
     /// Optional parent grid track context for CSS Grid Level 2 `subgrid`.
     subgrid_ctx: Option<SubgridContext>,
 }
@@ -2976,6 +2978,7 @@ impl<'a> LayoutEngine<'a> {
             uncleared_float_r: 0.0,
             parent_content_h: None,
             in_vertical: false,
+            in_multicol: false,
             subgrid_ctx: None,
         }
     }
@@ -5165,7 +5168,7 @@ impl<'a> LayoutEngine<'a> {
             restore_page(self, flow, switched_page);
             return;
         }
-        if s.break_before {
+        if s.break_before || (self.in_multicol && s.break_before_column) {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
         }
@@ -5244,7 +5247,7 @@ impl<'a> LayoutEngine<'a> {
 
         let is_cb =
             s.position != Position::Static || !s.transform.is_empty() || node == self.doc.body;
-        let keep = s.break_inside_avoid;
+        let keep = s.break_inside_avoid || (self.in_multicol && s.break_inside_avoid_column);
         let avoid_after = s.break_after_avoid && !flow.sub_flow && !is_root;
         let deco = self.new_deco(box_x, box_w, &s, is_cb, is_root);
         self.emit_string_set(node, &s, flow);
@@ -5370,8 +5373,10 @@ impl<'a> LayoutEngine<'a> {
             self.layout_flex(node, &s, content_x, content_w, flow);
         } else if s.display == Display::Grid {
             self.layout_grid(node, &s, content_x, content_w, flow);
-        } else if s.column_count.is_some_and(|n| n >= 2) {
-            self.layout_multicolumn(node, &s, content_x, content_w, flow);
+        } else if let Some((ncols, col_w, gap)) = Self::resolve_multicol_geometry(&s, content_w) {
+            self.layout_multicolumn(
+                node, &s, content_x, content_w, ncols, col_w, gap, explicit_h, flow,
+            );
         } else {
             self.layout_children(node, content_x, content_w, flow);
         }
@@ -5439,7 +5444,7 @@ impl<'a> LayoutEngine<'a> {
             flow.slices.push(Slice::AvoidBreakAfterEnd);
         }
         flow.add_margin(mb);
-        if s.break_after {
+        if s.break_after || (self.in_multicol && s.break_after_column) {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
         }
@@ -5478,7 +5483,7 @@ impl<'a> LayoutEngine<'a> {
         flow: &mut Flow,
         forced: Forced,
     ) {
-        if s.break_before {
+        if s.break_before || (self.in_multicol && s.break_before_column) {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
         }
@@ -5638,7 +5643,7 @@ impl<'a> LayoutEngine<'a> {
         flow.add_margin(mt);
         flow.content(box_h, items, None);
         flow.add_margin(mb);
-        if s.break_after {
+        if s.break_after || (self.in_multicol && s.break_after_column) {
             flow.drop_margins();
             flow.slices.push(Slice::Forced);
         }
@@ -7189,22 +7194,51 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
+    /// CSS Multi-Column Layout Module Level 1 §3.4 pseudo-algorithm resolving
+    /// `(used_column_count, used_column_width, used_column_gap)` from `column-count`,
+    /// `column-width`, and `column-gap`. Returns `None` when the container resolves to <= 1 column.
+    fn resolve_multicol_geometry(s: &ComputedStyle, avail_w: f64) -> Option<(usize, f64, f64)> {
+        if s.column_count.is_none() && s.column_width.is_none() {
+            return None;
+        }
+        let gap = if s.column_gap_specified {
+            s.column_gap
+        } else {
+            s.font_size
+        };
+        let ncols = match (s.column_count, s.column_width) {
+            (Some(cnt), None) => cnt.clamp(1, 12),
+            (None, Some(cw)) => {
+                let denom = (cw + gap).max(1.0);
+                (((avail_w + gap) / denom).floor() as usize).clamp(1, 12)
+            }
+            (Some(cnt), Some(cw)) => {
+                let denom = (cw + gap).max(1.0);
+                let by_w = (((avail_w + gap) / denom).floor() as usize).max(1);
+                cnt.min(by_w).clamp(1, 12)
+            }
+            (None, None) => return None,
+        };
+        if ncols < 2 {
+            return None;
+        }
+        let col_w = ((avail_w - gap * (ncols - 1) as f64) / ncols as f64).max(1.0);
+        Some((ncols, col_w, gap))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn layout_multicolumn(
         &mut self,
         node: NodeId,
         s: &ComputedStyle,
         x: f64,
         w: f64,
+        ncols: usize,
+        col_w: f64,
+        gap: f64,
+        explicit_h: Option<f64>,
         flow: &mut Flow,
     ) {
-        let ncols = s.column_count.unwrap_or(1).clamp(2, 12);
-        let gap = if s.column_gap_specified {
-            s.column_gap
-        } else {
-            s.font_size
-        };
-        let col_w = ((w - gap * (ncols - 1) as f64) / ncols as f64).max(1.0);
-
         // Partition children into normal multi-column segments and `column-span: all` blocks.
         let kids: Vec<NodeId> = self.doc.children(node).to_vec();
         let mut segment: Vec<NodeId> = Vec::new();
@@ -7220,7 +7254,9 @@ impl<'a> LayoutEngine<'a> {
             if is_span_all {
                 if !segment.is_empty() {
                     let seg = std::mem::take(&mut segment);
-                    self.layout_multicolumn_segment(node, &seg, s, x, col_w, gap, ncols, flow);
+                    self.layout_multicolumn_segment(
+                        node, &seg, s, x, col_w, gap, ncols, explicit_h, flow,
+                    );
                 }
                 self.layout_block(c, x, w, flow, Forced::default());
             } else {
@@ -7228,7 +7264,9 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         if !segment.is_empty() {
-            self.layout_multicolumn_segment(node, &segment, s, x, col_w, gap, ncols, flow);
+            self.layout_multicolumn_segment(
+                node, &segment, s, x, col_w, gap, ncols, explicit_h, flow,
+            );
         }
     }
 
@@ -7242,10 +7280,12 @@ impl<'a> LayoutEngine<'a> {
         col_w: f64,
         gap: f64,
         ncols: usize,
+        explicit_h: Option<f64>,
         flow: &mut Flow,
     ) {
         let mut sub = Flow::default();
         let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
+        let saved_in_multicol = std::mem::replace(&mut self.in_multicol, true);
         let mut run: Vec<NodeId> = Vec::new();
         for &c in children {
             if self.is_block_level(c) {
@@ -7260,13 +7300,27 @@ impl<'a> LayoutEngine<'a> {
         if !run.is_empty() {
             self.layout_inline_run(parent, &run, 0.0, col_w, &mut sub);
         }
+        self.in_multicol = saved_in_multicol;
         self.rel_dy = saved_rel_dy;
         sub.flush();
         if sub.slices.is_empty() {
             return;
         }
 
-        // Measure total single-column height and minimum unbreakable slice height.
+        let has_forced_col_break = sub.slices.iter().any(|sl| matches!(sl, Slice::Forced));
+        let max_page_h = self.page_h.max(100.0);
+
+        // Measure total single-column height (ignoring forced column breaks when estimating total)
+        // and minimum unbreakable slice height.
+        let unforced_slices: Vec<Slice> = if has_forced_col_break {
+            sub.slices
+                .iter()
+                .filter(|sl| !matches!(sl, Slice::Forced))
+                .cloned()
+                .collect()
+        } else {
+            sub.slices.clone()
+        };
         let flat = Pager::new(
             f64::INFINITY,
             &self.decos,
@@ -7274,7 +7328,7 @@ impl<'a> LayoutEngine<'a> {
             &self.footers,
             &[],
         )
-        .run(&sub.slices);
+        .run(&unforced_slices);
         let total_h = flat.end_y;
         if total_h <= 1e-6 {
             return;
@@ -7288,28 +7342,38 @@ impl<'a> LayoutEngine<'a> {
             })
             .fold(0.0f64, f64::max);
 
-        // Find the smallest balanced column height fitting into `<= ncols` columns.
-        let mut lo = (total_h / ncols as f64).max(max_slice_h).max(1.0);
-        let mut hi = total_h.max(lo);
-        let test_lo =
-            Pager::new(lo, &self.decos, &self.headers, &self.footers, &[]).run(&sub.slices);
-        let balanced_h = if test_lo.pages.len() <= ncols {
-            lo
+        // Resolve target column height:
+        // - `column-fill: auto` with an explicit container height fills sequentially up to `eh`.
+        // - Otherwise (`column-fill: balance`), binary-search the smallest height fitting `<= ncols`.
+        let balanced_h = if let Some(eh) = explicit_h.filter(|&h| s.column_fill_auto && h > 1.0) {
+            eh
         } else {
-            for _ in 0..14 {
-                let mid = (lo + hi) * 0.5;
-                let res = Pager::new(mid, &self.decos, &self.headers, &self.footers, &[])
-                    .run(&sub.slices);
-                if res.pages.len() <= ncols {
-                    hi = mid;
-                } else {
-                    lo = mid;
+            let mut lo = if has_forced_col_break {
+                max_slice_h.max(1.0)
+            } else {
+                (total_h / ncols as f64).max(max_slice_h).max(1.0)
+            };
+            let mut hi = total_h.max(lo);
+            let test_lo =
+                Pager::new(lo, &self.decos, &self.headers, &self.footers, &[]).run(&sub.slices);
+            if test_lo.pages.len() <= ncols {
+                lo
+            } else {
+                for _ in 0..16 {
+                    let mid = (lo + hi) * 0.5;
+                    let res = Pager::new(mid, &self.decos, &self.headers, &self.footers, &[])
+                        .run(&sub.slices);
+                    if res.pages.len() <= ncols {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
                 }
+                hi
             }
-            hi
         };
 
-        let max_page_h = self.page_h.max(100.0);
+        let is_rtl = s.direction == Direction::Rtl;
         if balanced_h <= max_page_h - EPS {
             let cols = Pager::new(balanced_h, &self.decos, &self.headers, &self.footers, &[])
                 .run(&sub.slices)
@@ -7317,7 +7381,8 @@ impl<'a> LayoutEngine<'a> {
             let used_cols = cols.len().min(ncols);
             let mut combined: Vec<Item> = Vec::new();
             for (ci, col_items) in cols.into_iter().take(ncols).enumerate() {
-                let dx = x + ci as f64 * (col_w + gap);
+                let visual_ci = if is_rtl { ncols - 1 - ci } else { ci };
+                let dx = x + visual_ci as f64 * (col_w + gap);
                 for mut it in col_items {
                     it.translate(dx, 0.0);
                     combined.push(it);
@@ -7325,7 +7390,11 @@ impl<'a> LayoutEngine<'a> {
             }
             if used_cols >= 2 {
                 for ci in 0..(used_cols - 1) {
-                    let rx = x + (ci + 1) as f64 * col_w + ci as f64 * gap + gap * 0.5;
+                    let visual_gap_idx = if is_rtl { ncols - 2 - ci } else { ci };
+                    let rx = x
+                        + (visual_gap_idx + 1) as f64 * col_w
+                        + visual_gap_idx as f64 * gap
+                        + gap * 0.5;
                     Self::emit_column_rule(
                         &mut combined,
                         rx,
@@ -7349,7 +7418,8 @@ impl<'a> LayoutEngine<'a> {
                 let used_cols = slice_cols.len();
                 let mut combined: Vec<Item> = Vec::new();
                 for (ci, col_items) in slice_cols.iter().enumerate() {
-                    let dx = x + ci as f64 * (col_w + gap);
+                    let visual_ci = if is_rtl { ncols - 1 - ci } else { ci };
+                    let dx = x + visual_ci as f64 * (col_w + gap);
                     for it in col_items {
                         let mut it = it.clone();
                         it.translate(dx, 0.0);
@@ -7378,7 +7448,11 @@ impl<'a> LayoutEngine<'a> {
                 };
                 if used_cols >= 2 {
                     for ci in 0..(used_cols - 1) {
-                        let rx = x + (ci + 1) as f64 * col_w + ci as f64 * gap + gap * 0.5;
+                        let visual_gap_idx = if is_rtl { ncols - 2 - ci } else { ci };
+                        let rx = x
+                            + (visual_gap_idx + 1) as f64 * col_w
+                            + visual_gap_idx as f64 * gap
+                            + gap * 0.5;
                         Self::emit_column_rule(
                             &mut combined,
                             rx,

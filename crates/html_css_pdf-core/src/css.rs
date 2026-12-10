@@ -1270,6 +1270,8 @@ fn is_supported_property(prop: &str) -> bool {
             | "grid-area"
             | "columns"
             | "column-count"
+            | "column-width"
+            | "column-fill"
             | "column-rule"
             | "column-rule-width"
             | "column-rule-style"

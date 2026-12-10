@@ -1,0 +1,24 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "expected_attachments": 1,
+  "attachments": [
+    {
+      "filename": "soc2-evidence.json",
+      "mime_type": "application/json",
+      "description": "SOC 2 Type II Control Test Evidence Summary",
+      "relationship": "Supplement",
+      "content_utf8": "{\"audit_id\":\"SOC2-2026-EU-09\",\"controls_tested\":64,\"exceptions\":0,\"opinion\":\"Unqualified\"}\n"
+    }
+  ],
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>SOC 2 Type II Attestation Certificate</title><style>\n@page { size: A4; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\n.frame { border: 2pt solid #1e3a8a; border-radius: 6pt; padding: 18pt; }\n.top { text-align: center; border-bottom: 1.5pt solid #cbd5e1; padding-bottom: 12pt; margin-bottom: 14pt; }\n.kicker { font-size: 8pt; letter-spacing: 1.5pt; color: #1d4ed8; font-weight: 700; text-transform: uppercase; }\n.top h1 { margin: 5pt 0 4pt 0; font-size: 18pt; color: #0f172a; }\n.badge { display: inline-block; background: #dcfce7; color: #166534; font-weight: 700; padding: 3pt 9pt; border-radius: 12pt; font-size: 8.2pt; margin-top: 4pt; }\ntable { width: 100%; border-collapse: collapse; margin: 12pt 0; font-size: 8.5pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 6pt 8pt; text-align: left; }\nth { background: #f1f5f9; color: #1e3a8a; }\n.pass { color: #15803d; font-weight: 700; }\n.sig { display: flex; justify-content: space-between; margin-top: 16pt; padding-top: 10pt; border-top: 1pt solid #cbd5e1; font-size: 8.4pt; }\n</style></head><body>\n<div class=\"frame\">\n  <div class=\"top\">\n    <div class=\"kicker\">Independent Service Auditor's Attestation · Archival PDF/A-3b</div>\n    <h1>SOC 2 TYPE II COMPLIANCE CERTIFICATE</h1>\n    <div>Certificate ID: SOC2-2026-EU-09 · Observation Period: Jan 1, 2026 – Dec 31, 2026</div>\n    <span class=\"badge\">UNQUALIFIED OPINION · 0 EXCEPTIONS</span>\n  </div>\n  <p>We have examined the Trust Services Criteria controls of <strong>Aurora Document Cloud SAS</strong> covering Security, Availability, Processing Integrity, and Confidentiality across its pure-Rust PDF rendering clusters.</p>\n  <table>\n    <thead><tr><th>Trust Services Category</th><th>Controls Tested</th><th>Exceptions</th><th>Result</th></tr></thead>\n    <tbody>\n      <tr><td>CC6 · Logical &amp; Physical Access Controls</td><td>22</td><td>0</td><td class=\"pass\">Effective</td></tr>\n      <tr><td>CC7 · System Operations &amp; Telemetry</td><td>16</td><td>0</td><td class=\"pass\">Effective</td></tr>\n      <tr><td>A1 · Availability &amp; Redundancy</td><td>12</td><td>0</td><td class=\"pass\">Effective</td></tr>\n      <tr><td>PI1 · Deterministic Processing Integrity</td><td>14</td><td>0</td><td class=\"pass\">Effective</td></tr>\n    </tbody>\n  </table>\n  <p style=\"font-size:8.2pt;color:#475569;\">Machine-readable evidence summary is embedded as an associated PDF/A-3b attachment (<code>soc2-evidence.json</code>, <code>/AFRelationship /Supplement</code>).</p>\n  <div class=\"sig\">\n    <div><strong>Lead Auditor:</strong> Claire Moreau, CPA/CISA</div>\n    <div><strong>Audit Firm:</strong> Continental Assurance LLP</div>\n    <div><strong>Issued:</strong> 2026-12-10</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "SOC 2 TYPE II COMPLIANCE CERTIFICATE",
+    "UNQUALIFIED OPINION",
+    "soc2-evidence.json"
+  ]
+}

@@ -18,6 +18,7 @@ pub mod facturx;
 pub mod fonts;
 pub mod images;
 pub mod layout;
+pub mod markdown;
 pub mod merge;
 pub mod metrics_data;
 pub mod pdf;
@@ -25,6 +26,7 @@ pub mod resources;
 pub mod style;
 pub mod svg;
 pub mod ttf;
+pub mod validate_pdfa;
 pub mod values;
 
 use std::collections::BTreeMap;
@@ -41,13 +43,20 @@ pub use crate::facturx::{
 };
 use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
-pub use crate::merge::merge_pdfs;
+pub use crate::markdown::{
+    apply_gotenberg_markdown_template, markdown_to_html, render_markdown_to_pdf,
+    render_markdown_to_pdf_with_cache, wrap_markdown_html_document,
+};
+pub use crate::merge::{merge_pdfs, parse_page_ranges, split_pdf, split_pdf_intervals};
 use crate::pdf::PageGeometry;
 pub use crate::pdf::{Attachment, PdfInfo, PdfMetadata};
 pub use crate::resources::FileAccess;
 use crate::resources::ResourceLoader;
 pub use crate::ttf::FontCache;
 use crate::ttf::FontRegistry;
+pub use crate::validate_pdfa::{
+    validate_pdfa3, validate_pdfa3_strict, PdfA3ValidationReport, PdfACheck,
+};
 use crate::values::{parse_color, parse_length, split_components, Color, Len};
 
 #[derive(Debug, Error)]
@@ -1466,6 +1475,53 @@ pub fn merge_pdfs_with_encryption(
         art.bytes = encrypt::encrypt_pdf_bytes(&art.bytes, enc)?;
     }
     Ok(art)
+}
+
+/// Extract selected 1-based page ranges (e.g. `"1-2,4"`) from a PDF and optionally apply
+/// ISO 32000-1 PDF encryption.
+pub fn split_pdf_with_encryption(
+    pdf_bytes: &[u8],
+    ranges: &str,
+    encryption: Option<&PdfEncryption>,
+) -> Result<PdfArtifact, RenderError> {
+    let mut art = split_pdf(pdf_bytes, ranges)?;
+    if let Some(enc) = encryption {
+        art.bytes = encrypt::encrypt_pdf_bytes(&art.bytes, enc)?;
+    }
+    Ok(art)
+}
+
+/// Encrypt any valid unencrypted PDF 1.4–1.7 document using ISO 32000-1 128-bit RC4
+/// (supports both classic `xref` tables and PDF 1.5+ `/XRef` streams).
+pub fn encrypt_pdf_document(
+    pdf_bytes: &[u8],
+    encryption: &PdfEncryption,
+) -> Result<PdfArtifact, RenderError> {
+    let encrypted = match encrypt::encrypt_pdf_bytes(pdf_bytes, encryption) {
+        Ok(bytes) => bytes,
+        Err(first_err) => {
+            // Fall back to AST normalization for PDF 1.5+ `/XRef` stream documents,
+            // while still rejecting already-encrypted or non-PDF buffers.
+            if first_err.to_string().contains("already encrypted") {
+                return Err(first_err);
+            }
+            let normalized = merge_pdfs(&[pdf_bytes]).map_err(|_| first_err)?;
+            encrypt::encrypt_pdf_bytes(&normalized.bytes, encryption)?
+        }
+    };
+    let info = inspect_pdf(&encrypted)?;
+    let (page_width_pt, page_height_pt) = info
+        .media_boxes
+        .first()
+        .map_or((595.28, 841.89), |mb| (mb[2] - mb[0], mb[3] - mb[1]));
+    Ok(PdfArtifact {
+        bytes: encrypted,
+        page_count: info.page_count,
+        page_width_pt,
+        page_height_pt,
+        extracted_text: String::new(),
+        vector_op_count: info.vector_op_count,
+    })
 }
 
 /// Inspect a raw PDF byte slice and return its structural [`PdfInfo`].
@@ -4313,5 +4369,161 @@ Line two</textarea>
             (ya - yb).abs() < 1.0,
             "subgrid footers must align on same Y: ya={ya}, yb={yb}"
         );
+    }
+
+    #[test]
+    fn pass13_multicolumn_width_shorthand_column_breaks_rtl_and_fill_auto() {
+        assert!(css::supports_applies("(column-count: 3)"));
+        assert!(css::supports_applies("(column-width: 160px)"));
+        assert!(css::supports_applies("(columns: 160px 3)"));
+        assert!(css::supports_applies("(column-fill: auto)"));
+        assert!(css::supports_applies("(column-span: all)"));
+
+        // 1. `columns: 140pt` auto-computes 3 columns on a 500pt content area + `column-span: all` + `break-before: column` + `break-inside: avoid-column`
+        let html = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+        @page { size: A4; margin: 16mm; }
+        body { margin: 0; font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; line-height: 1.4; }
+        .mag { columns: 140pt 3; column-gap: 14pt; column-rule: 1pt solid #94a3b8; }
+        .banner { column-span: all; background: #0f172a; color: #fff; padding: 8pt 12pt; margin-bottom: 10pt; font-size: 13pt; font-weight: 700; }
+        .card { break-inside: avoid-column; border: 1pt solid #cbd5e1; padding: 6pt; margin-bottom: 8pt; }
+        .col2 { break-before: column; }
+        .rtl-mc { direction: rtl; column-count: 2; column-gap: 16pt; column-rule: 1pt dashed #475569; margin-top: 12pt; }
+        .auto-mc { column-count: 2; column-fill: auto; height: 60pt; column-gap: 12pt; margin-top: 12pt; }
+        </style></head><body>
+        <div class="mag">
+          <div class="banner">PASS13_MAGAZINE_BANNER</div>
+          <div class="card">COL_ONE_CARD_ALPHA with multi-line copy for column one layout check.</div>
+          <div class="card col2">COL_TWO_FORCED_START forced into column two by break-before: column.</div>
+          <div class="card">COL_THREE_CARD_GAMMA flowing smoothly into the next column.</div>
+        </div>
+        <div class="rtl-mc">
+          <p>RTL_FIRST_COL</p>
+          <p>RTL_SECOND_COL</p>
+        </div>
+        <div class="auto-mc">
+          <p>AUTO_FILL_LINE_1</p>
+          <p>AUTO_FILL_LINE_2</p>
+          <p>AUTO_FILL_LINE_3</p>
+        </div>
+        </body></html>"#;
+
+        let art = must_render(html, &RenderOptions::default());
+        assert_eq!(art.page_count, 1);
+        assert!(art.extracted_text.contains("PASS13_MAGAZINE_BANNER"));
+        assert!(art.extracted_text.contains("COL_ONE_CARD_ALPHA"));
+        assert!(art.extracted_text.contains("COL_TWO_FORCED_START"));
+        assert!(art.extracted_text.contains("COL_THREE_CARD_GAMMA"));
+
+        // Verify COL_TWO_FORCED_START has strictly greater X than COL_ONE_CARD_ALPHA
+        let doc = dom::parse(html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let styles = style::compute_all(&doc, &sheet);
+        let fonts = FontRegistry::system_default();
+        let mut engine = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let slices = engine.layout_root(500.0);
+        let paged = engine.paginate(&slices, 750.0);
+        let find_x = |needle: &str| -> Option<f64> {
+            paged.pages.iter().flatten().find_map(|it| match it {
+                Item::Text { x, text, .. } if text.contains(needle) => Some(*x),
+                _ => None,
+            })
+        };
+        let x1 = find_x("COL_ONE_CARD_ALPHA").expect("x1");
+        let x2 = find_x("COL_TWO_FORCED_START").expect("x2");
+        assert!(
+            x2 > x1 + 100.0,
+            "break-before: column must move COL_TWO_FORCED_START to next column (x1={x1}, x2={x2})"
+        );
+    }
+
+    #[test]
+    fn pass13_split_pdf_ranges_intervals_and_encryption() {
+        let html = r#"<!doctype html><html><head><style>
+        @page { size: A4; margin: 16mm; }
+        .pg { page-break-after: always; }
+        </style></head><body>
+        <div class="pg"><h1>Section 1</h1><p>SPLIT_P1</p></div>
+        <div class="pg"><h1>Section 2</h1><p>SPLIT_P2</p></div>
+        <div class="pg"><h1>Section 3</h1><p>SPLIT_P3</p></div>
+        <div><h1>Section 4</h1><p>SPLIT_P4</p></div>
+        </body></html>"#;
+        let full = must_render(html, &RenderOptions::default());
+        assert_eq!(full.page_count, 4);
+
+        assert_eq!(parse_page_ranges("1-2,4", 4).expect("1-2,4"), vec![1, 2, 4]);
+        assert_eq!(parse_page_ranges("3-", 4).expect("3-"), vec![3, 4]);
+        assert_eq!(parse_page_ranges("-2", 4).expect("-2"), vec![1, 2]);
+        assert_eq!(parse_page_ranges("all", 4).expect("all"), vec![1, 2, 3, 4]);
+        assert!(parse_page_ranges("0-2", 4).is_err());
+        assert!(parse_page_ranges("3-2", 4).is_err());
+        assert!(parse_page_ranges("5", 4).is_err());
+        assert!(parse_page_ranges("", 4).is_err());
+
+        let s1 = split_pdf(&full.bytes, "1-2,4").expect("split 1-2,4");
+        let s2 = split_pdf(&full.bytes, "1-2,4").expect("split 1-2,4 deterministic");
+        assert_eq!(s1.bytes, s2.bytes);
+        assert_eq!(s1.page_count, 3);
+        let info = inspect_pdf(&s1.bytes).expect("inspect split");
+        assert_eq!(info.page_count, 3);
+        assert!(info.has_outlines);
+
+        let chunks = split_pdf_intervals(&full.bytes, 2).expect("intervals 2");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].page_count, 2);
+        assert_eq!(chunks[1].page_count, 2);
+
+        let enc = PdfEncryption {
+            user_password: "split-pw".to_string(),
+            owner_password: Some("owner-pw".to_string()),
+            allow_print: true,
+            allow_copy: false,
+        };
+        let enc_art = encrypt_pdf_document(&s1.bytes, &enc).expect("encrypt_pdf_document");
+        assert_eq!(enc_art.page_count, 3);
+        assert!(inspect_pdf(&enc_art.bytes).expect("enc info").is_encrypted);
+        assert!(encrypt_pdf_document(&enc_art.bytes, &enc).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_validate_pdfa3_split_and_markdown_never_panic(
+            raw in prop::collection::vec(any::<u8>(), 0..512),
+            range_str in ".{0,32}",
+            md_src in ".{0,256}",
+        ) {
+            let rep = validate_pdfa3(&raw);
+            if raw.len() < 32 {
+                prop_assert!(!rep.valid);
+            }
+            let _ = parse_page_ranges(&range_str, 5);
+            let _ = split_pdf(&raw, "1");
+            let html = markdown_to_html(&md_src);
+            prop_assert!(!html.contains("javascript:alert"));
+        }
+
+        #[test]
+        fn proptest_multicolumn_combinations_never_panic(
+            cols in 1usize..=6,
+            col_w_pt in 40u32..=220,
+            gap_pt in 0u32..=24,
+            fill_auto in proptest::bool::ANY,
+            rtl in proptest::bool::ANY,
+        ) {
+            let dir = if rtl { "rtl" } else { "ltr" };
+            let fill = if fill_auto { "auto" } else { "balance" };
+            let html = format!(
+                "<!doctype html><html><head><style>\
+                 .mc {{ columns: {col_w_pt}pt {cols}; column-gap: {gap_pt}pt; column-rule: 1pt solid #64748b; column-fill: {fill}; direction: {dir}; }}\
+                 .sp {{ column-span: all; font-weight: 700; }}\
+                 .b {{ break-inside: avoid-column; margin-bottom: 4pt; }}\
+                 </style></head><body>\
+                 <div class=\"mc\"><div class=\"sp\">Head</div>\
+                 <div class=\"b\">Alpha beta gamma delta epsilon.</div>\
+                 <div class=\"b\" style=\"break-before: column\">Zeta eta theta iota kappa.</div>\
+                 <div class=\"b\">Lambda mu nu xi omicron pi.</div></div></body></html>"
+            );
+            let art = render_html_to_pdf(&html, &RenderOptions::default());
+            prop_assert!(art.is_ok());
+        }
     }
 }

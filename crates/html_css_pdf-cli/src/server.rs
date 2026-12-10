@@ -7,8 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use html_css_pdf_core::{
-    merge_pdfs_with_encryption, render_html_to_pdf_with_cache, FacturXConfig, FacturXProfile,
-    FileAccess, FontCache, PdfEncryption, RenderOptions,
+    apply_gotenberg_markdown_template, encrypt_pdf_document, markdown_to_html,
+    merge_pdfs_with_encryption, render_html_to_pdf_with_cache, split_pdf_with_encryption,
+    wrap_markdown_html_document, FacturXConfig, FacturXProfile, FileAccess, FontCache,
+    PdfEncryption, RenderOptions,
 };
 
 /// Maximum accepted HTTP request body size (64 MiB).
@@ -319,7 +321,12 @@ fn handle_connection(mut stream: TcpStream, cache: &FontCache) -> io::Result<()>
             }
         }
         ("POST", "/forms/chromium/convert/html") => handle_gotenberg_html(&mut stream, &req, cache),
+        ("POST", "/forms/chromium/convert/markdown") => {
+            handle_gotenberg_markdown(&mut stream, &req, cache)
+        }
         ("POST", "/forms/pdfengines/merge") => handle_gotenberg_merge(&mut stream, &req),
+        ("POST", "/forms/pdfengines/split") => handle_gotenberg_split(&mut stream, &req),
+        ("POST", "/forms/pdfengines/encrypt") => handle_gotenberg_encrypt(&mut stream, &req),
         _ => write_json_error(&mut stream, "404 Not Found", "route not found"),
     }
 }
@@ -566,6 +573,492 @@ fn handle_gotenberg_merge(stream: &mut TcpStream, req: &HttpRequest) -> io::Resu
                 "200 OK",
                 "application/pdf",
                 &[
+                    ("X-Render-Time-Ms", ms),
+                    ("X-Page-Count", art.page_count.to_string()),
+                ],
+                &art.bytes,
+            )
+        }
+        Err(e) => write_json_error(stream, "400 Bad Request", &e.to_string()),
+    }
+}
+
+fn handle_gotenberg_split(stream: &mut TcpStream, req: &HttpRequest) -> io::Result<()> {
+    let ct = req
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let Some(boundary) = extract_boundary(ct) else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "expected multipart/form-data Content-Type with boundary",
+        );
+    };
+
+    let parts = match parse_multipart(&req.body, &boundary) {
+        Ok(p) => p,
+        Err(msg) => return write_json_error(stream, "400 Bad Request", msg),
+    };
+
+    let mut pdf_bytes: Option<Vec<u8>> = None;
+    let mut ranges: Option<String> = None;
+    let mut split_mode: Option<String> = None;
+    let mut user_password: Option<String> = None;
+    let mut owner_password: Option<String> = None;
+    let mut no_print = false;
+    let mut no_copy = false;
+
+    for part in parts {
+        let is_file_part = part.filename.is_some() || part.name == "files";
+        if is_file_part {
+            if !part.body.is_empty() && pdf_bytes.is_none() {
+                pdf_bytes = Some(part.body);
+            }
+            continue;
+        }
+        let val = String::from_utf8_lossy(&part.body).trim().to_string();
+        match part.name.as_str() {
+            "ranges" | "splitSpan" if !val.is_empty() => ranges = Some(val),
+            "splitMode" if !val.is_empty() => split_mode = Some(val.to_ascii_lowercase()),
+            "userPassword" if !val.is_empty() => user_password = Some(val),
+            "ownerPassword" if !val.is_empty() => owner_password = Some(val),
+            "noPrint" => no_print = parse_gotenberg_bool(&val),
+            "noCopy" => no_copy = parse_gotenberg_bool(&val),
+            _ => {}
+        }
+    }
+
+    let Some(pdf_bytes) = pdf_bytes else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "multipart payload missing PDF file to split",
+        );
+    };
+    let Some(span) = ranges else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "missing 'ranges' or 'splitSpan' form field",
+        );
+    };
+
+    let effective_ranges = if split_mode.as_deref() == Some("intervals") {
+        // In intervals mode with a numeric span N, extract the first N pages as a single PDF
+        // when returning application/pdf directly.
+        match span.parse::<usize>() {
+            Ok(n) if n >= 1 => format!("1-{n}"),
+            _ => {
+                return write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    "invalid numeric 'splitSpan' for splitMode=intervals",
+                );
+            }
+        }
+    } else {
+        span
+    };
+
+    let enc = if user_password.is_some() || owner_password.is_some() || no_print || no_copy {
+        Some(PdfEncryption {
+            user_password: user_password.unwrap_or_default(),
+            owner_password,
+            allow_print: !no_print,
+            allow_copy: !no_copy,
+        })
+    } else {
+        None
+    };
+
+    let t0 = Instant::now();
+    match split_pdf_with_encryption(&pdf_bytes, &effective_ranges, enc.as_ref()) {
+        Ok(art) => {
+            let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
+            write_response(
+                stream,
+                "200 OK",
+                "application/pdf",
+                &[
+                    (
+                        "Content-Disposition",
+                        "inline; filename=\"split.pdf\"".to_string(),
+                    ),
+                    ("X-Render-Time-Ms", ms),
+                    ("X-Page-Count", art.page_count.to_string()),
+                ],
+                &art.bytes,
+            )
+        }
+        Err(e) => write_json_error(stream, "400 Bad Request", &e.to_string()),
+    }
+}
+
+fn handle_gotenberg_encrypt(stream: &mut TcpStream, req: &HttpRequest) -> io::Result<()> {
+    let ct = req
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let Some(boundary) = extract_boundary(ct) else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "expected multipart/form-data Content-Type with boundary",
+        );
+    };
+
+    let parts = match parse_multipart(&req.body, &boundary) {
+        Ok(p) => p,
+        Err(msg) => return write_json_error(stream, "400 Bad Request", msg),
+    };
+
+    let mut pdf_bytes: Option<Vec<u8>> = None;
+    let mut user_password: Option<String> = None;
+    let mut owner_password: Option<String> = None;
+    let mut no_print = false;
+    let mut no_copy = false;
+
+    for part in parts {
+        let is_file_part = part.filename.is_some() || part.name == "files";
+        if is_file_part {
+            if !part.body.is_empty() && pdf_bytes.is_none() {
+                pdf_bytes = Some(part.body);
+            }
+            continue;
+        }
+        let val = String::from_utf8_lossy(&part.body).trim().to_string();
+        match part.name.as_str() {
+            "userPassword" | "pdfPassword" if !val.is_empty() => user_password = Some(val),
+            "ownerPassword" if !val.is_empty() => owner_password = Some(val),
+            "noPrint" => no_print = parse_gotenberg_bool(&val),
+            "noCopy" => no_copy = parse_gotenberg_bool(&val),
+            "allowPrint" => no_print = !parse_gotenberg_bool(&val),
+            "allowCopy" => no_copy = !parse_gotenberg_bool(&val),
+            _ => {}
+        }
+    }
+
+    let Some(pdf_bytes) = pdf_bytes else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "multipart payload missing PDF file to encrypt",
+        );
+    };
+    if user_password.is_none() && owner_password.is_none() && !no_print && !no_copy {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "encrypt requires at least one of userPassword, ownerPassword, noPrint, or noCopy",
+        );
+    }
+
+    let enc = PdfEncryption {
+        user_password: user_password.unwrap_or_default(),
+        owner_password,
+        allow_print: !no_print,
+        allow_copy: !no_copy,
+    };
+
+    let t0 = Instant::now();
+    match encrypt_pdf_document(&pdf_bytes, &enc) {
+        Ok(art) => {
+            let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
+            write_response(
+                stream,
+                "200 OK",
+                "application/pdf",
+                &[
+                    (
+                        "Content-Disposition",
+                        "inline; filename=\"encrypted.pdf\"".to_string(),
+                    ),
+                    ("X-Render-Time-Ms", ms),
+                    ("X-Page-Count", art.page_count.to_string()),
+                ],
+                &art.bytes,
+            )
+        }
+        Err(e) => write_json_error(stream, "400 Bad Request", &e.to_string()),
+    }
+}
+
+fn handle_gotenberg_markdown(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    cache: &FontCache,
+) -> io::Result<()> {
+    let ct = req
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let Some(boundary) = extract_boundary(ct) else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "expected multipart/form-data Content-Type with boundary",
+        );
+    };
+
+    let parts = match parse_multipart(&req.body, &boundary) {
+        Ok(p) => p,
+        Err(msg) => return write_json_error(stream, "400 Bad Request", msg),
+    };
+
+    let mut index_html: Option<Vec<u8>> = None;
+    let mut header_bytes: Option<Vec<u8>> = None;
+    let mut footer_bytes: Option<Vec<u8>> = None;
+    let mut md_files: BTreeMap<String, String> = BTreeMap::new();
+    let mut md_order: Vec<String> = Vec::new();
+    let mut opts = RenderOptions {
+        file_access: FileAccess::Deny,
+        base_dir: None,
+        ..RenderOptions::default()
+    };
+    let mut got_paper_w = false;
+    let mut got_paper_h = false;
+    let mut got_margin = false;
+    let mut enc_user_password: Option<String> = None;
+    let mut enc_owner_password: Option<String> = None;
+    let mut enc_no_print = false;
+    let mut enc_no_copy = false;
+
+    for part in parts {
+        if let Some(ref fname) = part.filename {
+            let low = fname.to_ascii_lowercase();
+            if low == "index.html" || low.ends_with("/index.html") {
+                index_html = Some(part.body);
+            } else if low == "header.html" || low.ends_with("/header.html") {
+                header_bytes = Some(part.body);
+            } else if low == "footer.html" || low.ends_with("/footer.html") {
+                footer_bytes = Some(part.body);
+            } else if low.ends_with(".md") || low.ends_with(".markdown") {
+                let md_str = match String::from_utf8(part.body) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return write_json_error(
+                            stream,
+                            "400 Bad Request",
+                            "markdown file must be valid UTF-8",
+                        );
+                    }
+                };
+                if let Some(key) = sanitize_asset_filename(fname) {
+                    md_order.push(key.clone());
+                    md_files.insert(key, md_str);
+                }
+            } else if let Some(key) = sanitize_asset_filename(fname) {
+                opts.assets.insert(key, part.body);
+            }
+            continue;
+        }
+        let val = String::from_utf8_lossy(&part.body).trim().to_string();
+        match part.name.as_str() {
+            "index.html" => index_html = Some(part.body),
+            "header.html" => header_bytes = Some(part.body),
+            "footer.html" => footer_bytes = Some(part.body),
+            "markdown" if !part.body.is_empty() => {
+                let md_str = match String::from_utf8(part.body) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return write_json_error(
+                            stream,
+                            "400 Bad Request",
+                            "markdown field must be valid UTF-8",
+                        );
+                    }
+                };
+                md_order.push("file.md".to_string());
+                md_files.insert("file.md".to_string(), md_str);
+            }
+            "landscape" => opts.landscape = parse_gotenberg_bool(&val),
+            "printBackground" => opts.print_background = parse_gotenberg_bool(&val),
+            "preferCssPageSize" => opts.prefer_css_page_size = parse_gotenberg_bool(&val),
+            "scale" => match val.parse::<f64>() {
+                Ok(s) if s.is_finite() && (0.1..=2.0).contains(&s) => opts.scale = s,
+                _ => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'scale' form field (expected float in 0.1..=2.0)",
+                    );
+                }
+            },
+            "paperWidth" => match parse_gotenberg_length_pt(&val, 36.0) {
+                Some(pt) => {
+                    opts.width_pt = pt;
+                    got_paper_w = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'paperWidth' form field",
+                    );
+                }
+            },
+            "paperHeight" => match parse_gotenberg_length_pt(&val, 36.0) {
+                Some(pt) => {
+                    opts.height_pt = pt;
+                    got_paper_h = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'paperHeight' form field",
+                    );
+                }
+            },
+            "marginTop" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[0] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginTop' form field",
+                    );
+                }
+            },
+            "marginRight" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[1] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginRight' form field",
+                    );
+                }
+            },
+            "marginBottom" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[2] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginBottom' form field",
+                    );
+                }
+            },
+            "marginLeft" => match parse_gotenberg_length_pt(&val, 0.0) {
+                Some(pt) => {
+                    opts.margin_pt[3] = pt;
+                    got_margin = true;
+                }
+                None => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid 'marginLeft' form field",
+                    );
+                }
+            },
+            "pdfa3" => opts.pdfa3 = parse_gotenberg_bool(&val),
+            "pdfa" => opts.pdfa3 = val.to_ascii_lowercase().contains("3b"),
+            "bookmarks" => opts.bookmarks = !(val.eq_ignore_ascii_case("false") || val == "0"),
+            "userPassword" if !val.is_empty() => enc_user_password = Some(val),
+            "ownerPassword" if !val.is_empty() => enc_owner_password = Some(val),
+            "noPrint" => enc_no_print = parse_gotenberg_bool(&val),
+            "noCopy" => enc_no_copy = parse_gotenberg_bool(&val),
+            _ => {}
+        }
+    }
+
+    if md_files.is_empty() {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "missing Markdown (.md) file or 'markdown' field in multipart/form-data",
+        );
+    }
+
+    if enc_user_password.is_some() || enc_owner_password.is_some() || enc_no_print || enc_no_copy {
+        opts.encryption = Some(PdfEncryption {
+            user_password: enc_user_password.unwrap_or_default(),
+            owner_password: enc_owner_password,
+            allow_print: !enc_no_print,
+            allow_copy: !enc_no_copy,
+        });
+    }
+    if let Some(hb) = header_bytes {
+        match String::from_utf8(hb) {
+            Ok(s) => opts.header_html = Some(s),
+            Err(_) => {
+                return write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    "header.html must be valid UTF-8",
+                );
+            }
+        }
+    }
+    if let Some(fb) = footer_bytes {
+        match String::from_utf8(fb) {
+            Ok(s) => opts.footer_html = Some(s),
+            Err(_) => {
+                return write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    "footer.html must be valid UTF-8",
+                );
+            }
+        }
+    }
+    if got_paper_w || got_paper_h {
+        opts.override_page_size = true;
+    }
+    if got_margin {
+        opts.override_margins = true;
+    }
+
+    let html = if let Some(tpl_bytes) = index_html {
+        let tpl = match String::from_utf8(tpl_bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                return write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    "index.html must be valid UTF-8",
+                );
+            }
+        };
+        apply_gotenberg_markdown_template(&tpl, &md_files)
+    } else {
+        let mut body = String::new();
+        for key in &md_order {
+            if let Some(src) = md_files.get(key) {
+                body.push_str(&markdown_to_html(src));
+            }
+        }
+        wrap_markdown_html_document(&body, None)
+    };
+
+    let t0 = Instant::now();
+    match render_html_to_pdf_with_cache(&html, &opts, cache) {
+        Ok(art) => {
+            let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
+            write_response(
+                stream,
+                "200 OK",
+                "application/pdf",
+                &[
+                    (
+                        "Content-Disposition",
+                        "inline; filename=\"markdown.pdf\"".to_string(),
+                    ),
                     ("X-Render-Time-Ms", ms),
                     ("X-Page-Count", art.page_count.to_string()),
                 ],
@@ -1149,6 +1642,191 @@ mod tests {
         assert_eq!(status, 400);
 
         let _ = std::fs::remove_file(&tmp_png);
+        handle.stop();
+    }
+
+    #[test]
+    fn gotenberg_split_encrypt_and_markdown_endpoints_verified_by_poppler() {
+        let cache = Arc::new(FontCache::new());
+        cache.preload_common();
+        let handle = start_server("127.0.0.1:0", Arc::clone(&cache)).expect("start server");
+        let addr = handle.local_addr();
+        let boundary = "----GotenbergPass13Boundary";
+
+        // 1. Render a 4-page HTML document via /render to feed into split & encrypt
+        let four_page_html = "<!doctype html><html><head><style>\
+            @page { size: A4; margin: 18mm; }\
+            .pg { page-break-after: always; }\
+            </style></head><body>\
+            <div class=\"pg\"><h1>Chapter One</h1><p>AlphaPageMarker</p></div>\
+            <div class=\"pg\"><h1>Chapter Two</h1><p>BetaPageMarker</p></div>\
+            <div class=\"pg\"><h1>Chapter Three</h1><p>GammaPageMarker</p></div>\
+            <div><h1>Chapter Four</h1><p>DeltaPageMarker</p></div>\
+            </body></html>";
+        let req_render = format!(
+            "POST /render HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            four_page_html.len(),
+            four_page_html
+        );
+        let (st, _, four_page_pdf) = send_raw_http(addr, req_render.as_bytes());
+        assert_eq!(st, 200);
+        assert_eq!(inspect_pdf(&four_page_pdf).expect("4p").page_count, 4);
+
+        // 2. POST /forms/pdfengines/split (ranges = "1-2,4" -> 3 pages: Alpha, Beta, Delta)
+        let mut mp_split = Vec::new();
+        mp_split.extend_from_slice(
+            format!(
+                "--{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"ranges\"\r\n\r\n\
+                 1-2,4\r\n\
+                 --{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"files\"; filename=\"book.pdf\"\r\n\
+                 Content-Type: application/pdf\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp_split.extend_from_slice(&four_page_pdf);
+        mp_split.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut req_split = format!(
+            "POST /forms/pdfengines/split HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            mp_split.len()
+        )
+        .into_bytes();
+        req_split.extend_from_slice(&mp_split);
+        let (st, head, split_pdf) = send_raw_http(addr, &req_split);
+        assert_eq!(st, 200, "split failed: {head}");
+        assert!(head.contains("X-Page-Count: 3"));
+        let split_info = inspect_pdf(&split_pdf).expect("inspect split");
+        assert_eq!(split_info.page_count, 3);
+        assert!(split_info.has_xref && split_info.has_eof);
+
+        // 3. POST /forms/pdfengines/encrypt (userPassword + noCopy)
+        let mut mp_enc = Vec::new();
+        mp_enc.extend_from_slice(
+            format!(
+                "--{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"userPassword\"\r\n\r\n\
+                 pass13secret\r\n\
+                 --{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"noCopy\"\r\n\r\n\
+                 true\r\n\
+                 --{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"files\"; filename=\"split.pdf\"\r\n\
+                 Content-Type: application/pdf\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp_enc.extend_from_slice(&split_pdf);
+        mp_enc.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut req_enc = format!(
+            "POST /forms/pdfengines/encrypt HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            mp_enc.len()
+        )
+        .into_bytes();
+        req_enc.extend_from_slice(&mp_enc);
+        let (st, head, enc_pdf) = send_raw_http(addr, &req_enc);
+        assert_eq!(st, 200, "encrypt failed: {head}");
+        let enc_info = inspect_pdf(&enc_pdf).expect("inspect enc");
+        assert!(enc_info.is_encrypted);
+        assert_eq!(enc_info.page_count, 3);
+
+        // 4. POST /forms/chromium/convert/markdown (Gotenberg index.html + {{ toHTML "file.md" }})
+        let tpl = "<!doctype html><html><head><style>@page{size:A4;margin:16mm;}body{font-family:sans-serif;}</style></head><body>{{ toHTML \"file.md\" }}</body></html>";
+        let md = "# Pass 13 Markdown Report\n\n\
+                  Rendered **purely in Rust** with `zero Chromium`.\n\n\
+                  | Endpoint | Status |\n\
+                  | --- | --- |\n\
+                  | split | OK |\n\
+                  | encrypt | OK |\n\
+                  | markdown | OK |\n";
+        let mp_md = format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"files\"; filename=\"index.html\"\r\n\
+             Content-Type: text/html\r\n\r\n\
+             {tpl}\r\n\
+             --{boundary}\r\n\
+             Content-Disposition: form-data; name=\"files\"; filename=\"file.md\"\r\n\
+             Content-Type: text/markdown\r\n\r\n\
+             {md}\r\n\
+             --{boundary}--\r\n"
+        );
+        let req_md = format!(
+            "POST /forms/chromium/convert/markdown HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            mp_md.len(),
+            mp_md
+        );
+        let (st, head, md_pdf) = send_raw_http(addr, req_md.as_bytes());
+        assert_eq!(st, 200, "markdown failed: {head}");
+        let md_info = inspect_pdf(&md_pdf).expect("inspect md");
+        assert_eq!(md_info.page_count, 1);
+
+        // Live Poppler verification (when pdftotext/pdfinfo are installed)
+        if std::process::Command::new("which")
+            .arg("pdftotext")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let pid = std::process::id();
+            let tmp_split = std::env::temp_dir().join(format!("hcp-split-{pid}.pdf"));
+            let tmp_enc = std::env::temp_dir().join(format!("hcp-enc-{pid}.pdf"));
+            let tmp_md = std::env::temp_dir().join(format!("hcp-md-{pid}.pdf"));
+            std::fs::write(&tmp_split, &split_pdf).expect("write split");
+            std::fs::write(&tmp_enc, &enc_pdf).expect("write enc");
+            std::fs::write(&tmp_md, &md_pdf).expect("write md");
+
+            let out_split = std::process::Command::new("pdftotext")
+                .arg(&tmp_split)
+                .arg("-")
+                .output()
+                .expect("pdftotext split");
+            assert!(out_split.status.success());
+            assert!(
+                out_split.stderr.is_empty(),
+                "split stderr: {:?}",
+                out_split.stderr
+            );
+            let txt_split = String::from_utf8_lossy(&out_split.stdout);
+            assert!(txt_split.contains("AlphaPageMarker"));
+            assert!(txt_split.contains("BetaPageMarker"));
+            assert!(!txt_split.contains("GammaPageMarker"));
+            assert!(txt_split.contains("DeltaPageMarker"));
+
+            // Encrypted PDF must fail without password and succeed with -upw pass13secret
+            let out_enc_fail = std::process::Command::new("pdftotext")
+                .arg(&tmp_enc)
+                .arg("-")
+                .output()
+                .expect("pdftotext enc no-pw");
+            assert!(!out_enc_fail.status.success());
+
+            let out_enc_ok = std::process::Command::new("pdftotext")
+                .args(["-upw", "pass13secret"])
+                .arg(&tmp_enc)
+                .arg("-")
+                .output()
+                .expect("pdftotext enc with-pw");
+            assert!(out_enc_ok.status.success());
+            assert!(out_enc_ok.stderr.is_empty());
+            let txt_enc = String::from_utf8_lossy(&out_enc_ok.stdout);
+            assert!(txt_enc.contains("AlphaPageMarker"));
+            assert!(txt_enc.contains("DeltaPageMarker"));
+
+            let out_md = std::process::Command::new("pdftotext")
+                .arg(&tmp_md)
+                .arg("-")
+                .output()
+                .expect("pdftotext md");
+            assert!(out_md.status.success());
+            assert!(out_md.stderr.is_empty());
+            let txt_md = String::from_utf8_lossy(&out_md.stdout);
+            assert!(txt_md.contains("Pass 13 Markdown Report"));
+            assert!(txt_md.contains("zero Chromium"));
+
+            let _ = std::fs::remove_file(&tmp_split);
+            let _ = std::fs::remove_file(&tmp_enc);
+            let _ = std::fs::remove_file(&tmp_md);
+        }
+
         handle.stop();
     }
 }

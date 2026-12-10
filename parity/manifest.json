@@ -1012,6 +1012,126 @@
       "id": "202_comprehensive_pass12_facturx_subgrid_print_showcase",
       "description": "Comprehensive Pass 12 showcase uniting Factur-X EN 16931 PDF/A-3b, text-shadow, subgrid, conic-gradient, border-image, position: sticky, white-space: break-spaces, and box-decoration-break: clone",
       "fixture": "fixtures/202_comprehensive_pass12_facturx_subgrid_print_showcase.json"
+    },
+    {
+      "id": "203_multicolumn_2col_magazine_editorial_rule_banner",
+      "description": "Two-column print magazine feature with column-rule separator, column-span: all masthead banner, and break-inside: avoid-column sidebar cards",
+      "fixture": "fixtures/203_multicolumn_2col_magazine_editorial_rule_banner.json"
+    },
+    {
+      "id": "204_multicolumn_3col_newspaper_broadsheet_double_rule",
+      "description": "Three-column broadsheet newspaper front page with double column-rule dividers and full-width column-span: all masthead",
+      "fixture": "fixtures/204_multicolumn_3col_newspaper_broadsheet_double_rule.json"
+    },
+    {
+      "id": "205_multicolumn_pharma_patient_leaflet_3col",
+      "description": "Pharmaceutical patient information leaflet (PIL) in dense three-column print layout with dashed column-rule and break-inside: avoid-column safety warnings",
+      "fixture": "fixtures/205_multicolumn_pharma_patient_leaflet_3col.json"
+    },
+    {
+      "id": "206_multicolumn_legal_contract_terms_avoid_column",
+      "description": "Legal Master Services Agreement in two-column numbered clauses with break-inside: avoid-column and column-span: all execution signatures",
+      "fixture": "fixtures/206_multicolumn_legal_contract_terms_avoid_column.json"
+    },
+    {
+      "id": "207_multicolumn_quarterly_investor_letter",
+      "description": "Quarterly investor letter combining column-span: all KPI strip, two-column executive commentary, and explicit break-before: column section start",
+      "fixture": "fixtures/207_multicolumn_quarterly_investor_letter.json"
+    },
+    {
+      "id": "208_multicolumn_academic_journal_column_width",
+      "description": "Academic journal review article using CSS column-width (`columns: 220pt`) auto-computed column count with column-span: all abstract",
+      "fixture": "fixtures/208_multicolumn_academic_journal_column_width.json"
+    },
+    {
+      "id": "209_facturx_minimum_einvoice_preflight_pdfa3b",
+      "description": "Factur-X MINIMUM profile PDF/A-3b e-invoice verified by validate-pdfa structural preflight and live Poppler zero-stderr",
+      "fixture": "fixtures/209_facturx_minimum_einvoice_preflight_pdfa3b.json"
+    },
+    {
+      "id": "210_facturx_basic_einvoice_preflight_pdfa3b",
+      "description": "Factur-X BASIC profile PDF/A-3b e-invoice with 4 line items verified by validate-pdfa structural preflight",
+      "fixture": "fixtures/210_facturx_basic_einvoice_preflight_pdfa3b.json"
+    },
+    {
+      "id": "211_facturx_en16931_einvoice_preflight_pdfa3b",
+      "description": "Factur-X EN 16931 B2B industrial PDF/A-3b e-invoice with SEPA payment instructions verified by validate-pdfa",
+      "fixture": "fixtures/211_facturx_en16931_einvoice_preflight_pdfa3b.json"
+    },
+    {
+      "id": "212_facturx_extended_einvoice_preflight_pdfa3b",
+      "description": "Factur-X EXTENDED profile cross-border EU PDF/A-3b e-invoice verified by validate-pdfa structural preflight",
+      "fixture": "fixtures/212_facturx_extended_einvoice_preflight_pdfa3b.json"
+    },
+    {
+      "id": "213_architectural_spec_sheet_elevation_svg",
+      "description": "Architectural specification sheet with inline SVG facade elevation drawing, dimension lines, and material schedule table",
+      "fixture": "fixtures/213_architectural_spec_sheet_elevation_svg.json"
+    },
+    {
+      "id": "214_technical_api_reference_book_multipage",
+      "description": "Two-page technical REST API reference manual with hierarchical h1/h2/h3 PDF outlines bookmarks, endpoint matrix, and JSON payloads",
+      "fixture": "fixtures/214_technical_api_reference_book_multipage.json"
+    },
+    {
+      "id": "215_multilingual_eu_shipping_manifest_barcodes",
+      "description": "Multilingual EU customs and shipping manifest with Latin, Greek, and Cyrillic UTF-8 scripts, HS tariff codes, and inline SVG shipping barcode",
+      "fixture": "fixtures/215_multilingual_eu_shipping_manifest_barcodes.json"
+    },
+    {
+      "id": "216_svg_gantt_project_timeline_roadmap",
+      "description": "Enterprise Q1-Q4 engineering release Gantt chart built with crisp inline SVG bars, milestones, and deliverable milestone table",
+      "fixture": "fixtures/216_svg_gantt_project_timeline_roadmap.json"
+    },
+    {
+      "id": "217_financial_balance_sheet_footnote_annotations",
+      "description": "Audited IFRS consolidated balance sheet with comparative FY2025/FY2026 columns, double-underlined totals, superscript note markers, and footnote annotations",
+      "fixture": "fixtures/217_financial_balance_sheet_footnote_annotations.json"
+    },
+    {
+      "id": "218_markdown_rendered_engineering_rfc_report",
+      "description": "Print-styled engineering RFC matching the pure-Rust Markdown-to-HTML-to-PDF pipeline with headings, GFM table, fenced code block, blockquote, and task list",
+      "fixture": "fixtures/218_markdown_rendered_engineering_rfc_report.json"
+    },
+    {
+      "id": "219_clinical_trial_protocol_summary_3col",
+      "description": "Clinical trial Phase III protocol synopsis with three-column inclusion/exclusion criteria and dosing schedule table",
+      "fixture": "fixtures/219_clinical_trial_protocol_summary_3col.json"
+    },
+    {
+      "id": "220_supply_chain_bill_of_lading_landscape",
+      "description": "Landscape A4 ocean freight Bill of Lading with shipper/consignee blocks, container seal manifest table, and inline SVG barcode",
+      "fixture": "fixtures/220_supply_chain_bill_of_lading_landscape.json"
+    },
+    {
+      "id": "221_cybersecurity_soc2_audit_attestation_pdfa3",
+      "description": "Archival ISO 19005-3 PDF/A-3b SOC 2 Type II compliance attestation verified by validate-pdfa with embedded JSON audit evidence attachment",
+      "fixture": "fixtures/221_cybersecurity_soc2_audit_attestation_pdfa3.json"
+    },
+    {
+      "id": "222_saas_annual_pricing_matrix_encrypted",
+      "description": "Confidential enterprise annual pricing and volume discount schedule encrypted with ISO 32000-1 128-bit RC4 and verified live by Poppler -upw",
+      "fixture": "fixtures/222_saas_annual_pricing_matrix_encrypted.json"
+    },
+    {
+      "id": "223_university_course_catalog_2col_multipage",
+      "description": "Two-page university course catalog in two-column multi-column layout with column-rule, column-span: all department banners, and break-inside: avoid-column course cards",
+      "fixture": "fixtures/223_university_course_catalog_2col_multipage.json"
+    },
+    {
+      "id": "224_real_estate_commercial_appraisal_report",
+      "description": "Commercial real estate valuation and comparable sales appraisal report with inline SVG cap-rate chart and methodology summary",
+      "fixture": "fixtures/224_real_estate_commercial_appraisal_report.json"
+    },
+    {
+      "id": "225_aerospace_maintenance_checklist_acroform",
+      "description": "Interactive ISO 32000-1 AcroForm aerospace pre-flight maintenance inspection checklist with fillable technician fields, checkboxes, and sign-off controls",
+      "fixture": "fixtures/225_aerospace_maintenance_checklist_acroform.json"
+    },
+    {
+      "id": "226_pass13_comprehensive_pdfa3_multicol_showcase",
+      "description": "Pass 13 comprehensive milestone showcase uniting validate-pdfa verified Factur-X EN 16931 PDF/A-3b, three-column print layout with column-rule and column-span: all, break-inside: avoid-column cards, and SVG telemetry sparkline",
+      "fixture": "fixtures/226_pass13_comprehensive_pdfa3_multicol_showcase.json"
     }
   ]
 }

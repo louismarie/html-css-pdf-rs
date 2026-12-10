@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf, Attachment, FacturXConfig,
-    FacturXProfile, FileAccess, FontCache, PageSize, PdfEncryption, RenderOptions,
+    encrypt_pdf_document, inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf,
+    split_pdf_with_encryption, validate_pdfa3, Attachment, FacturXConfig, FacturXProfile,
+    FileAccess, FontCache, PageSize, PdfEncryption, RenderOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -155,6 +156,77 @@ enum Command {
         /// Restrict copying/extracting text and graphics in the encrypted merged PDF permission flags
         #[arg(long = "no-copy")]
         no_copy: bool,
+    },
+
+    /// Extract selected 1-based page ranges (e.g. `1-2,4`) from a PDF into a new PDF 1.7 document
+    Split {
+        /// Input PDF file to split
+        input: PathBuf,
+
+        /// 1-based page range specification (e.g. `1-2,4`, `3-`, `-2`, `all`)
+        #[arg(short = 'r', long = "ranges")]
+        ranges: String,
+
+        /// Output split PDF path
+        #[arg(short = 'o', long = "output")]
+        output: PathBuf,
+
+        /// Encrypt split PDF with a user password required to open/view
+        #[arg(long = "user-password")]
+        user_password: Option<String>,
+
+        /// Encrypt split PDF with an owner password granting full unrestricted access
+        #[arg(long = "owner-password")]
+        owner_password: Option<String>,
+
+        /// Restrict printing in the encrypted split PDF permission flags
+        #[arg(long = "no-print")]
+        no_print: bool,
+
+        /// Restrict copying/extracting text and graphics in the encrypted split PDF permission flags
+        #[arg(long = "no-copy")]
+        no_copy: bool,
+    },
+
+    /// Encrypt an existing PDF file with ISO 32000-1 128-bit RC4 password protection
+    Encrypt {
+        /// Input PDF file to encrypt
+        input: PathBuf,
+
+        /// Output encrypted PDF path
+        #[arg(short = 'o', long = "output")]
+        output: PathBuf,
+
+        /// User password required to open/view the PDF
+        #[arg(long = "user-password")]
+        user_password: Option<String>,
+
+        /// Owner password granting full unrestricted access
+        #[arg(long = "owner-password")]
+        owner_password: Option<String>,
+
+        /// Restrict printing in the encrypted PDF permission flags
+        #[arg(long = "no-print")]
+        no_print: bool,
+
+        /// Restrict copying/extracting text and graphics in the encrypted PDF permission flags
+        #[arg(long = "no-copy")]
+        no_copy: bool,
+    },
+
+    /// Structural ISO 19005-3 PDF/A-3b & Factur-X / ZUGFeRD preflight validator
+    #[command(name = "validate-pdfa")]
+    ValidatePdfa {
+        /// Path to PDF file to validate
+        file: PathBuf,
+
+        /// Emit JSON preflight report instead of human-readable text
+        #[arg(long)]
+        json: bool,
+
+        /// Require a valid embedded Factur-X / ZUGFeRD CII XML e-invoice payload
+        #[arg(long = "require-facturx")]
+        require_facturx: bool,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -418,7 +490,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let handle = server::start_server(&bind_addr, cache)
                 .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
             println!(
-                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html, POST /forms/pdfengines/merge)",
+                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html, POST /forms/chromium/convert/markdown, POST /forms/pdfengines/merge, POST /forms/pdfengines/split, POST /forms/pdfengines/encrypt)",
                 env!("CARGO_PKG_VERSION"),
                 handle.local_addr()
             );
@@ -459,6 +531,140 @@ fn run(cli: Cli) -> Result<(), String> {
                 art.bytes.len()
             );
             Ok(())
+        }
+        Some(Command::Split {
+            input,
+            ranges,
+            output,
+            user_password,
+            owner_password,
+            no_print,
+            no_copy,
+        }) => {
+            let data =
+                fs::read(&input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
+            let enc = build_encryption(user_password, owner_password, no_print, no_copy);
+            let art = split_pdf_with_encryption(&data, &ranges, enc.as_ref())
+                .map_err(|e| e.to_string())?;
+            if let Some(parent) = output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+                }
+            }
+            fs::write(&output, &art.bytes)
+                .map_err(|e| format!("failed to write {}: {e}", output.display()))?;
+            println!(
+                "Split {} (ranges '{}') -> {} ({} page(s), {} bytes)",
+                input.display(),
+                ranges,
+                output.display(),
+                art.page_count,
+                art.bytes.len()
+            );
+            Ok(())
+        }
+        Some(Command::Encrypt {
+            input,
+            output,
+            user_password,
+            owner_password,
+            no_print,
+            no_copy,
+        }) => {
+            let Some(enc) = build_encryption(user_password, owner_password, no_print, no_copy)
+            else {
+                return Err(
+                    "encrypt requires at least one of --user-password, --owner-password, --no-print, or --no-copy"
+                        .to_string(),
+                );
+            };
+            let data =
+                fs::read(&input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
+            let art = encrypt_pdf_document(&data, &enc).map_err(|e| e.to_string())?;
+            if let Some(parent) = output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+                }
+            }
+            fs::write(&output, &art.bytes)
+                .map_err(|e| format!("failed to write {}: {e}", output.display()))?;
+            println!(
+                "Encrypted {} -> {} ({} page(s), {} bytes)",
+                input.display(),
+                output.display(),
+                art.page_count,
+                art.bytes.len()
+            );
+            Ok(())
+        }
+        Some(Command::ValidatePdfa {
+            file,
+            json,
+            require_facturx,
+        }) => {
+            let bytes =
+                fs::read(&file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+            let mut report = validate_pdfa3(&bytes);
+            if require_facturx && !report.is_facturx {
+                report.valid = false;
+                if !report.errors.iter().any(|e| e.contains("facturx.")) {
+                    report.errors.push(
+                        "[facturx.required] PDF is not a Factur-X / ZUGFeRD hybrid e-invoice"
+                            .to_string(),
+                    );
+                }
+            }
+            if json {
+                let text = serde_json::to_string_pretty(&report)
+                    .map_err(|e| format!("failed to serialize json: {e}"))?;
+                println!("{text}");
+            } else {
+                println!("File:       {}", file.display());
+                println!(
+                    "Verdict:    {}",
+                    if report.valid { "VALID" } else { "INVALID" }
+                );
+                println!("PDF/A-3b:   {}", report.is_pdfa3b);
+                println!("Factur-X:   {}", report.is_facturx);
+                if let Some(ref prof) = report.facturx_profile {
+                    println!("Profile:    {}", prof.xmp_conformance_level());
+                }
+                if let Some(ref fname) = report.embedded_filename {
+                    println!("XML File:   {fname}");
+                }
+                if let Some(ref md5) = report.checksum_md5 {
+                    println!("XML MD5:    {md5}");
+                }
+                if let Some(ref id) = report.invoice_id {
+                    println!(
+                        "Invoice:    {id} (date={}, total={} {})",
+                        report.issue_date.as_deref().unwrap_or("?"),
+                        report.grand_total.as_deref().unwrap_or("?"),
+                        report.currency.as_deref().unwrap_or("?")
+                    );
+                }
+                for chk in &report.checks {
+                    println!(
+                        "  [{}] {} — {}",
+                        if chk.passed { "PASS" } else { "FAIL" },
+                        chk.id,
+                        chk.detail
+                    );
+                }
+                for warn in &report.warnings {
+                    println!("  [WARN] {warn}");
+                }
+            }
+            if report.valid {
+                Ok(())
+            } else {
+                Err(format!(
+                    "PDF/A-3b validation failed with {} error(s)",
+                    report.errors.len()
+                ))
+            }
         }
         Some(Command::Inspect { file, json }) => {
             let bytes =

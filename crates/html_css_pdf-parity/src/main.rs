@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
     extract_embedded_file, inspect_pdf, render_html_to_pdf, render_html_to_pdf_with_cache,
-    validate_facturx_pdf, Attachment, FacturXConfig, FacturXProfile, FontCache, PdfEncryption,
-    RenderOptions,
+    validate_facturx_pdf, validate_pdfa3, Attachment, FacturXConfig, FacturXProfile, FontCache,
+    PdfEncryption, RenderOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -728,6 +728,19 @@ fn eval_fixture(
             failures.push(format!(
                 "PDF/A-3b has {} unembedded Type1 font(s)",
                 info.unembedded_font_count
+            ));
+        }
+        let preflight = validate_pdfa3(&art.bytes);
+        if !preflight.is_pdfa3b {
+            failures.push(format!(
+                "validate_pdfa3 core PDF/A-3b failed: {}",
+                preflight.errors.join("; ")
+            ));
+        }
+        if fixture.facturx_xml.is_some() && (!preflight.valid || !preflight.is_facturx) {
+            failures.push(format!(
+                "validate_pdfa3 Factur-X preflight failed: {}",
+                preflight.errors.join("; ")
             ));
         }
     }

@@ -27,7 +27,7 @@ const MAX_MERGED_PAGES: usize = 50_000;
 
 /// Parsed PDF object AST (ISO 32000-1 §7.3).
 #[derive(Debug, Clone)]
-enum PdfObj {
+pub(crate) enum PdfObj {
     Null,
     Bool(bool),
     Int(i64),
@@ -48,39 +48,159 @@ enum PdfObj {
 }
 
 impl PdfObj {
-    fn as_dict(&self) -> Option<&BTreeMap<String, PdfObj>> {
+    pub(crate) fn as_dict(&self) -> Option<&BTreeMap<String, PdfObj>> {
         match self {
             PdfObj::Dict(d) | PdfObj::Stream { dict: d, .. } => Some(d),
             _ => None,
         }
     }
 
-    fn as_name(&self) -> Option<&str> {
+    pub(crate) fn as_name(&self) -> Option<&str> {
         match self {
             PdfObj::Name(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_int(&self) -> Option<i64> {
+    pub(crate) fn as_int(&self) -> Option<i64> {
         match self {
             PdfObj::Int(n) => Some(*n),
             _ => None,
         }
     }
 
-    fn as_ref(&self) -> Option<u32> {
+    pub(crate) fn as_ref(&self) -> Option<u32> {
         match self {
             PdfObj::Ref(id, _) => Some(*id),
             _ => None,
         }
     }
 
-    fn as_array(&self) -> Option<&[PdfObj]> {
+    pub(crate) fn as_array(&self) -> Option<&[PdfObj]> {
         match self {
             PdfObj::Array(a) => Some(a.as_slice()),
             _ => None,
         }
+    }
+
+    pub(crate) fn as_stream(&self) -> Option<(&BTreeMap<String, PdfObj>, &[u8])> {
+        match self {
+            PdfObj::Stream { dict, data } => Some((dict, data.as_slice())),
+            _ => None,
+        }
+    }
+
+    /// Decode a PDF literal string `(...)` or hex string `<...>` into raw bytes.
+    pub(crate) fn decode_string_bytes(&self) -> Option<Vec<u8>> {
+        match self {
+            PdfObj::LiteralStr(raw) => {
+                let mut out = Vec::with_capacity(raw.len());
+                let mut i = 0usize;
+                while let Some(&b) = raw.get(i) {
+                    if b == b'\\' {
+                        i += 1;
+                        let Some(&esc) = raw.get(i) else { break };
+                        match esc {
+                            b'n' => {
+                                out.push(b'\n');
+                                i += 1;
+                            }
+                            b'r' => {
+                                out.push(b'\r');
+                                i += 1;
+                            }
+                            b't' => {
+                                out.push(b'\t');
+                                i += 1;
+                            }
+                            b'b' => {
+                                out.push(0x08);
+                                i += 1;
+                            }
+                            b'f' => {
+                                out.push(0x0C);
+                                i += 1;
+                            }
+                            b'(' | b')' | b'\\' => {
+                                out.push(esc);
+                                i += 1;
+                            }
+                            b'\r' => {
+                                i += 1;
+                                if raw.get(i) == Some(&b'\n') {
+                                    i += 1;
+                                }
+                            }
+                            b'\n' => {
+                                i += 1;
+                            }
+                            b'0'..=b'7' => {
+                                let mut val: u16 = u16::from(esc - b'0');
+                                i += 1;
+                                for _ in 0..2 {
+                                    if let Some(&d) = raw.get(i) {
+                                        if (b'0'..=b'7').contains(&d) {
+                                            val = val * 8 + u16::from(d - b'0');
+                                            i += 1;
+                                            continue;
+                                        }
+                                    }
+                                    break;
+                                }
+                                out.push((val & 0xFF) as u8);
+                            }
+                            other => {
+                                out.push(other);
+                                i += 1;
+                            }
+                        }
+                    } else {
+                        out.push(b);
+                        i += 1;
+                    }
+                }
+                Some(out)
+            }
+            PdfObj::HexStr(hex) => {
+                let mut out = Vec::with_capacity(hex.len().div_ceil(2));
+                let mut i = 0usize;
+                while i < hex.len() {
+                    let hi = hex_nibble(hex.get(i).copied().unwrap_or(b'0'));
+                    let lo = hex_nibble(hex.get(i + 1).copied().unwrap_or(b'0'));
+                    out.push((hi << 4) | lo);
+                    i += 2;
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    /// Decode a PDF text string (ASCII/PDFDocEncoding or UTF-16BE with FE FF BOM) to `String`.
+    pub(crate) fn decode_text_string(&self) -> Option<String> {
+        let bytes = self.decode_string_bytes()?;
+        if bytes.starts_with(&[0xFE, 0xFF]) {
+            let mut u16s = Vec::with_capacity((bytes.len().saturating_sub(2)) / 2);
+            let mut i = 2usize;
+            while i + 1 < bytes.len() {
+                let hi = bytes.get(i).copied().unwrap_or(0);
+                let lo = bytes.get(i + 1).copied().unwrap_or(0);
+                u16s.push(u16::from_be_bytes([hi, lo]));
+                i += 2;
+            }
+            Some(String::from_utf16_lossy(&u16s))
+        } else {
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        }
+    }
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
     }
 }
 
@@ -424,14 +544,16 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 #[derive(Debug)]
-struct ParsedPdf {
-    objects: BTreeMap<u32, PdfObj>,
-    root_id: u32,
-    info_id: Option<u32>,
+pub(crate) struct ParsedPdf {
+    pub(crate) objects: BTreeMap<u32, PdfObj>,
+    pub(crate) root_id: u32,
+    pub(crate) info_id: Option<u32>,
+    pub(crate) encrypted: bool,
+    pub(crate) has_trailer_id: bool,
 }
 
 /// Decompress a `/FlateDecode` stream with a hard upper bound on output bytes.
-fn flate_decompress_capped(data: &[u8], cap: usize) -> Option<Vec<u8>> {
+pub(crate) fn flate_decompress_capped(data: &[u8], cap: usize) -> Option<Vec<u8>> {
     let mut dec = ZlibDecoder::new(data);
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -515,7 +637,13 @@ fn unpack_objstm(
 }
 
 /// Parse an input PDF byte buffer into indirect objects and its catalog `/Root`.
-fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderError> {
+/// When `allow_encrypted` is `true`, encrypted PDFs still return a `ParsedPdf` with
+/// `encrypted = true` (used by structural preflight validators).
+pub(crate) fn parse_pdf_document_lenient(
+    bytes: &[u8],
+    doc_idx: usize,
+    allow_encrypted: bool,
+) -> Result<ParsedPdf, RenderError> {
     let header_window = bytes.get(..bytes.len().min(1024)).unwrap_or(&[]);
     if find_subslice(header_window, b"%PDF-").is_none() {
         return Err(RenderError::InvalidInput(format!(
@@ -528,6 +656,7 @@ fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderE
     let mut root_id: Option<u32> = None;
     let mut info_id: Option<u32> = None;
     let mut encrypted = false;
+    let mut has_trailer_id = false;
 
     let mut cur = PdfCursor::new(bytes, 0);
     while cur.pos < bytes.len() {
@@ -548,6 +677,16 @@ fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderE
             if let Some(dict) = cur.parse_dict(0) {
                 if dict.contains_key("Encrypt") {
                     encrypted = true;
+                }
+                if let Some(id_arr) = dict.get("ID").and_then(PdfObj::as_array) {
+                    if id_arr.len() >= 2
+                        && id_arr
+                            .iter()
+                            .take(2)
+                            .all(|o| o.decode_string_bytes().is_some_and(|b| !b.is_empty()))
+                    {
+                        has_trailer_id = true;
+                    }
                 }
                 if let Some(r) = dict.get("Root").and_then(PdfObj::as_ref) {
                     root_id = Some(r);
@@ -578,6 +717,16 @@ fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderE
                                     if d.contains_key("Encrypt") {
                                         encrypted = true;
                                     }
+                                    if let Some(id_arr) = d.get("ID").and_then(PdfObj::as_array) {
+                                        if id_arr.len() >= 2
+                                            && id_arr.iter().take(2).all(|o| {
+                                                o.decode_string_bytes()
+                                                    .is_some_and(|b| !b.is_empty())
+                                            })
+                                        {
+                                            has_trailer_id = true;
+                                        }
+                                    }
                                     if let Some(r) = d.get("Root").and_then(PdfObj::as_ref) {
                                         root_id = Some(r);
                                     }
@@ -601,27 +750,29 @@ fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderE
         }
     }
 
-    if encrypted {
+    if encrypted && !allow_encrypted {
         return Err(RenderError::InvalidInput(format!(
             "input PDF #{idx} is encrypted and cannot be merged",
             idx = doc_idx + 1
         )));
     }
 
-    // Unpack any PDF 1.5+ `/ObjStm` compressed object streams.
-    let objstms: Vec<(BTreeMap<String, PdfObj>, Vec<u8>)> = objects
-        .values()
-        .filter_map(|o| match o {
-            PdfObj::Stream { dict, data }
-                if dict.get("Type").and_then(PdfObj::as_name) == Some("ObjStm") =>
-            {
-                Some((dict.clone(), data.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    for (dict, data) in objstms {
-        unpack_objstm(&dict, &data, &mut objects);
+    // Unpack any PDF 1.5+ `/ObjStm` compressed object streams (skip when encrypted).
+    if !encrypted {
+        let objstms: Vec<(BTreeMap<String, PdfObj>, Vec<u8>)> = objects
+            .values()
+            .filter_map(|o| match o {
+                PdfObj::Stream { dict, data }
+                    if dict.get("Type").and_then(PdfObj::as_name) == Some("ObjStm") =>
+                {
+                    Some((dict.clone(), data.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        for (dict, data) in objstms {
+            unpack_objstm(&dict, &data, &mut objects);
+        }
     }
 
     // Fallback: if trailer didn't specify `/Root`, look for `/Type /Catalog`.
@@ -644,7 +795,13 @@ fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderE
         objects,
         root_id,
         info_id,
+        encrypted,
+        has_trailer_id,
     })
+}
+
+fn parse_pdf_document(bytes: &[u8], doc_idx: usize) -> Result<ParsedPdf, RenderError> {
+    parse_pdf_document_lenient(bytes, doc_idx, false)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1405,4 +1562,480 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<PdfArtifact, RenderError> {
         extracted_text: String::new(),
         vector_op_count: info.vector_op_count,
     })
+}
+
+/// Parse a 1-based inclusive page-range expression such as `"1-2,4"`, `"3-"`, `"-2"`,
+/// or `"all"` against `total_pages`.
+pub fn parse_page_ranges(ranges: &str, total_pages: usize) -> Result<Vec<usize>, RenderError> {
+    if total_pages == 0 {
+        return Err(RenderError::InvalidInput(
+            "cannot select page ranges from a zero-page PDF".to_string(),
+        ));
+    }
+    let trimmed = ranges.trim();
+    if trimmed.is_empty() {
+        return Err(RenderError::InvalidInput(
+            "page ranges specification is empty".to_string(),
+        ));
+    }
+    if trimmed.eq_ignore_ascii_case("all") || trimmed == "*" {
+        return Ok((1..=total_pages).collect());
+    }
+
+    let mut pages = Vec::new();
+    for part in trimmed.split(',') {
+        let tok = part.trim();
+        if tok.is_empty() {
+            return Err(RenderError::InvalidInput(format!(
+                "invalid empty segment in page ranges '{ranges}'"
+            )));
+        }
+        if let Some((start_raw, end_raw)) = tok.split_once('-') {
+            let s_str = start_raw.trim();
+            let e_str = end_raw.trim();
+            if s_str.is_empty() && e_str.is_empty() {
+                return Err(RenderError::InvalidInput(format!(
+                    "invalid page range '-' in '{ranges}'"
+                )));
+            }
+            let start: usize = if s_str.is_empty() {
+                1
+            } else {
+                s_str.parse().map_err(|_| {
+                    RenderError::InvalidInput(format!(
+                        "invalid range start '{s_str}' in '{ranges}'"
+                    ))
+                })?
+            };
+            let end: usize = if e_str.is_empty() {
+                total_pages
+            } else {
+                e_str.parse().map_err(|_| {
+                    RenderError::InvalidInput(format!("invalid range end '{e_str}' in '{ranges}'"))
+                })?
+            };
+            if start == 0 || end == 0 || start > end || end > total_pages {
+                return Err(RenderError::InvalidInput(format!(
+                    "page range '{tok}' out of bounds for {total_pages}-page PDF"
+                )));
+            }
+            for p in start..=end {
+                pages.push(p);
+                if pages.len() > MAX_MERGED_PAGES {
+                    return Err(RenderError::InvalidInput(format!(
+                        "selected pages exceed maximum limit ({MAX_MERGED_PAGES})"
+                    )));
+                }
+            }
+        } else {
+            let p: usize = tok.parse().map_err(|_| {
+                RenderError::InvalidInput(format!("invalid page number '{tok}' in '{ranges}'"))
+            })?;
+            if p == 0 || p > total_pages {
+                return Err(RenderError::InvalidInput(format!(
+                    "page {p} out of bounds for {total_pages}-page PDF"
+                )));
+            }
+            pages.push(p);
+            if pages.len() > MAX_MERGED_PAGES {
+                return Err(RenderError::InvalidInput(format!(
+                    "selected pages exceed maximum limit ({MAX_MERGED_PAGES})"
+                )));
+            }
+        }
+    }
+
+    if pages.is_empty() {
+        return Err(RenderError::InvalidInput(
+            "page ranges selected zero pages".to_string(),
+        ));
+    }
+    Ok(pages)
+}
+
+/// Filter an outline item tree so only items targeting pages present in `kept_pages`
+/// (or non-page actions) survive into the split document.
+fn filter_outline_items(items: &[OutlineItem], kept_pages: &BTreeSet<u32>) -> Vec<OutlineItem> {
+    let mut out = Vec::new();
+    for item in items {
+        let dest_ok = match &item.dest {
+            Some(PdfObj::Array(arr)) => arr
+                .first()
+                .and_then(PdfObj::as_ref)
+                .is_none_or(|pid| kept_pages.contains(&pid)),
+            _ => true,
+        };
+        let kept_children = filter_outline_items(&item.children, kept_pages);
+        if dest_ok {
+            out.push(OutlineItem {
+                title: item.title.clone(),
+                dest: item.dest.clone(),
+                action: item.action.clone(),
+                color: item.color.clone(),
+                flags: item.flags.clone(),
+                children: kept_children,
+            });
+        } else {
+            out.extend(kept_children);
+        }
+    }
+    out
+}
+
+/// Extract the selected 1-based `selected_pages` from an already-parsed PDF document
+/// into a standalone deterministic ISO 32000-1 (PDF 1.7) document.
+fn emit_selected_pages(
+    doc: &ParsedPdf,
+    catalog: &BTreeMap<String, PdfObj>,
+    all_pages: &[CollectedPage],
+    old_pages_nodes: &BTreeSet<u32>,
+    selected_pages: &[usize],
+) -> Result<PdfArtifact, RenderError> {
+    let catalog_id: u32 = 1;
+    let pages_root_id: u32 = 2;
+    let mut next_id: u32 = 3;
+
+    let mut out_objects: BTreeMap<u32, PdfObj> = BTreeMap::new();
+    let mut split_page_ids: Vec<u32> = Vec::with_capacity(selected_pages.len());
+
+    let mut excluded: BTreeSet<u32> = old_pages_nodes.clone();
+    excluded.insert(doc.root_id);
+    if let Some(st) = catalog.get("StructTreeRoot").and_then(PdfObj::as_ref) {
+        excluded.insert(st);
+    }
+
+    // Map each distinct selected old page ID to its first emitted output page ID (for outlines/links),
+    // while allocating fresh page object IDs for every entry in `selected_pages` (supporting duplicates).
+    let mut id_map: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut kept_old_page_ids: BTreeSet<u32> = BTreeSet::new();
+    let mut emitted_pages: Vec<(u32, &CollectedPage)> = Vec::with_capacity(selected_pages.len());
+
+    for &page_num in selected_pages {
+        let Some(page) = all_pages.get(page_num.saturating_sub(1)) else {
+            return Err(RenderError::InvalidInput(format!(
+                "page {page_num} out of bounds"
+            )));
+        };
+        let new_pid = next_id;
+        next_id += 1;
+        id_map.entry(page.old_id).or_insert(new_pid);
+        kept_old_page_ids.insert(page.old_id);
+        split_page_ids.push(new_pid);
+        emitted_pages.push((new_pid, page));
+    }
+
+    // Exclude unselected page objects so internal links don't pull dropped pages into output.
+    for page in all_pages {
+        if !kept_old_page_ids.contains(&page.old_id) {
+            excluded.insert(page.old_id);
+        }
+    }
+
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    let mut enqueued: BTreeSet<u32> = BTreeSet::new();
+    for &(_, page) in &emitted_pages {
+        enqueued.insert(page.old_id);
+        let mut refs = Vec::new();
+        for v in page.dict.values() {
+            collect_refs(v, &mut refs, 0);
+        }
+        for r in refs {
+            if !excluded.contains(&r) && doc.objects.contains_key(&r) && enqueued.insert(r) {
+                id_map.entry(r).or_insert_with(|| {
+                    let id = next_id;
+                    next_id += 1;
+                    id
+                });
+                queue.push_back(r);
+            }
+        }
+    }
+
+    // Filter `/Outlines` to bookmarks pointing to retained pages.
+    let raw_outlines: Vec<OutlineItem> = catalog
+        .get("Outlines")
+        .and_then(PdfObj::as_ref)
+        .and_then(|oid| doc.objects.get(&oid).and_then(PdfObj::as_dict))
+        .and_then(|od| od.get("First").and_then(PdfObj::as_ref))
+        .map(|first_id| {
+            let mut vis = BTreeSet::new();
+            collect_outline_siblings(doc, first_id, &mut vis, 0)
+        })
+        .unwrap_or_default();
+    let kept_outlines = filter_outline_items(&raw_outlines, &kept_old_page_ids);
+    for item in &kept_outlines {
+        let mut refs = Vec::new();
+        collect_outline_refs(item, &mut refs);
+        for r in refs {
+            if !excluded.contains(&r) && doc.objects.contains_key(&r) && enqueued.insert(r) {
+                id_map.entry(r).or_insert_with(|| {
+                    let id = next_id;
+                    next_id += 1;
+                    id
+                });
+                queue.push_back(r);
+            }
+        }
+    }
+
+    // BFS copy all reachable dependent objects.
+    while let Some(old_id) = queue.pop_front() {
+        let Some(orig_obj) = doc.objects.get(&old_id) else {
+            continue;
+        };
+        let mut refs = Vec::new();
+        collect_refs(orig_obj, &mut refs, 0);
+        for r in refs {
+            if !excluded.contains(&r) && doc.objects.contains_key(&r) && enqueued.insert(r) {
+                id_map.entry(r).or_insert_with(|| {
+                    let id = next_id;
+                    next_id += 1;
+                    id
+                });
+                queue.push_back(r);
+            }
+        }
+        if let Some(&new_id) = id_map.get(&old_id) {
+            let remapped = remap_obj(orig_obj, &id_map, 0);
+            out_objects.insert(new_id, remapped);
+        }
+    }
+
+    // Emit each selected `/Page` object pointing to unified `/Pages` root.
+    for (new_pid, page) in emitted_pages {
+        let mut remapped_dict = match remap_obj(&PdfObj::Dict(page.dict.clone()), &id_map, 0) {
+            PdfObj::Dict(d) => d,
+            _ => BTreeMap::new(),
+        };
+        remapped_dict.insert("Type".to_string(), PdfObj::Name("Page".to_string()));
+        remapped_dict.insert("Parent".to_string(), PdfObj::Ref(pages_root_id, 0));
+        out_objects.insert(new_pid, PdfObj::Dict(remapped_dict));
+    }
+
+    // Unified `/Pages` root (ID 2).
+    let mut pages_dict = BTreeMap::new();
+    pages_dict.insert("Type".to_string(), PdfObj::Name("Pages".to_string()));
+    pages_dict.insert(
+        "Kids".to_string(),
+        PdfObj::Array(
+            split_page_ids
+                .iter()
+                .map(|&id| PdfObj::Ref(id, 0))
+                .collect(),
+        ),
+    );
+    pages_dict.insert(
+        "Count".to_string(),
+        PdfObj::Int(split_page_ids.len() as i64),
+    );
+    out_objects.insert(pages_root_id, PdfObj::Dict(pages_dict));
+
+    // Remapped `/Outlines` if any survived.
+    let remapped_outlines: Vec<OutlineItem> = kept_outlines
+        .iter()
+        .map(|it| remap_outline_item(it, &id_map))
+        .collect();
+    let outlines_root_id = if !remapped_outlines.is_empty() {
+        let root_oid = next_id;
+        next_id += 1;
+        if let Some((first_id, last_id, total)) =
+            emit_outline_level(&remapped_outlines, root_oid, &mut next_id, &mut out_objects)
+        {
+            let mut od = BTreeMap::new();
+            od.insert("Type".to_string(), PdfObj::Name("Outlines".to_string()));
+            od.insert("First".to_string(), PdfObj::Ref(first_id, 0));
+            od.insert("Last".to_string(), PdfObj::Ref(last_id, 0));
+            od.insert("Count".to_string(), PdfObj::Int(total as i64));
+            out_objects.insert(root_oid, PdfObj::Dict(od));
+            Some(root_oid)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Unified `/Catalog` (ID 1).
+    let mut catalog_dict = BTreeMap::new();
+    catalog_dict.insert("Type".to_string(), PdfObj::Name("Catalog".to_string()));
+    catalog_dict.insert("Pages".to_string(), PdfObj::Ref(pages_root_id, 0));
+    if let Some(oid) = outlines_root_id {
+        catalog_dict.insert("Outlines".to_string(), PdfObj::Ref(oid, 0));
+    }
+    out_objects.insert(catalog_id, PdfObj::Dict(catalog_dict));
+
+    // Preserve non-reference `/Info` metadata.
+    let info_obj_id = {
+        let mut info = BTreeMap::new();
+        if let Some(iid) = doc.info_id {
+            if let Some(idict) = doc.objects.get(&iid).and_then(PdfObj::as_dict) {
+                for (k, v) in idict {
+                    if !matches!(v, PdfObj::Ref(_, _)) {
+                        info.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        info.insert(
+            "Producer".to_string(),
+            PdfObj::LiteralStr(b"html-css-pdf-rs".to_vec()),
+        );
+        let id = next_id;
+        next_id += 1;
+        out_objects.insert(id, PdfObj::Dict(info));
+        id
+    };
+
+    // Deterministic PDF 1.7 serialization with strict 20-byte xref entries.
+    let total_objects = next_id as usize;
+    let mut pdf_bytes: Vec<u8> = Vec::with_capacity(4096);
+    pdf_bytes.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+
+    let mut offsets: Vec<Option<usize>> = vec![None; total_objects];
+    for id in 1..next_id {
+        if let Some(obj) = out_objects.get(&id) {
+            if let Some(slot) = offsets.get_mut(id as usize) {
+                *slot = Some(pdf_bytes.len());
+            }
+            let hdr = format!("{id} 0 obj\n");
+            pdf_bytes.extend_from_slice(hdr.as_bytes());
+            serialize_obj(obj, &mut pdf_bytes);
+            pdf_bytes.extend_from_slice(b"\nendobj\n");
+        }
+    }
+
+    let xref_offset = pdf_bytes.len();
+    let mut xref_str = String::with_capacity(total_objects * 22 + 128);
+    let _ = writeln!(xref_str, "xref");
+    let _ = writeln!(xref_str, "0 {total_objects}");
+    xref_str.push_str("0000000000 65535 f \n");
+    for id in 1..total_objects {
+        match offsets.get(id).copied().flatten() {
+            Some(off) => {
+                let _ = writeln!(xref_str, "{off:010} 00000 n ");
+            }
+            None => {
+                xref_str.push_str("0000000000 65535 f \n");
+            }
+        }
+    }
+    let _ = writeln!(xref_str, "trailer");
+    let _ = writeln!(
+        xref_str,
+        "<< /Size {total_objects} /Root {catalog_id} 0 R /Info {info_obj_id} 0 R >>"
+    );
+    let _ = writeln!(xref_str, "startxref");
+    let _ = writeln!(xref_str, "{xref_offset}");
+    xref_str.push_str("%%EOF\n");
+    pdf_bytes.extend_from_slice(xref_str.as_bytes());
+
+    let info = inspect_pdf(&pdf_bytes)?;
+    let (page_width_pt, page_height_pt) = info
+        .media_boxes
+        .first()
+        .map_or((595.28, 841.89), |mb| (mb[2] - mb[0], mb[3] - mb[1]));
+
+    Ok(PdfArtifact {
+        bytes: pdf_bytes,
+        page_count: split_page_ids.len(),
+        page_width_pt,
+        page_height_pt,
+        extracted_text: String::new(),
+        vector_op_count: info.vector_op_count,
+    })
+}
+
+/// Extract a page-range subset (e.g. `"1-2,4"`, `"2-"`, `"all"`) from a PDF 1.4–1.7
+/// byte buffer into a clean deterministic PDF 1.7 document.
+pub fn split_pdf(pdf_bytes: &[u8], ranges: &str) -> Result<PdfArtifact, RenderError> {
+    let doc = parse_pdf_document(pdf_bytes, 0)?;
+    let Some(catalog) = doc.objects.get(&doc.root_id).and_then(PdfObj::as_dict) else {
+        return Err(RenderError::InvalidInput(format!(
+            "input PDF catalog object {} is missing",
+            doc.root_id
+        )));
+    };
+    let Some(pages_id) = catalog.get("Pages").and_then(PdfObj::as_ref) else {
+        return Err(RenderError::InvalidInput(
+            "input PDF catalog is missing /Pages reference".to_string(),
+        ));
+    };
+
+    let mut visited_pages = BTreeSet::new();
+    let mut old_pages_nodes = BTreeSet::new();
+    let mut all_pages = Vec::new();
+    collect_pages_rec(
+        &doc,
+        pages_id,
+        &InheritedPageProps::default(),
+        &mut visited_pages,
+        &mut old_pages_nodes,
+        &mut all_pages,
+        0,
+    )?;
+    if all_pages.is_empty() {
+        return Err(RenderError::InvalidInput(
+            "input PDF contains zero pages".to_string(),
+        ));
+    }
+
+    let selected = parse_page_ranges(ranges, all_pages.len())?;
+    emit_selected_pages(&doc, catalog, &all_pages, &old_pages_nodes, &selected)
+}
+
+/// Split a PDF into consecutive chunks of `interval` pages each (Gotenberg `splitMode=intervals`).
+pub fn split_pdf_intervals(
+    pdf_bytes: &[u8],
+    interval: usize,
+) -> Result<Vec<PdfArtifact>, RenderError> {
+    if interval == 0 {
+        return Err(RenderError::InvalidInput(
+            "split interval must be >= 1".to_string(),
+        ));
+    }
+    let doc = parse_pdf_document(pdf_bytes, 0)?;
+    let Some(catalog) = doc.objects.get(&doc.root_id).and_then(PdfObj::as_dict) else {
+        return Err(RenderError::InvalidInput(format!(
+            "input PDF catalog object {} is missing",
+            doc.root_id
+        )));
+    };
+    let Some(pages_id) = catalog.get("Pages").and_then(PdfObj::as_ref) else {
+        return Err(RenderError::InvalidInput(
+            "input PDF catalog is missing /Pages reference".to_string(),
+        ));
+    };
+    let mut visited_pages = BTreeSet::new();
+    let mut old_pages_nodes = BTreeSet::new();
+    let mut all_pages = Vec::new();
+    collect_pages_rec(
+        &doc,
+        pages_id,
+        &InheritedPageProps::default(),
+        &mut visited_pages,
+        &mut old_pages_nodes,
+        &mut all_pages,
+        0,
+    )?;
+    if all_pages.is_empty() {
+        return Err(RenderError::InvalidInput(
+            "input PDF contains zero pages".to_string(),
+        ));
+    }
+
+    let mut out = Vec::new();
+    let mut start = 1usize;
+    while start <= all_pages.len() {
+        let end = (start + interval - 1).min(all_pages.len());
+        let chunk: Vec<usize> = (start..=end).collect();
+        out.push(emit_selected_pages(
+            &doc,
+            catalog,
+            &all_pages,
+            &old_pages_nodes,
+            &chunk,
+        )?);
+        start = end + 1;
+    }
+    Ok(out)
 }

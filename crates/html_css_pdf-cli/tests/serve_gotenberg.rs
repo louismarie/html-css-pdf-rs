@@ -959,3 +959,181 @@ fn cli_render_and_gotenberg_serve_facturx_pdfa3b_poppler_and_roundtrip() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_validate_pdfa_split_and_encrypt_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let port = free_port();
+    let tmp = std::env::temp_dir().join(format!("html-css-pdf-pass13-cli-{port}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+    // 1. Render a Factur-X EN 16931 PDF/A-3b invoice and validate via `validate-pdfa --json --require-facturx`
+    let inv_xml = build_cii_xml(&FacturXInvoiceData {
+        profile: FacturXProfile::En16931,
+        invoice_id: "CLI-FX-2026-77".to_string(),
+        issue_date_yyyymmdd: "20260615".to_string(),
+        currency: "EUR".to_string(),
+        seller_name: "Soleil Components SAS".to_string(),
+        seller_vat_id: "FR98765432100".to_string(),
+        seller_country: "FR".to_string(),
+        buyer_name: "Rhein Robotics GmbH".to_string(),
+        buyer_country: "DE".to_string(),
+        tax_basis_total: 4000.0,
+        tax_total: 800.0,
+        grand_total: 4800.0,
+        due_payable: 4800.0,
+        lines: vec![FacturXLineItem {
+            id: "1".to_string(),
+            name: "LiDAR Depth Module".to_string(),
+            quantity: 4.0,
+            unit_code: "C62".to_string(),
+            unit_price: 1000.0,
+            vat_rate: 20.0,
+            line_total: 4000.0,
+        }],
+    });
+    let xml_path = tmp.join("factur-x.xml");
+    let inv_html_path = tmp.join("inv.html");
+    let inv_pdf_path = tmp.join("inv.pdf");
+    std::fs::write(&xml_path, &inv_xml).expect("write xml");
+    std::fs::write(
+        &inv_html_path,
+        "<!doctype html><html><body><h1>Invoice CLI-FX-2026-77</h1><p>4800.00 EUR</p></body></html>",
+    )
+    .expect("write html");
+
+    let render_out = Command::new(bin)
+        .args([
+            "render",
+            inv_html_path.to_str().expect("utf8"),
+            "-o",
+            inv_pdf_path.to_str().expect("utf8"),
+            "--facturx-xml",
+            xml_path.to_str().expect("utf8"),
+            "--facturx-profile",
+            "EN16931",
+        ])
+        .output()
+        .expect("render facturx");
+    assert!(
+        render_out.status.success(),
+        "render failed: {}",
+        String::from_utf8_lossy(&render_out.stderr)
+    );
+
+    let val_out = Command::new(bin)
+        .args([
+            "validate-pdfa",
+            inv_pdf_path.to_str().expect("utf8"),
+            "--json",
+            "--require-facturx",
+        ])
+        .output()
+        .expect("validate-pdfa");
+    assert!(
+        val_out.status.success(),
+        "validate-pdfa failed: {}",
+        String::from_utf8_lossy(&val_out.stderr)
+    );
+    let rep_json: serde_json::Value =
+        serde_json::from_slice(&val_out.stdout).expect("parse validate-pdfa json");
+    assert_eq!(rep_json["valid"], true);
+    assert_eq!(rep_json["is_pdfa3b"], true);
+    assert_eq!(rep_json["is_facturx"], true);
+    assert_eq!(rep_json["invoice_id"], "CLI-FX-2026-77");
+
+    // 2. Negative corruption test: tamper `/AF [` -> `/XX [` and assert `validate-pdfa` exits non-zero
+    let mut corrupted = std::fs::read(&inv_pdf_path).expect("read inv pdf");
+    let af_pos = corrupted
+        .windows(5)
+        .position(|w| w == b"/AF [")
+        .expect("find /AF [");
+    corrupted[af_pos + 1] = b'X';
+    corrupted[af_pos + 2] = b'X';
+    let bad_pdf_path = tmp.join("corrupted.pdf");
+    std::fs::write(&bad_pdf_path, &corrupted).expect("write corrupted");
+    let bad_val = Command::new(bin)
+        .args([
+            "validate-pdfa",
+            bad_pdf_path.to_str().expect("utf8"),
+            "--json",
+        ])
+        .output()
+        .expect("validate corrupted");
+    assert!(!bad_val.status.success());
+    let bad_json: serde_json::Value =
+        serde_json::from_slice(&bad_val.stdout).expect("parse corrupted json");
+    assert_eq!(bad_json["valid"], false);
+
+    // 3. CLI `split --ranges 1-2,4` and `encrypt`
+    let multi_html_path = tmp.join("multi.html");
+    let multi_pdf_path = tmp.join("multi.pdf");
+    let split_pdf_path = tmp.join("split.pdf");
+    let enc_pdf_path = tmp.join("enc.pdf");
+    std::fs::write(
+        &multi_html_path,
+        "<!doctype html><html><head><style>.p{page-break-after:always;}</style></head><body>\
+         <div class=\"p\">P1_ONE</div><div class=\"p\">P2_TWO</div>\
+         <div class=\"p\">P3_THREE</div><div>P4_FOUR</div></body></html>",
+    )
+    .expect("write multi");
+    let r = Command::new(bin)
+        .args([
+            "render",
+            multi_html_path.to_str().expect("utf8"),
+            "-o",
+            multi_pdf_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("render multi");
+    assert!(r.status.success());
+
+    let sp = Command::new(bin)
+        .args([
+            "split",
+            multi_pdf_path.to_str().expect("utf8"),
+            "--ranges",
+            "1-2,4",
+            "-o",
+            split_pdf_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("cli split");
+    assert!(
+        sp.status.success(),
+        "cli split failed: {}",
+        String::from_utf8_lossy(&sp.stderr)
+    );
+    assert_eq!(
+        inspect_pdf(&std::fs::read(&split_pdf_path).expect("read split"))
+            .expect("inspect split")
+            .page_count,
+        3
+    );
+
+    let en = Command::new(bin)
+        .args([
+            "encrypt",
+            split_pdf_path.to_str().expect("utf8"),
+            "-o",
+            enc_pdf_path.to_str().expect("utf8"),
+            "--user-password",
+            "cli-secret",
+            "--no-copy",
+        ])
+        .output()
+        .expect("cli encrypt");
+    assert!(
+        en.status.success(),
+        "cli encrypt failed: {}",
+        String::from_utf8_lossy(&en.stderr)
+    );
+    assert!(
+        inspect_pdf(&std::fs::read(&enc_pdf_path).expect("read enc"))
+            .expect("inspect enc")
+            .is_encrypted
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

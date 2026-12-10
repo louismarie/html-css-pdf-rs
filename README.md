@@ -4,7 +4,7 @@
 > Not affiliated with or endorsed by the upstream project or trademark holders.
 
 Browser-free HTML/CSS Paged Media to PDF 1.7 / **PDF/A-3b** rendering engine & Gotenberg-compatible HTTP microservice in pure Rust (`#![forbid(unsafe_code)]`, zero `.unwrap()`/`.expect()` in library code, deterministic byte-for-byte output).
-**Why:** SaaS backends run 500 MB–1 GB Chromium/Gotenberg containers or slow Python WeasyPrint workers just to render invoices, quotes, contracts, forms, and reports to PDF. `html-css-pdf-rs` renders subsetted multi-script Unicode (LTR + RTL/BiDi), bookmarked (`/Outlines`), interactive fillable (`/AcroForm`), password-encrypted (ISO 32000-1 128-bit RC4), and EN 16931 Factur-X / ZUGFeRD 2.x PDF/A-3b e-invoice PDFs — and natively merges multi-page PDFs — at **292–1,278 PDFs/sec** using **11–16 MB peak RSS** with sandboxed, drop-in `/forms/chromium/convert/html` and `/forms/pdfengines/merge` HTTP endpoints and **0.9852 mean visual SSIM** (min **0.9451**) across **202 live headless `google-chrome` fixtures**.
+**Why:** SaaS backends run 500 MB–1 GB Chromium/Gotenberg containers or slow Python WeasyPrint workers just to render invoices, quotes, contracts, forms, and reports to PDF. `html-css-pdf-rs` renders subsetted multi-script Unicode (LTR + RTL/BiDi), CSS multi-column print layouts, bookmarked (`/Outlines`), interactive fillable (`/AcroForm`), password-encrypted (ISO 32000-1 128-bit RC4), and EN 16931 Factur-X / ZUGFeRD 2.x PDF/A-3b e-invoice PDFs — plus natively merges, splits, encrypts, converts Markdown, and preflight-validates PDF/A-3b (`validate-pdfa`) — at **303–1,278 PDFs/sec** using **11–16 MB peak RSS** with sandboxed, drop-in Gotenberg HTTP endpoints (`/forms/chromium/convert/html`, `/forms/chromium/convert/markdown`, `/forms/pdfengines/merge`, `/forms/pdfengines/split`, `/forms/pdfengines/encrypt`) and **0.9853 mean visual SSIM** (min **0.9451**) across **226 live headless `google-chrome` fixtures**.
 
 ---
 
@@ -29,18 +29,21 @@ Clone and work on https://github.com/louismarie/html-css-pdf-rs.
 
 ## Measured Parity & Performance (vs Real Headless Chromium)
 
-Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-footer --print-to-pdf` across the **202-fixture print-to-PDF corpus** (`parity/manifest.json`), with `pdftotext` Unicode text extraction, Poppler zero-stderr validation (`pdfinfo`/`pdftotext`/`pdftoppm`/`pdfdetach`, including `-upw` live decryption, wrong-password rejection, and Factur-X XML extraction round-trips), and 96-DPI `pdftoppm` windowed SSIM visual diffing:
+Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-footer --print-to-pdf` across the **226-fixture print-to-PDF corpus** (`parity/manifest.json`), with `pdftotext` Unicode text extraction, Poppler zero-stderr validation (`pdfinfo`/`pdftotext`/`pdftoppm`/`pdfdetach`, including `-upw` live decryption, wrong-password rejection, and Factur-X XML extraction round-trips), `validate-pdfa` structural ISO 19005-3 preflight checks, and 96-DPI `pdftoppm` windowed SSIM visual diffing:
 
 ### Differential Parity Summary
 
 | Metric | Measured Result |
 |---|---|
-| Structural, Poppler zero-stderr & text corpus gate (`verify --strict`) | **202/202 (100.0%)** |
-| Page count parity vs Headless Chromium | **202/202 (100.0%)** |
-| MediaBox dimension parity (±1.0 pt, all pages incl. mixed portrait/landscape) | **202/202 (100.0%)** |
-| `pdftotext` Unicode token recall vs Headless Chromium | **99.80%** across all 202 fixtures (including Hebrew/Arabic RTL + LTR numeric BiDi runs, multi-script math/Greek/Cyrillic/currency symbols, encrypted PDFs decrypted with `-upw`, and rotated text) |
-| Rasterized 96-DPI visual SSIM (mean across 202 fixtures) | **0.9852** (min **0.9451** across all 202 fixtures — lifted from `0.8857` via Blink 0.01px font-size quantization, fallback-font line-metric expansion, and distinct `LiberationMono`/`DejaVuSansMono` families) |
-| Total corpus latency (202 fixtures, Rust vs Chrome) | **2,909.80 ms** vs **327,102.2 ms** (**112.4x faster**; Chrome mean peak RSS **211.4 MB**) |
+| Structural, Poppler zero-stderr & text corpus gate (`verify --strict`) | **226/226 (100.0%)** |
+| Page count parity vs Headless Chromium | **226/226 (100.0%)** |
+| MediaBox dimension parity (±1.0 pt, all pages incl. mixed portrait/landscape) | **226/226 (100.0%)** |
+| `pdftotext` Unicode token recall vs Headless Chromium | **99.82%** across all 226 fixtures (including Hebrew/Arabic RTL + LTR numeric BiDi runs, multi-script math/Greek/Cyrillic/currency symbols, encrypted PDFs decrypted with `-upw`, and rotated text) |
+| Rasterized 96-DPI visual SSIM (mean across 226 fixtures) | **0.9853** (min **0.9451** across all 226 fixtures — lifted from `0.8857` via Blink 0.01px font-size quantization, fallback-font line-metric expansion, and distinct `LiberationMono`/`DejaVuSansMono` families) |
+| Total corpus latency (226 fixtures, Rust vs Chrome) | **1,748.77 ms** vs **252,666.3 ms** (**144.5x faster**; Chrome mean peak RSS **211.7 MB**) |
+| PDF/A-3b & Factur-X Structural Preflight Validator (`validate-pdfa`) | Pure-Rust ISO 19005-3 & Factur-X/ZUGFeRD structural analyzer (`validate_pdfa3`, CLI `html-css-pdf-rs validate-pdfa <file.pdf> --json`) verifying `%PDF-` header + 4-byte binary comment, `/OutputIntents` sRGB ICC (`acsp`), `/Metadata` XMP (`pdfaid:part=3`, `conformance=B`, `fx:*`), `/Catalog /AF` `/Filespec` + `/AFRelationship`, embedded `/EF /F` MD5 `/CheckSum`, stack-based CII XML well-formedness & mandatory fields (`ID`, `IssueDateTime`, `GrandTotalAmount`, `CurrencyID`), 100% embedded fonts, and zero prohibited `/Encrypt`, `/JavaScript`/`/JS`, `/Launch`, or `/AA` actions |
+| Complete Gotenberg Drop-In Endpoints (`split`, `encrypt`, `markdown`) | Native pure-Rust PDF page-range splitter (`split_pdf`, CLI `split --ranges 1-2,4`, `POST /forms/pdfengines/split`), standalone PDF encryption (`encrypt_pdf_document`, CLI `encrypt`, `POST /forms/pdfengines/encrypt`), and pure-Rust CommonMark/GFM Markdown -> HTML -> PDF renderer supporting Gotenberg `{{ toHTML "file.md" }}` templates (`POST /forms/chromium/convert/markdown`) — all verified live via Poppler `pdfinfo`/`pdftotext` |
+| CSS Multi-Column Print Layout (`columns`, `column-count`, `column-width`, `column-gap`, `column-rule`) | CSS Multi-Column §3.4 `columns` shorthand (`column-count` + `column-width`), `column-gap`, solid/dashed/dotted/double `column-rule`, `column-span: all` banners, `break-inside: avoid-column`, `break-before`/`break-after: column`, `column-fill: auto | balance`, and RTL column flow — verified live against headless `google-chrome` |
 | EN 16931 Factur-X / ZUGFeRD 2.x PDF/A-3b E-Invoice Packaging (`--facturx-xml`, `--facturx-profile`) | Pure-Rust CII XML builder & validator across all 5 conformance profiles (`MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`), embedding `factur-x.xml` with `/AF`, `/AFRelationship /Alternative`, `/Subtype /text#2Fxml`, RFC 1321 MD5 `/CheckSum`, sRGB ICC v2.1 `/OutputIntents`, and full XMP `fx:` extension schema across CLI, library, and Gotenberg `serve` (`facturxXml`/`facturxProfile`); verified live via Poppler `pdfdetach` lossless round-trip |
 | Print Pagination, Typography & Grid Level 2 (`box-decoration-break`, `text-shadow`, `subgrid`, `conic-gradient`) | `box-decoration-break: clone` repeating borders, border-radius, background & padding across multi-page splits; multi-layer CSS `text-shadow`; CSS Grid Level 2 `grid-template-columns`/`rows: subgrid`; `position: sticky` print banners; multi-stop `conic-gradient(...)` pie/donut charts; `border-image` gradient frames; and `white-space: break-spaces` |
 | Native ISO 32000-1 PDF Password Encryption (`--user-password`, `--owner-password`, `--no-print`, `--no-copy`) | Pure-Rust `#![forbid(unsafe_code)]` Standard Security Handler (V=2, R=3, 128-bit RC4, Algorithms 1/2/3/5) encrypting all streams & strings across CLI `render`, `merge`, and Gotenberg `serve` (`userPassword`/`ownerPassword`/`noPrint`/`noCopy`); verified live via Poppler (`pdfinfo` reports `Encrypted: yes`, rejects missing/wrong passwords, extracts 100% text with `-upw` and zero stderr) |
@@ -52,8 +55,8 @@ Measured on Linux x86_64 against `google-chrome --headless=new --no-pdf-header-f
 | Auto-generated PDF Bookmarks (`/Outlines`) | Hierarchical `<h1>`–`<h3>` outline tree with exact page & Y `/Dest`, UTF-16BE Unicode titles, toggleable via `--bookmarks` / `--no-bookmarks` |
 | PDF/A-3b & XMP Metadata (`--pdfa3` & standard PDF 1.7) | Standard `/Info` + XMP `/Metadata` (Dublin Core `dc:title`, `dc:creator`, `dc:description`, `pdf:Keywords`) verified via `pdfinfo`; full PDF/A-3b mode adds `pdfaid:part=3`, Factur-X extension schema, sRGB ICC v2.1 `/OutputIntents`, `/MarkInfo`, `/AF` + `/AFRelationship`, deterministic `/ID`, 0 unembedded fonts |
 | Security & DoS hardening | `ResourceLoader` LFI/size-cap/regular-file sandbox (`FileAccess::Deny` in `serve` mode, incl. CSS `background-image` & `/forms/pdfengines/merge`), strict URI blocking (`javascript:`/`vbscript:`/`data:`), CSS `var()` cycle & 16 KiB expansion guard, SVG `<use>` cycle & expansion-budget guard, Servo-style linear selector matcher + memoized `~` sibling cache, bounded `:not()` / `calc()` / `@supports` / DOM depth, overflow-safe `:nth-child`, PDF operand clamping, strict HTTP `413`/`400` validation |
-| Byte-for-byte determinism | **202/202 (100.0%)** |
-| Memory safety & panic safety | `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` in `html_css_pdf-core`, **132 tests** (`PROPTEST_CASES=1000`) |
+| Byte-for-byte determinism | **226/226 (100.0%)** |
+| Memory safety & panic safety | `#![forbid(unsafe_code)]`, 0 `.unwrap()`/`.expect()` in `html_css_pdf-core`, **149 tests** (`PROPTEST_CASES=1000`) |
 
 ### Visual SSIM & TrueType Subsetting Size Impact
 
@@ -242,17 +245,41 @@ Pure-Rust TrueType glyph subsetting (`subsetter`, `#![forbid(unsafe_code)]` comp
 | `200_construction_boq_cost_estimate_multipage` (2-page construction BOQ) | **100.2 KB** | **0.9616** | Construction Bill of Quantities cost estimate with 34 line items, repeating `<thead>` & `<tfoot>` |
 | `201_eu_energy_efficiency_building_certificate` (EU Energy EPC) | **40.9 KB** | **0.9906** | EU Building Energy Performance Certificate with A–G efficiency ladder, SVG gauge & retrofit table |
 | `202_comprehensive_pass12_facturx_subgrid_print_showcase` (Pass 12 showcase) | **53.0 KB** | **0.9881** | Unified Pass 12 showcase: Factur-X EN 16931 PDF/A-3b, `text-shadow`, `subgrid`, `conic-gradient`, `border-image` & `break-spaces` |
+| `203_multicolumn_2col_magazine_editorial_rule_banner` (2-col magazine) | **57.9 KB** | **0.9841** | Two-column print magazine feature with `column-rule`, `column-span: all` hero & pull-quote, and `break-inside: avoid-column` |
+| `204_multicolumn_3col_newspaper_broadsheet_double_rule` (3-col broadsheet) | **61.0 KB** | **0.9893** | Three-column newspaper front page with `3pt double` `column-rule` dividers & full-width `column-span: all` masthead |
+| `205_multicolumn_pharma_patient_leaflet_3col` (3-col pharma PIL) | **50.6 KB** | **0.9619** | Dense 3-column pharmaceutical patient leaflet (`columns: 155pt 3`, dashed `column-rule`, `break-inside: avoid-column` warnings) |
+| `206_multicolumn_legal_contract_terms_avoid_column` (2-col legal MSA) | **71.2 KB** | **0.9917** | Two-column Master Services Agreement with `break-inside: avoid-column` clauses & `column-span: all` execution signatures |
+| `207_multicolumn_quarterly_investor_letter` (Investor letter) | **43.2 KB** | **0.9601** | Quarterly investor letter combining `column-span: all` KPI strip, 2-col commentary & `break-before: column` section start |
+| `208_multicolumn_academic_journal_column_width` (Academic `column-width`) | **71.5 KB** | **0.9917** | Academic archival computing paper using CSS `columns: 220pt` auto-computed column count & `column-span: all` abstract |
+| `209_facturx_minimum_einvoice_preflight_pdfa3b` (Factur-X `MINIMUM`) | **39.4 KB** | **0.9964** | Factur-X `MINIMUM` PDF/A-3b e-invoice verified by `validate-pdfa` preflight & Poppler zero-stderr |
+| `210_facturx_basic_einvoice_preflight_pdfa3b` (Factur-X `BASIC`) | **47.1 KB** | **0.9926** | Factur-X `BASIC` PDF/A-3b e-invoice with 4 line items & MD5 `/CheckSum` verified by `validate-pdfa` |
+| `211_facturx_en16931_einvoice_preflight_pdfa3b` (Factur-X `EN16931`) | **46.3 KB** | **0.9916** | Factur-X `EN 16931` B2B industrial PDF/A-3b e-invoice with SEPA wire instructions verified by `validate-pdfa` |
+| `212_facturx_extended_einvoice_preflight_pdfa3b` (Factur-X `EXTENDED`) | **47.8 KB** | **0.9932** | Factur-X `EXTENDED` cross-border EU PDF/A-3b e-invoice verified by `validate-pdfa` structural preflight |
+| `213_architectural_spec_sheet_elevation_svg` (Architectural spec) | **46.4 KB** | **0.9790** | Architectural facade elevation spec sheet with inline SVG drawing, dimension ticks & material schedule |
+| `214_technical_api_reference_book_multipage` (2-page API manual) | **77.1 KB** | **0.9913** | Two-page Gotenberg REST API reference book with hierarchical `h1`–`h3` `/Outlines` bookmarks & JSON payloads |
+| `215_multilingual_eu_shipping_manifest_barcodes` (EU shipping manifest) | **56.0 KB** | **0.9965** | Multilingual Latin/French/German/Greek/Cyrillic EU customs manifest with HS tariff codes & inline SVG barcode |
+| `216_svg_gantt_project_timeline_roadmap` (SVG Gantt roadmap) | **42.8 KB** | **0.9819** | Enterprise Q1–Q4 engineering Gantt chart built with crisp inline SVG bars, milestones & exit-criteria table |
+| `217_financial_balance_sheet_footnote_annotations` (IFRS balance sheet) | **67.1 KB** | **0.9829** | Audited IFRS consolidated balance sheet with comparative columns, `3pt double` grand totals & superscript footnotes |
+| `218_markdown_rendered_engineering_rfc_report` (Markdown RFC report) | **59.3 KB** | **0.9870** | Engineering RFC matching the pure-Rust Markdown->HTML->PDF pipeline (GFM tables, code fences, blockquotes, checklists) |
+| `219_clinical_trial_protocol_summary_3col` (3-col clinical protocol) | **51.9 KB** | **0.9834** | Clinical trial Phase III protocol synopsis with 3-column criteria cards (`break-inside: avoid-column`) & dosing table |
+| `220_supply_chain_bill_of_lading_landscape` (Landscape Bill of Lading) | **41.7 KB** | **0.9976** | A4 landscape ocean freight Bill of Lading with container seal manifest & inline SVG barcode |
+| `221_cybersecurity_soc2_audit_attestation_pdfa3` (PDF/A-3b SOC 2) | **53.5 KB** | **0.9971** | Archival PDF/A-3b SOC 2 Type II attestation certificate verified by `validate-pdfa` with embedded JSON evidence |
+| `222_saas_annual_pricing_matrix_encrypted` (Encrypted pricing matrix) | **40.7 KB** | **0.9936** | Confidential enterprise volume pricing schedule encrypted with ISO 32000-1 RC4 (`no_copy`) verified live via `-upw` |
+| `223_university_course_catalog_2col_multipage` (2-page 2-col catalog) | **58.9 KB** | **0.9934** | Two-page university course catalog in 2-col layout with `column-rule`, `column-span: all` department banners & cards |
+| `224_real_estate_commercial_appraisal_report` (CRE appraisal report) | **46.3 KB** | **0.9909** | Commercial property valuation & comparable sales report with inline SVG cap-rate yield chart |
+| `225_aerospace_maintenance_checklist_acroform` (Aerospace `/AcroForm`) | **58.6 KB** | **0.9542** | Interactive ISO 32000-1 `/AcroForm` EASA Part-145 line maintenance inspection log with fillable fields & checkboxes |
+| `226_pass13_comprehensive_pdfa3_multicol_showcase` (Pass 13 showcase) | **57.3 KB** | **0.9794** | Pass 13 milestone showcase uniting `validate-pdfa` Factur-X EN 16931 PDF/A-3b, 3-col print layout & SVG sparkline |
 
 ### Latency, Throughput & Peak RSS Benchmarks (`bench-server` & `./scripts/bench.sh`)
 
 | Workload | `html-css-pdf-rs` | Headless Chromium / Gotenberg | Speedup / RAM Savings |
 |---|---:|---:|---|
 | **Gotenberg HTTP load test (`bench-server`)**: 200 concurrent multipart requests (`POST /forms/chromium/convert/html`, 8 threads) | **488.5–1,277.7 PDFs/sec** · **14.6–16.3 MB peak RSS** (200/200 validated) | ~1–3 PDFs/s per Chrome tab · 500 MB–1 GB+ container | Drop-in Gotenberg replacement |
-| 1-page A4 B2B Invoice (in-process `FontCache`, 100x mean) | **3.42 ms** (p50 **3.37 ms**, 292 PDFs/s single-thread) | 751.4 ms / 212.0 MB RSS | **220x faster** in-process |
-| 1-page A4 B2B Invoice (cold CLI process) | **20.70 ms** · **11.38 MB peak RSS** | 751.4 ms / 212.0 MB RSS | **36.3x faster** · **18.6x less RAM** |
-| 20-page Invoice Batch Stress (in-process / cold CLI) | **36.74 ms** (1.84 ms/page) / **50.29 ms** (**12.48 MB RSS**) | 878.0 ms / 217.4 MB RSS | **24x faster** in-process · **17.4x less RAM** |
-| 50-page Product Catalog Stress (in-process, 10,650 vector ops) | **197.03 ms** (3.94 ms/page, 971 KB) | ~2,000+ ms / ~220 MB RSS | **10x+ faster** · **0.9922 SSIM** |
-| **100-page Enterprise Financial Book Stress** (2,000 ledger rows, gradients, `<colgroup>`, `@page` counters) | **652.89 ms** (6.53 ms/page, 2.86 MB) / cold CLI **591.21 ms** (**87.22 MB RSS**) | Poppler zero-stderr: **PASS** | Sub-second 100-page book |
+| 1-page A4 B2B Invoice (in-process `FontCache`, 100x mean) | **3.30 ms** (p50 **3.25 ms**, 303 PDFs/s single-thread) | 1,047.6 ms / 211.3 MB RSS | **318x faster** in-process |
+| 1-page A4 B2B Invoice (cold CLI process) | **23.23 ms** · **11.50 MB peak RSS** | 1,047.6 ms / 211.3 MB RSS | **45.1x faster** · **18.4x less RAM** |
+| 20-page Invoice Batch Stress (in-process / cold CLI) | **38.40 ms** (1.92 ms/page) / **60.12 ms** (**12.62 MB RSS**) | 1,190.4 ms / 216.0 MB RSS | **31x faster** in-process · **17.1x less RAM** |
+| 50-page Product Catalog Stress (in-process, 10,650 vector ops) | **178.73 ms** (3.58 ms/page, 971 KB) | ~2,000+ ms / ~220 MB RSS | **11x+ faster** · **0.9922 SSIM** |
+| **100-page Enterprise Financial Book Stress** (2,000 ledger rows, gradients, `<colgroup>`, `@page` counters) | **660.37 ms** (6.60 ms/page, 2.86 MB) / cold CLI **709.80 ms** (**87.73 MB RSS**) | Poppler zero-stderr: **PASS** | Sub-second 100-page book |
 
 See [PARITY.md](./PARITY.md) for the live auto-generated per-fixture scoreboard.
 
@@ -298,6 +325,25 @@ curl -X POST http://127.0.0.1:3000/forms/pdfengines/merge \
   -F "files=@2_landscape_ledger.pdf" \
   -F "files=@3_appendix.pdf" \
   -o merged.pdf
+
+# Drop-in Gotenberg PDF split endpoint (extracts 1-based page ranges into a clean PDF 1.7)
+curl -X POST http://127.0.0.1:3000/forms/pdfengines/split \
+  -F "files=@book.pdf" \
+  -F "ranges=1-2,4" \
+  -o excerpt.pdf
+
+# Drop-in Gotenberg PDF encrypt endpoint (ISO 32000-1 128-bit RC4 password & permission flags)
+curl -X POST http://127.0.0.1:3000/forms/pdfengines/encrypt \
+  -F "files=@invoice.pdf" \
+  -F "userPassword=secret" \
+  -F "noCopy=true" \
+  -o protected.pdf
+
+# Drop-in Gotenberg Markdown -> HTML -> PDF endpoint (supports {{ toHTML "file.md" }} templates or standalone .md)
+curl -X POST http://127.0.0.1:3000/forms/chromium/convert/markdown \
+  -F "files=@index.html" \
+  -F "files=@file.md" \
+  -o release-notes.pdf
 ```
 
 ### CLI (`html-css-pdf-rs`)
@@ -308,6 +354,15 @@ cargo run --release -p html_css_pdf-cli -- render invoice.html -o invoice.pdf
 
 # Merge N PDFs (mixed portrait/landscape, preserving fonts, images, links & /Outlines) into one PDF 1.7
 cargo run --release -p html_css_pdf-cli -- merge cover.pdf ledger.pdf appendix.pdf -o packet.pdf
+
+# Split a PDF by 1-based page ranges (e.g. 1-2,4, 3-, -2, all)
+cargo run --release -p html_css_pdf-cli -- split book.pdf --ranges 1-2,4 -o excerpt.pdf
+
+# Encrypt an existing PDF with ISO 32000-1 128-bit RC4 passwords & permission restrictions
+cargo run --release -p html_css_pdf-cli -- encrypt invoice.pdf -o protected.pdf --user-password "secret" --no-copy
+
+# Preflight-validate any PDF against ISO 19005-3 PDF/A-3b & Factur-X / ZUGFeRD conformance (JSON or text)
+cargo run --release -p html_css_pdf-cli -- validate-pdfa facturx.pdf --json --require-facturx
 
 # Disable automatic PDF /Outlines bookmarks if desired
 cargo run --release -p html_css_pdf-cli -- render invoice.html -o invoice.pdf --no-bookmarks
@@ -368,7 +423,7 @@ Every feature in this repository is gated by a **differential parity harness** (
 
 - **Oracle:** Headless Chromium (`--print-to-pdf`) + `pdftotext` extraction + `pdftoppm` 96-DPI rasterization + windowed SSIM visual diff + PDF 1.7 structure/MediaBox/links/attachments/vector verification
 - **Modes:**
-  - `cargo run -p html_css_pdf-parity -- verify --strict` — runs the Rust engine against all 202 recorded fixtures, Poppler zero-stderr & `pdfinfo`/`pdfdetach` checks (including live password-decryption & Factur-X XML round-trip checks), & invariants, regenerates `PARITY.md` and `parity/parity-report.json`.
+  - `cargo run -p html_css_pdf-parity -- verify --strict` — runs the Rust engine against all 226 recorded fixtures, Poppler zero-stderr & `pdfinfo`/`pdfdetach` checks (including live password-decryption, `validate-pdfa` preflight, & Factur-X XML round-trip checks), & invariants, regenerates `PARITY.md` and `parity/parity-report.json`.
   - `cargo run --release -p html_css_pdf-parity -- verify --strict --live-oracle` — runs both headless Chromium and the Rust engine side-by-side and compares page count, MediaBox, `pdftotext` recall, 96-DPI SSIM, latency, and peak RSS.
   - `cargo run --release -p html_css_pdf-parity -- bench-server` — boots `html-css-pdf-rs serve`, fires 200 concurrent Gotenberg multipart requests across 8 threads, validates every returned PDF, and measures throughput, p50/p99 latency, and peak server RSS.
   - `./scripts/verify-parity.sh` — full local & CI quality gate (`fmt`, `clippy -D warnings`, unit tests, live HTTP server integration tests, `proptest` fuzzing, parity harness, release build).
@@ -386,6 +441,7 @@ Every feature in this repository is gated by a **differential parity harness** (
 - [x] Production B2B PDF 1.7, **PDF/A-3b** & **Native PDF Merger**: pure-Rust `#![forbid(unsafe_code)]` PDF 1.4–1.7 document merger (`merge_pdfs`, CLI `html-css-pdf-rs merge`, and Gotenberg **`POST /forms/pdfengines/merge`** renumbering object IDs cleanly while preserving mixed `/MediaBox`, fonts, images, links, `/AcroForm` widgets & `/Outlines` bookmarks with Poppler zero-stderr), **auto-generated hierarchical PDF Bookmarks / Document Outline (`/Outlines`)** from `<h1>`–`<h3>` (`--bookmarks` / `--no-bookmarks`), sanitized clickable `<a href="...">` external `/URI` (blocking `javascript:`/`vbscript:`/`data:`) and internal `<a href="#id">` **`/Dest [ pageRef /XYZ left top null ]`** block & inline anchor links across paginated pages, PDF `/Info` + XMP `/Metadata` (verified via `pdfinfo`), full **PDF/A-3b** mode (`--pdfa3` / `pdfa=PDF/A-3b`: XMP `/Metadata` with Factur-X extension schema, embedded sRGB ICC v2.1 `/OutputIntents`, `/MarkInfo`, deterministic `/ID`, `/AF` + `/EmbeddedFiles` + `/AFRelationship /Alternative`, 100% embedded fonts), and full drop-in Gotenberg HTTP microservice mode (`serve`, `GET /health`, `POST /forms/chromium/convert/html` with `paperWidth`/`paperHeight`/`margin*`/`landscape`/`printBackground`/`preferCssPageSize`/`scale`/`header.html`/`footer.html`/`pdfa`, `POST /forms/pdfengines/merge`, strict `FileAccess::Deny` LFI sandbox & `413`/`400` validation)
 - [x] **Native ISO 32000-1 PDF Password Encryption & Modern CSS Print Polish**: pure-Rust `#![forbid(unsafe_code)]` PDF Standard Security Handler (V=2, R=3, 128-bit RC4, Algorithms 1/2/3/5) wired into CLI `render`/`merge` (`--user-password`, `--owner-password`, `--no-print`, `--no-copy`), Gotenberg `serve` (`userPassword`/`ownerPassword`/`noPrint`/`noCopy`), and `inspect`, verified live with Poppler (`pdfinfo`, `pdftotext -upw`, `pdftoppm -upw`, wrong-password rejection); CSS `@supports` feature queries (`not`, `and`, `or`, `selector(...)`), `clip-path: inset(...) | circle(...) | polygon(...)` compiled to native PDF `W n`/`W* n` clipping paths, and `filter: grayscale(...) | opacity(...)` via W3C Rec. 709 color transformation across vector fills, gradients, SVG, and PNG images
 - [x] **EN 16931 Factur-X / ZUGFeRD 2.x PDF/A-3b Packaging & Pass 12 Print CSS**: pure-Rust CII XML builder (`FacturXInvoice`) & structural validator covering all 5 official conformance profiles (`MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`), `/AF` + `/AFRelationship /Alternative` + `/Subtype /text#2Fxml` + MD5 `/CheckSum` + full Factur-X XMP extension schema wired into CLI (`--facturx-xml`, `--facturx-profile`), library (`FacturXConfig`), and Gotenberg `serve` (`facturxXml`, `facturxProfile`, or uploaded `factur-x.xml`/`zugferd-invoice.xml`) with live Poppler `pdfdetach` round-trip verification; plus `box-decoration-break: clone` across page splits, multi-layer `text-shadow`, CSS Grid Level 2 `subgrid` (`grid-template-columns`/`rows: subgrid`), `position: sticky` print section banners, multi-stop `conic-gradient(...)`, `border-image` gradient frames, and `white-space: break-spaces`
+- [x] **PDF/A-3b & Factur-X Structural Preflight Validator, Complete Gotenberg Endpoints & CSS Multi-Column Print Layout (Pass 13)**: pure-Rust ISO 19005-3 PDF/A-3b + Factur-X/ZUGFeRD structural preflight validator (`validate_pdfa3` / `validate_pdfa3_strict` / CLI `validate-pdfa <file.pdf> --json`) verifying binary header, sRGB ICC `/OutputIntents`, XMP `pdfaid:part=3` + `fx:*`, `/Catalog /AF` `/Filespec` + `/AFRelationship`, embedded XML MD5 `/CheckSum`, stack-based CII XML well-formedness & mandatory fields, 100% embedded fonts, and zero prohibited `/Encrypt`/`/JavaScript`/`/Launch`/`/AA`; native pure-Rust PDF page-range splitter (`split_pdf`, CLI `split --ranges`, `POST /forms/pdfengines/split`), standalone PDF encryption (`encrypt_pdf_document`, CLI `encrypt`, `POST /forms/pdfengines/encrypt`), and pure-Rust CommonMark/GFM Markdown -> HTML -> PDF (`markdown_to_html`, `POST /forms/chromium/convert/markdown` with `{{ toHTML "file.md" }}` templates); enhanced CSS Multi-Column Print Layout (`columns` shorthand with `column-width` + `column-count`, `column-gap`, `column-rule`, `column-span: all`, `break-inside: avoid-column`, `break-before`/`break-after: column`, `column-fill`, RTL columns) across **226/226 live Chrome fixtures (0.9853 mean SSIM)**
 - [ ] WOFF2/OTF web font decoding
 
 ## Workspace Layout
@@ -393,12 +449,12 @@ Every feature in this repository is gated by a **differential parity harness** (
 ```text
 html-css-pdf-rs/
 ├── crates/
-│   ├── html_css_pdf-core/     # Pure Rust HTML/CSS layout, BiDi/RTL, TTF subsetter/FontCache, PNG/JPEG/SVG, Factur-X/ZUGFeRD, PDF 1.7 writer & merger
-│   ├── html_css_pdf-cli/      # CLI binary (`render`, `merge`, `serve` Gotenberg-compatible HTTP server, `inspect`)
+│   ├── html_css_pdf-core/     # Pure Rust HTML/CSS layout, Multi-Column, BiDi/RTL, Markdown, TTF subsetter/FontCache, PNG/JPEG/SVG, Factur-X/ZUGFeRD, PDF/A-3b preflight validator, PDF 1.7 writer/merger/splitter/encryptor
+│   ├── html_css_pdf-cli/      # CLI binary (`render`, `merge`, `split`, `encrypt`, `validate-pdfa`, `serve` Gotenberg-compatible HTTP server, `inspect`)
 │   └── html_css_pdf-parity/   # Differential Chromium oracle runner, SSIM diff, PARITY.md generator
 ├── parity/
-│   ├── manifest.json          # 202-fixture registry, descriptions, oracle command
-│   └── fixtures/              # Realistic B2B HTML/CSS Paged Media fixtures (Factur-X EN 16931 / ZUGFeRD EXTENDED / BASIC PDF/A-3b e-invoices, box-decoration-break: clone, text-shadow, subgrid, conic-gradient, border-image, position: sticky, break-spaces, ISO 32000 encrypted payslip/medical/board PDFs, @supports, clip-path, filter: grayscale/opacity, CSS logical properties, RTL Hebrew/Arabic BiDi, multi-script Unicode fallback, EU customs, portfolio SVG charts, badge sheets, clinical protocol, museum catalog, 3-col IFRS footnotes, permit cover sheet, interactive /AcroForm, nested counters(), writing-mode: vertical-rl, Grid areas/auto-fit, PDF/A-3b, outlines, multi-column, flexbox, TOC, 50p stress)
+│   ├── manifest.json          # 226-fixture registry, descriptions, oracle command
+│   └── fixtures/              # Realistic B2B HTML/CSS Paged Media fixtures (2-col/3-col magazines/newspapers/leaflets/legal contracts, Factur-X MINIMUM/BASIC/EN16931/EXTENDED PDF/A-3b e-invoices, Markdown RFC, SVG Gantt & architectural elevation, IFRS balance sheet, SOC 2 PDF/A-3b, box-decoration-break: clone, text-shadow, subgrid, conic-gradient, border-image, position: sticky, break-spaces, ISO 32000 encrypted PDFs, @supports, clip-path, filter: grayscale/opacity, CSS logical properties, RTL Hebrew/Arabic BiDi, multi-script Unicode fallback, interactive /AcroForm, nested counters(), writing-mode: vertical-rl, Grid areas/auto-fit, outlines, flexbox, TOC, 50p stress)
 ├── scripts/
 │   ├── verify-parity.sh       # Complete verification gate (used by CI & agents)
 │   ├── bench.sh               # Headless Chromium vs Rust performance & peak RSS benchmark

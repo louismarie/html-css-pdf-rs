@@ -910,6 +910,12 @@ pub fn encrypt_pdf_bytes(pdf: &[u8], enc: &PdfEncryption) -> Result<Vec<u8>, Ren
         .ok_or_else(|| RenderError::InvalidInput("missing trailer".to_string()))?;
     let trailer_slice = pdf.get(trailer_pos..sx_pos).unwrap_or(b"");
 
+    if find_subslice(trailer_slice, b"/Encrypt").is_some() {
+        return Err(RenderError::InvalidInput(
+            "PDF is already encrypted".to_string(),
+        ));
+    }
+
     let root_id = parse_trailer_ref(trailer_slice, b"/Root")
         .ok_or_else(|| RenderError::InvalidInput("trailer missing /Root".to_string()))?;
     let info_id = parse_trailer_ref(trailer_slice, b"/Info");

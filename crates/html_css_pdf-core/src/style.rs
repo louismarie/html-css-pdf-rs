@@ -489,6 +489,8 @@ pub struct ComputedStyle {
     pub column_gap: f64,
     pub column_gap_specified: bool,
     pub column_count: Option<usize>,
+    pub column_width: Option<f64>,
+    pub column_fill_auto: bool,
     pub column_rule_width: f64,
     pub column_rule_style: BorderStyle,
     pub column_rule_color: Color,
@@ -511,10 +513,13 @@ pub struct ComputedStyle {
     pub left: Len,
     pub object_fit: ObjectFit,
     pub break_before: bool,
+    pub break_before_column: bool,
     pub break_before_avoid: bool,
     pub break_after: bool,
+    pub break_after_column: bool,
     pub break_after_avoid: bool,
     pub break_inside_avoid: bool,
+    pub break_inside_avoid_column: bool,
     pub orphans: usize,
     pub widows: usize,
     pub writing_mode: WritingMode,
@@ -617,6 +622,8 @@ impl Default for ComputedStyle {
             column_gap: 0.0,
             column_gap_specified: false,
             column_count: None,
+            column_width: None,
+            column_fill_auto: false,
             column_rule_width: 0.0,
             column_rule_style: BorderStyle::None,
             column_rule_color: Color::BLACK,
@@ -639,10 +646,13 @@ impl Default for ComputedStyle {
             left: Len::Auto,
             object_fit: ObjectFit::Fill,
             break_before: false,
+            break_before_column: false,
             break_before_avoid: false,
             break_after: false,
+            break_after_column: false,
             break_after_avoid: false,
             break_inside_avoid: false,
+            break_inside_avoid_column: false,
             orphans: 2,
             widows: 2,
             writing_mode: WritingMode::HorizontalTb,
@@ -1076,13 +1086,22 @@ fn expand_for_dir(name: &str, value: &str, dir: Direction) -> Vec<(String, Strin
             ]
         }
         "columns" => {
-            let mut out = Vec::new();
+            let mut count = "auto".to_string();
+            let mut width = "auto".to_string();
             for comp in split_components(&lower) {
+                if comp == "auto" {
+                    continue;
+                }
                 if comp.parse::<usize>().is_ok() {
-                    out.push(("column-count".into(), comp));
+                    count = comp;
+                } else if parse_length(&comp, 12.0, 12.0).is_some() {
+                    width = comp;
                 }
             }
-            out
+            vec![
+                ("column-count".into(), count),
+                ("column-width".into(), width),
+            ]
         }
         "flex" => {
             let parts = split_components(&lower);
@@ -3740,6 +3759,19 @@ fn compute(
             }
         }
     }
+    if let Some(v) = get("column-width") {
+        let l = v.to_ascii_lowercase();
+        if l == "auto" || l == "initial" {
+            cs.column_width = None;
+        } else if let Some(Len::Pt(p)) = len(&v) {
+            if p > 0.0 {
+                cs.column_width = Some(p);
+            }
+        }
+    }
+    if let Some(v) = get("column-fill") {
+        cs.column_fill_auto = v.eq_ignore_ascii_case("auto");
+    }
     if let Some(v) = get("column-rule-style") {
         if let Some(bs) = parse_border_style(&v) {
             cs.column_rule_style = bs;
@@ -3932,15 +3964,21 @@ fn compute(
     };
     let is_break_avoid = |v: &str| v.to_ascii_lowercase().starts_with("avoid");
     if let Some(v) = get("break-before") {
-        cs.break_before = is_page_break(&v);
-        cs.break_before_avoid = is_break_avoid(&v);
+        let low = v.to_ascii_lowercase();
+        cs.break_before = is_page_break(&low);
+        cs.break_before_column = low == "column";
+        cs.break_before_avoid = is_break_avoid(&low);
     }
     if let Some(v) = get("break-after") {
-        cs.break_after = is_page_break(&v);
-        cs.break_after_avoid = is_break_avoid(&v);
+        let low = v.to_ascii_lowercase();
+        cs.break_after = is_page_break(&low);
+        cs.break_after_column = low == "column";
+        cs.break_after_avoid = is_break_avoid(&low);
     }
     if let Some(v) = get("break-inside") {
-        cs.break_inside_avoid = v.to_ascii_lowercase().starts_with("avoid");
+        let low = v.to_ascii_lowercase();
+        cs.break_inside_avoid = matches!(low.as_str(), "avoid" | "avoid-page");
+        cs.break_inside_avoid_column = matches!(low.as_str(), "avoid" | "avoid-column");
     }
     if let Some(v) = get("orphans") {
         let low = v.to_ascii_lowercase();

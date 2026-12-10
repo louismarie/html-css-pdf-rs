@@ -1,0 +1,19 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "interactive_forms": true,
+  "expected_pdf_strings": [
+    "/AcroForm",
+    "/FT /Tx",
+    "/FT /Btn"
+  ],
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><title>A-Check Maintenance Log — EASA Part-145</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 8.8pt; color: #0f172a; margin: 0; }\n.hdr { border: 1.5pt solid #0f172a; background: #f1f5f9; padding: 9pt 12pt; margin-bottom: 12pt; }\n.hdr h1 { margin: 0 0 3pt 0; font-size: 14pt; }\n.row { display: flex; gap: 12pt; margin-bottom: 9pt; }\n.field { flex: 1; }\nlabel { display: block; font-size: 7.8pt; font-weight: 700; color: #334155; margin-bottom: 3pt; }\ninput[type=\"text\"], select, textarea { width: 100%; border: 0.75pt solid #64748b; padding: 4pt 6pt; font-size: 8.6pt; background: #fff; }\ntable { width: 100%; border-collapse: collapse; margin: 10pt 0; font-size: 8.4pt; }\nth, td { border: 0.75pt solid #64748b; padding: 5.5pt 7pt; text-align: left; }\nth { background: #1e293b; color: #fff; }\n</style></head><body>\n<div class=\"hdr\">\n  <h1>EASA PART-145 LINE MAINTENANCE INSPECTION LOG (A-CHECK)</h1>\n  <div>Form Ref: MRO-AC-2026-145 · Interactive PDF /AcroForm Sign-Off Sheet</div>\n</div>\n<div class=\"row\">\n  <div class=\"field\"><label>Aircraft Registration</label><input type=\"text\" name=\"reg\" value=\"F-HBNX\"></div>\n  <div class=\"field\"><label>Airframe Serial (MSN)</label><input type=\"text\" name=\"msn\" value=\"10482\"></div>\n  <div class=\"field\"><label>Inspection Station</label><select name=\"station\"><option selected>LFBO — Toulouse</option><option>LFPG — Paris CDG</option></select></div>\n</div>\n<table>\n  <thead><tr><th>Task ID</th><th>Inspection Item</th><th>Pass</th><th>Inspector Initials</th></tr></thead>\n  <tbody>\n    <tr><td>ATA-24-01</td><td>Main &amp; Emergency Battery Voltage Load Test (&gt;= 25.5V DC)</td><td><input type=\"checkbox\" name=\"chk_ata24\" checked></td><td><input type=\"text\" name=\"init_24\" value=\"J.M.\"></td></tr>\n    <tr><td>ATA-29-04</td><td>Green &amp; Yellow Hydraulic Reservoir Fluid Level &amp; Pressure</td><td><input type=\"checkbox\" name=\"chk_ata29\" checked></td><td><input type=\"text\" name=\"init_29\" value=\"J.M.\"></td></tr>\n    <tr><td>ATA-32-11</td><td>Nose &amp; Main Landing Gear Tire Tread Depth &amp; Strut Extension</td><td><input type=\"checkbox\" name=\"chk_ata32\" checked></td><td><input type=\"text\" name=\"init_32\" value=\"A.R.\"></td></tr>\n    <tr><td>ATA-71-08</td><td>Nacelle Fan Cowl Latches &amp; Oil Sight Glass Verification</td><td><input type=\"checkbox\" name=\"chk_ata71\" checked></td><td><input type=\"text\" name=\"init_71\" value=\"A.R.\"></td></tr>\n  </tbody>\n</table>\n<div class=\"field\"><label>Certifying Engineer Remarks &amp; Release to Service (CRS)</label><textarea name=\"remarks\" rows=\"3\">All scheduled A-Check tasks completed in accordance with AMM Rev. 48. Aircraft certified airworthy for release to service.</textarea></div>\n</body></html>",
+  "expected_text_snippets": [
+    "EASA PART-145 LINE MAINTENANCE",
+    "ATA-24-01",
+    "ATA-71-08"
+  ]
+}
