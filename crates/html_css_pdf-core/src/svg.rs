@@ -7,7 +7,7 @@
 //! `stroke-width`, `stroke-dasharray`, `opacity`, `fill-opacity`,
 //! `stroke-opacity`, `text-anchor`, `font-size`, `font-weight`, `font-family`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use crate::css;
@@ -21,6 +21,7 @@ use crate::values::{parse_color, parse_length, Color, Len, PX};
 /// Kappa constant for quarter-circle cubic Bezier approximation.
 const KAPPA: f64 = 0.552_284_749_830_793_6;
 const MAX_SVG_DEPTH: usize = 64;
+const MAX_SVG_USE_EXPANSIONS: usize = 512;
 
 /// 2D affine transform `[a, b, c, d, e, f]`:
 /// `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
@@ -136,6 +137,7 @@ struct SvgState {
     stroke: Option<Color>,
     stroke_width: f64,
     stroke_dash: Option<Vec<f64>>,
+    stroke_dashoffset: f64,
     stroke_linecap: u8,
     stroke_linejoin: u8,
     opacity: f64,
@@ -165,6 +167,7 @@ impl Default for SvgState {
             stroke: None,
             stroke_width: 1.0,
             stroke_dash: None,
+            stroke_dashoffset: 0.0,
             stroke_linecap: 0,
             stroke_linejoin: 0,
             opacity: 1.0,
@@ -359,6 +362,285 @@ pub fn svg_intrinsic_size(doc: &Document, node: NodeId) -> (f64, f64) {
     }
 }
 
+struct SvgIndex {
+    gradients: BTreeMap<String, SvgLinearGradient>,
+    nodes_by_id: BTreeMap<String, NodeId>,
+    clip_paths: BTreeMap<String, NodeId>,
+}
+
+fn collect_svg_ids(doc: &Document, node: NodeId, idx: &mut SvgIndex, depth: usize) {
+    if depth > MAX_SVG_DEPTH {
+        return;
+    }
+    if let Some(name) = doc.element_name(node) {
+        if let Some(id) = doc
+            .attr(node, "id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            idx.nodes_by_id.insert(id.to_string(), node);
+            if name == "clippath" {
+                idx.clip_paths.insert(id.to_string(), node);
+            }
+        }
+    }
+    for &ch in doc.children(node) {
+        collect_svg_ids(doc, ch, idx, depth + 1);
+    }
+}
+
+fn collect_doc_svgs(doc: &Document, node: NodeId, idx: &mut SvgIndex, depth: usize) {
+    if depth > MAX_SVG_DEPTH {
+        return;
+    }
+    if doc.element_name(node) == Some("svg") {
+        collect_gradients(doc, node, &mut idx.gradients, 0);
+        collect_svg_ids(doc, node, idx, 0);
+        return;
+    }
+    for &ch in doc.children(node) {
+        collect_doc_svgs(doc, ch, idx, depth + 1);
+    }
+}
+
+fn build_svg_index(doc: &Document, svg_node: NodeId) -> SvgIndex {
+    let mut idx = SvgIndex {
+        gradients: BTreeMap::new(),
+        nodes_by_id: BTreeMap::new(),
+        clip_paths: BTreeMap::new(),
+    };
+    let mut root = svg_node;
+    for _ in 0..128 {
+        match doc.parent(root) {
+            Some(p) => root = p,
+            None => break,
+        }
+    }
+    collect_doc_svgs(doc, root, &mut idx, 0);
+    // Local `<svg>` definitions take precedence over earlier sprite sheets on duplicate IDs.
+    collect_gradients(doc, svg_node, &mut idx.gradients, 0);
+    collect_svg_ids(doc, svg_node, &mut idx, 0);
+    idx
+}
+
+/// Compute the viewBox -> viewport transform matrix honoring SVG `preserveAspectRatio`.
+fn compute_viewbox_matrix(
+    vb: (f64, f64, f64, f64),
+    box_x: f64,
+    box_y: f64,
+    box_w: f64,
+    box_h: f64,
+    par_attr: Option<&str>,
+) -> Matrix {
+    let (vx, vy, vw, vh) = vb;
+    if vw <= 0.0 || vh <= 0.0 || box_w <= 0.0 || box_h <= 0.0 {
+        return Matrix::translate(box_x, box_y);
+    }
+    let tokens: Vec<String> = par_attr
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| t != "defer")
+        .collect();
+    let align_tok = tokens.first().map(String::as_str).unwrap_or("xmidymid");
+    if align_tok == "none" {
+        let sx = box_w / vw;
+        let sy = box_h / vh;
+        return Matrix {
+            a: sx,
+            b: 0.0,
+            c: 0.0,
+            d: sy,
+            e: box_x - vx * sx,
+            f: box_y - vy * sy,
+        };
+    }
+    let slice = tokens.get(1).is_some_and(|t| t == "slice");
+    let scale = if slice {
+        (box_w / vw).max(box_h / vh)
+    } else {
+        (box_w / vw).min(box_h / vh)
+    };
+    let ax = if align_tok.starts_with("xmin") {
+        0.0
+    } else if align_tok.starts_with("xmax") {
+        1.0
+    } else {
+        0.5
+    };
+    let ay = if align_tok.ends_with("ymin") {
+        0.0
+    } else if align_tok.ends_with("ymax") {
+        1.0
+    } else {
+        0.5
+    };
+    let tx = box_x + (box_w - vw * scale) * ax - vx * scale;
+    let ty = box_y + (box_h - vh * scale) * ay - vy * scale;
+    Matrix {
+        a: scale,
+        b: 0.0,
+        c: 0.0,
+        d: scale,
+        e: tx,
+        f: ty,
+    }
+}
+
+fn transform_path_ops(ops: &[PathOp], m: Matrix) -> Vec<PathOp> {
+    ops.iter()
+        .map(|op| match *op {
+            PathOp::MoveTo(x, y) => {
+                let (nx, ny) = m.apply(x, y);
+                PathOp::MoveTo(nx, ny)
+            }
+            PathOp::LineTo(x, y) => {
+                let (nx, ny) = m.apply(x, y);
+                PathOp::LineTo(nx, ny)
+            }
+            PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                let (nx1, ny1) = m.apply(x1, y1);
+                let (nx2, ny2) = m.apply(x2, y2);
+                let (nx3, ny3) = m.apply(x3, y3);
+                PathOp::CurveTo(nx1, ny1, nx2, ny2, nx3, ny3)
+            }
+            PathOp::Close => PathOp::Close,
+        })
+        .collect()
+}
+
+fn extract_node_shape_ops(doc: &Document, node: NodeId) -> Option<Vec<PathOp>> {
+    let name = doc.element_name(node)?;
+    match name {
+        "rect" => {
+            let x = attr_num(doc, node, "x").unwrap_or(0.0);
+            let y = attr_num(doc, node, "y").unwrap_or(0.0);
+            let w = attr_num(doc, node, "width").unwrap_or(0.0);
+            let h = attr_num(doc, node, "height").unwrap_or(0.0);
+            if w > 0.0 && h > 0.0 {
+                let rx_opt = attr_num(doc, node, "rx");
+                let ry_opt = attr_num(doc, node, "ry");
+                let rx = rx_opt.or(ry_opt).unwrap_or(0.0).clamp(0.0, w * 0.5);
+                let ry = ry_opt.or(rx_opt).unwrap_or(0.0).clamp(0.0, h * 0.5);
+                Some(build_rect_ops(x, y, w, h, rx, ry))
+            } else {
+                None
+            }
+        }
+        "circle" => {
+            let cx = attr_num(doc, node, "cx").unwrap_or(0.0);
+            let cy = attr_num(doc, node, "cy").unwrap_or(0.0);
+            let r = attr_num(doc, node, "r").unwrap_or(0.0);
+            (r > 0.0).then(|| build_ellipse_ops(cx, cy, r, r))
+        }
+        "ellipse" => {
+            let cx = attr_num(doc, node, "cx").unwrap_or(0.0);
+            let cy = attr_num(doc, node, "cy").unwrap_or(0.0);
+            let rx = attr_num(doc, node, "rx").unwrap_or(0.0);
+            let ry = attr_num(doc, node, "ry").unwrap_or(0.0);
+            (rx > 0.0 && ry > 0.0).then(|| build_ellipse_ops(cx, cy, rx, ry))
+        }
+        "polygon" | "polyline" => {
+            let pts_str = doc.attr(node, "points")?;
+            let nums = parse_number_list(pts_str);
+            if nums.len() >= 4 {
+                let mut ops = Vec::with_capacity(nums.len() / 2 + 1);
+                for (idx, &[px, py]) in nums.as_chunks::<2>().0.iter().enumerate() {
+                    if idx == 0 {
+                        ops.push(PathOp::MoveTo(px, py));
+                    } else {
+                        ops.push(PathOp::LineTo(px, py));
+                    }
+                }
+                if name == "polygon" {
+                    ops.push(PathOp::Close);
+                }
+                Some(ops)
+            } else {
+                None
+            }
+        }
+        "path" => {
+            let d = doc.attr(node, "d")?;
+            let ops = parse_path_d(d);
+            (!ops.is_empty()).then_some(ops)
+        }
+        _ => None,
+    }
+}
+
+fn node_clip_path_id(doc: &Document, node: NodeId) -> Option<String> {
+    if let Some(style_str) = doc.attr(node, "style") {
+        let mut found: Option<Option<String>> = None;
+        for decl in css::parse_declarations(style_str) {
+            if decl.name == "clip-path" {
+                let v = decl.value.trim();
+                if v.eq_ignore_ascii_case("none") {
+                    found = Some(None);
+                } else if let Some(id) = parse_url_fragment_id(v) {
+                    found = Some(Some(id));
+                }
+            }
+        }
+        if let Some(res) = found {
+            return res;
+        }
+    }
+    doc.attr(node, "clip-path").and_then(parse_url_fragment_id)
+}
+
+fn collect_clip_path_ops(
+    doc: &Document,
+    clip_node: NodeId,
+    base_m: Matrix,
+    index: &SvgIndex,
+    out_ops: &mut Vec<PathOp>,
+    even_odd: &mut bool,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    let clip_m = match doc.attr(clip_node, "transform") {
+        Some(tf) => base_m.mul(parse_transform(tf)),
+        None => base_m,
+    };
+    for &ch in doc.children(clip_node) {
+        let Some(cname) = doc.element_name(ch) else {
+            continue;
+        };
+        if doc
+            .attr(ch, "clip-rule")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("evenodd"))
+        {
+            *even_odd = true;
+        }
+        let ch_m = match doc.attr(ch, "transform") {
+            Some(tf) => clip_m.mul(parse_transform(tf)),
+            None => clip_m,
+        };
+        if cname == "use" {
+            let href = doc
+                .attr(ch, "href")
+                .or_else(|| doc.attr(ch, "xlink:href"))
+                .and_then(|h| h.trim().strip_prefix('#'))
+                .filter(|s| !s.is_empty());
+            if let Some(tid) = href {
+                if let Some(&target) = index.nodes_by_id.get(tid) {
+                    let ux = attr_num(doc, ch, "x").unwrap_or(0.0);
+                    let uy = attr_num(doc, ch, "y").unwrap_or(0.0);
+                    let um = ch_m.mul(Matrix::translate(ux, uy));
+                    if let Some(ops) = extract_node_shape_ops(doc, target) {
+                        out_ops.extend(transform_path_ops(&ops, um));
+                    }
+                }
+            }
+        } else if let Some(ops) = extract_node_shape_ops(doc, ch) {
+            out_ops.extend(transform_path_ops(&ops, ch_m));
+        }
+    }
+}
+
 /// Render an `<svg>` element into native PDF `Item`s positioned inside
 /// `(box_x, box_y, box_w, box_h)` (in pt, y downwards).
 #[allow(clippy::too_many_arguments)]
@@ -378,20 +660,10 @@ pub fn render_svg(
     }
 
     let vb = doc.attr(svg_node, "viewbox").and_then(parse_viewbox);
+    let par = doc.attr(svg_node, "preserveaspectratio");
     let root_m = match vb {
-        Some((vx, vy, vw, vh)) if vw > 0.0 && vh > 0.0 => {
-            // Standard SVG preserveAspectRatio="xMidYMid meet"
-            let scale = (box_w / vw).min(box_h / vh);
-            let tx = box_x + (box_w - vw * scale) * 0.5 - vx * scale;
-            let ty = box_y + (box_h - vh * scale) * 0.5 - vy * scale;
-            Matrix {
-                a: scale,
-                b: 0.0,
-                c: 0.0,
-                d: scale,
-                e: tx,
-                f: ty,
-            }
+        Some(v) if v.2 > 0.0 && v.3 > 0.0 => {
+            compute_viewbox_matrix(v, box_x, box_y, box_w, box_h, par)
         }
         _ => Matrix {
             a: PX,
@@ -411,13 +683,24 @@ pub fn render_svg(
     };
     apply_presentation_attrs(doc, svg_node, &mut state);
 
-    let mut gradients: BTreeMap<String, SvgLinearGradient> = BTreeMap::new();
-    collect_gradients(doc, svg_node, &mut gradients, 0);
-
+    let index = build_svg_index(doc, svg_node);
     let clip = Some([box_x, box_y, box_w, box_h]);
     let mut items = Vec::new();
+    let mut active_use_ids: BTreeSet<String> = BTreeSet::new();
+    let mut use_budget = MAX_SVG_USE_EXPANSIONS;
     for &child in doc.children(svg_node) {
-        render_node(doc, child, &state, clip, &gradients, fonts, &mut items, 0);
+        render_node(
+            doc,
+            child,
+            &state,
+            clip,
+            &index,
+            fonts,
+            &mut items,
+            &mut active_use_ids,
+            &mut use_budget,
+            0,
+        );
     }
     items
 }
@@ -428,9 +711,11 @@ fn render_node(
     node: NodeId,
     parent_state: &SvgState,
     clip: Option<[f64; 4]>,
-    gradients: &BTreeMap<String, SvgLinearGradient>,
+    index: &SvgIndex,
     fonts: &FontRegistry,
     out: &mut Vec<Item>,
+    active_use_ids: &mut BTreeSet<String>,
+    use_budget: &mut usize,
     depth: usize,
 ) {
     if depth > MAX_SVG_DEPTH {
@@ -442,6 +727,7 @@ fn render_node(
     if matches!(
         name,
         "defs"
+            | "symbol"
             | "style"
             | "title"
             | "desc"
@@ -467,10 +753,175 @@ fn render_node(
         state.transform = state.transform.mul(local);
     }
 
+    // Apply SVG `clip-path="url(#id)"` if present on this node.
+    let mut pushed_clip = false;
+    if let Some(clip_id) = node_clip_path_id(doc, node) {
+        if let Some(&clip_node) = index.clip_paths.get(&clip_id) {
+            let obj_bbox = doc
+                .attr(clip_node, "clippathunits")
+                .is_some_and(|u| u.trim().eq_ignore_ascii_case("objectboundingbox"));
+            let clip_base_m = if obj_bbox {
+                if let Some(shape_ops) = extract_node_shape_ops(doc, node) {
+                    let (x0, y0, x1, y1) = path_local_bbox(&shape_ops);
+                    let bw = (x1 - x0).max(1e-6);
+                    let bh = (y1 - y0).max(1e-6);
+                    state
+                        .transform
+                        .mul(Matrix::translate(x0, y0))
+                        .mul(Matrix::scale(bw, bh))
+                } else {
+                    state.transform
+                }
+            } else {
+                state.transform
+            };
+            let mut clip_ops = Vec::new();
+            let mut even_odd = false;
+            collect_clip_path_ops(
+                doc,
+                clip_node,
+                clip_base_m,
+                index,
+                &mut clip_ops,
+                &mut even_odd,
+                0,
+            );
+            if !clip_ops.is_empty() {
+                out.push(Item::PushPathClip {
+                    ops: clip_ops,
+                    even_odd,
+                });
+                pushed_clip = true;
+            }
+        }
+    }
+
     match name {
-        "g" | "svg" | "a" => {
+        "g" | "a" => {
             for &child in doc.children(node) {
-                render_node(doc, child, &state, clip, gradients, fonts, out, depth + 1);
+                render_node(
+                    doc,
+                    child,
+                    &state,
+                    clip,
+                    index,
+                    fonts,
+                    out,
+                    active_use_ids,
+                    use_budget,
+                    depth + 1,
+                );
+            }
+        }
+        "svg" => {
+            let nx = attr_num(doc, node, "x").unwrap_or(0.0);
+            let ny = attr_num(doc, node, "y").unwrap_or(0.0);
+            let nw = attr_num(doc, node, "width");
+            let nh = attr_num(doc, node, "height");
+            let mut nested_state = state.clone();
+            if let (Some(vb), Some(w), Some(h)) =
+                (doc.attr(node, "viewbox").and_then(parse_viewbox), nw, nh)
+            {
+                let par = doc.attr(node, "preserveaspectratio");
+                let local_m = compute_viewbox_matrix(vb, nx, ny, w, h, par);
+                nested_state.transform = state.transform.mul(local_m);
+            } else if nx != 0.0 || ny != 0.0 {
+                nested_state.transform = state.transform.mul(Matrix::translate(nx, ny));
+            }
+            for &child in doc.children(node) {
+                render_node(
+                    doc,
+                    child,
+                    &nested_state,
+                    clip,
+                    index,
+                    fonts,
+                    out,
+                    active_use_ids,
+                    use_budget,
+                    depth + 1,
+                );
+            }
+        }
+        "use" => {
+            if *use_budget > 0 {
+                let href = doc
+                    .attr(node, "href")
+                    .or_else(|| doc.attr(node, "xlink:href"))
+                    .and_then(|h| h.trim().strip_prefix('#'))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(target_id) = href {
+                    // Cycle guard: never follow self-references or mutual `<use>` cycles.
+                    if !active_use_ids.contains(target_id) {
+                        if let Some(&target_node) = index.nodes_by_id.get(target_id) {
+                            *use_budget -= 1;
+                            active_use_ids.insert(target_id.to_string());
+                            let ux = attr_num(doc, node, "x").unwrap_or(0.0);
+                            let uy = attr_num(doc, node, "y").unwrap_or(0.0);
+                            let uw = attr_num(doc, node, "width");
+                            let uh = attr_num(doc, node, "height");
+                            let target_name = doc.element_name(target_node).unwrap_or("");
+                            if target_name == "symbol" || target_name == "svg" {
+                                let mut sym_state = state.clone();
+                                apply_presentation_attrs(doc, target_node, &mut sym_state);
+                                if let Some(tf) = doc.attr(target_node, "transform") {
+                                    sym_state.transform =
+                                        sym_state.transform.mul(parse_transform(tf));
+                                }
+                                let vb = doc.attr(target_node, "viewbox").and_then(parse_viewbox);
+                                let sym_w = uw
+                                    .or_else(|| attr_num(doc, target_node, "width"))
+                                    .or_else(|| vb.map(|v| v.2));
+                                let sym_h = uh
+                                    .or_else(|| attr_num(doc, target_node, "height"))
+                                    .or_else(|| vb.map(|v| v.3));
+                                if let (Some(vb_val), Some(vw), Some(vh)) = (vb, sym_w, sym_h) {
+                                    let par = doc.attr(target_node, "preserveaspectratio");
+                                    let local_m =
+                                        compute_viewbox_matrix(vb_val, ux, uy, vw, vh, par);
+                                    sym_state.transform = sym_state.transform.mul(local_m);
+                                } else if ux != 0.0 || uy != 0.0 {
+                                    sym_state.transform =
+                                        sym_state.transform.mul(Matrix::translate(ux, uy));
+                                }
+                                for &ch in doc.children(target_node) {
+                                    render_node(
+                                        doc,
+                                        ch,
+                                        &sym_state,
+                                        clip,
+                                        index,
+                                        fonts,
+                                        out,
+                                        active_use_ids,
+                                        use_budget,
+                                        depth + 1,
+                                    );
+                                }
+                            } else {
+                                let mut use_state = state.clone();
+                                if ux != 0.0 || uy != 0.0 {
+                                    use_state.transform =
+                                        use_state.transform.mul(Matrix::translate(ux, uy));
+                                }
+                                render_node(
+                                    doc,
+                                    target_node,
+                                    &use_state,
+                                    clip,
+                                    index,
+                                    fonts,
+                                    out,
+                                    active_use_ids,
+                                    use_budget,
+                                    depth + 1,
+                                );
+                            }
+                            active_use_ids.remove(target_id);
+                        }
+                    }
+                }
             }
         }
         "rect" => {
@@ -484,7 +935,7 @@ fn render_node(
                 let rx = rx_opt.or(ry_opt).unwrap_or(0.0).clamp(0.0, w * 0.5);
                 let ry = ry_opt.or(rx_opt).unwrap_or(0.0).clamp(0.0, h * 0.5);
                 let ops = build_rect_ops(x, y, w, h, rx, ry);
-                emit_path(ops, &state, clip, gradients, out);
+                emit_path(ops, &state, clip, &index.gradients, out);
             }
         }
         "circle" => {
@@ -493,7 +944,7 @@ fn render_node(
             let r = attr_num(doc, node, "r").unwrap_or(0.0);
             if r > 0.0 {
                 let ops = build_ellipse_ops(cx, cy, r, r);
-                emit_path(ops, &state, clip, gradients, out);
+                emit_path(ops, &state, clip, &index.gradients, out);
             }
         }
         "ellipse" => {
@@ -503,7 +954,7 @@ fn render_node(
             let ry = attr_num(doc, node, "ry").unwrap_or(0.0);
             if rx > 0.0 && ry > 0.0 {
                 let ops = build_ellipse_ops(cx, cy, rx, ry);
-                emit_path(ops, &state, clip, gradients, out);
+                emit_path(ops, &state, clip, &index.gradients, out);
             }
         }
         "line" => {
@@ -514,7 +965,7 @@ fn render_node(
             let ops = vec![PathOp::MoveTo(x1, y1), PathOp::LineTo(x2, y2)];
             let mut line_state = state.clone();
             line_state.fill = None;
-            emit_path(ops, &line_state, clip, gradients, out);
+            emit_path(ops, &line_state, clip, &index.gradients, out);
         }
         "polyline" | "polygon" => {
             if let Some(pts_str) = doc.attr(node, "points") {
@@ -531,7 +982,7 @@ fn render_node(
                     if name == "polygon" {
                         ops.push(PathOp::Close);
                     }
-                    emit_path(ops, &state, clip, gradients, out);
+                    emit_path(ops, &state, clip, &index.gradients, out);
                 }
             }
         }
@@ -539,14 +990,18 @@ fn render_node(
             if let Some(d) = doc.attr(node, "d") {
                 let ops = parse_path_d(d);
                 if !ops.is_empty() {
-                    emit_path(ops, &state, clip, gradients, out);
+                    emit_path(ops, &state, clip, &index.gradients, out);
                 }
             }
         }
         "text" => {
-            render_svg_text(doc, node, &state, gradients, fonts, out);
+            render_svg_text(doc, node, &state, &index.gradients, fonts, out);
         }
         _ => {}
+    }
+
+    if pushed_clip {
+        out.push(Item::PopState);
     }
 }
 
@@ -1043,6 +1498,7 @@ fn emit_path(
                 color: c,
                 width: sw,
                 dash,
+                dash_offset: state.stroke_dashoffset * scale,
                 linecap: state.stroke_linecap,
                 linejoin: state.stroke_linejoin,
                 opacity: sa,
@@ -1073,6 +1529,7 @@ fn apply_presentation_attrs(doc: &Document, node: NodeId, state: &mut SvgState) 
         "stroke",
         "stroke-width",
         "stroke-dasharray",
+        "stroke-dashoffset",
         "stroke-linecap",
         "stroke-linejoin",
         "opacity",
@@ -1155,6 +1612,13 @@ fn apply_prop(name: &str, val: &str, state: &mut SvgState) {
                 let nums = parse_number_list(v);
                 if !nums.is_empty() && nums.iter().all(|x| *x >= 0.0) {
                     state.stroke_dash = Some(nums);
+                }
+            }
+        }
+        "stroke-dashoffset" => {
+            if let Some(n) = parse_svg_unit_num(v) {
+                if n.is_finite() {
+                    state.stroke_dashoffset = n;
                 }
             }
         }

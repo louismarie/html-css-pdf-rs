@@ -1,0 +1,14 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>CSS Outline &amp; Outline-Offset</title><style>\n@page { size: A4; margin: 16mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\nh1 { font-size: 14pt; margin: 0 0 12pt 0; color: #0f172a; }\n.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20pt; margin-bottom: 20pt; }\n.card { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6pt; padding: 12pt; }\n.c1 { outline: 2.5pt solid #2563eb; outline-offset: 4pt; }\n.c2 { outline: 2pt dashed #0f766e; outline-offset: 5pt; }\n.c3 { outline: 2pt dotted #d97706; outline-offset: 4pt; }\n.c4 { background: #1e293b; color: #ffffff; border: none; outline: 1.5pt solid #94a3b8; outline-offset: -5pt; }\n.callout {\n  background: #fef2f2;\n  border: 1px solid #fca5a5;\n  border-radius: 5pt;\n  padding: 12pt 14pt;\n  outline: 3pt double #dc2626;\n  outline-offset: 4pt;\n  margin-bottom: 18pt;\n}\n.focus-btn {\n  display: inline-block;\n  background: #2563eb;\n  color: #ffffff;\n  padding: 6pt 14pt;\n  border-radius: 4pt;\n  font-weight: bold;\n  outline: 2pt solid #93c5fd;\n  outline-offset: 2.5pt;\n}\n</style></head><body>\n<h1>CSS <code>outline</code> &amp; <code>outline-offset</code> Print Gallery</h1>\n\n<div class=\"grid\">\n  <div class=\"card c1\"><strong>Solid Focus Ring</strong><p style=\"margin:4pt 0 0 0;color:#475569;\"><code>outline: 2.5pt solid #2563eb; outline-offset: 4pt;</code></p></div>\n  <div class=\"card c2\"><strong>Dashed Cutout Frame</strong><p style=\"margin:4pt 0 0 0;color:#475569;\"><code>outline: 2pt dashed #0f766e; outline-offset: 5pt;</code></p></div>\n  <div class=\"card c3\"><strong>Dotted Accent Border</strong><p style=\"margin:4pt 0 0 0;color:#475569;\"><code>outline: 2pt dotted #d97706; outline-offset: 4pt;</code></p></div>\n  <div class=\"card c4\"><strong>Inset Negative Offset</strong><p style=\"margin:4pt 0 0 0;color:#cbd5e1;\"><code>outline: 1.5pt solid #94a3b8; outline-offset: -5pt;</code></p></div>\n</div>\n\n<div class=\"callout\">\n  <strong>CRITICAL COMPLIANCE CALLOUT</strong> — Styled with <code>outline: 3pt double #dc2626; outline-offset: 4pt;</code> without shifting box dimensions or grid alignment.\n</div>\n\n<div>\n  <span class=\"focus-btn\">Verified Action Button</span>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Solid Focus Ring",
+    "Dashed Cutout Frame",
+    "Inset Negative Offset",
+    "CRITICAL COMPLIANCE CALLOUT"
+  ]
+}

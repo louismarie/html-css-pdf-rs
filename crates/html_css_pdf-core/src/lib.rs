@@ -3117,4 +3117,227 @@ ul.sq { list-style-type: square; }
             }
         }
     }
+
+    #[test]
+    fn renders_pass8_grid_areas_minmax_autofit_forms_svg_use_clippath_bg_and_outline() {
+        // Minimal valid 2x2 red PNG (base64 data URI).
+        let png_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEUlEQVR42mP4zwAE/0EISAAAHPED/doIc9sAAAAASUVORK5CYII=";
+        let html = format!(
+            r##"<!doctype html><html><head><style>
+@page {{ size: A4; margin: 14mm; }}
+body {{ font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; margin: 0; }}
+.dash {{
+  display: grid;
+  grid-template-columns: 120pt minmax(120pt, 1fr) minmax(100pt, 1fr);
+  grid-template-areas:
+    "hdr hdr hdr"
+    "nav main side"
+    "nav ftr ftr";
+  gap: 8pt;
+}}
+.hdr {{ grid-area: hdr; background: #1e3a8a; color: #fff; padding: 6pt; }}
+.nav {{ grid-area: nav; background: #f1f5f9; padding: 6pt; }}
+.main {{ grid-area: main; background: #fff; outline: 2px solid #2563eb; outline-offset: 2px; padding: 6pt; }}
+.side {{ grid-area: side; align-self: center; justify-self: end; padding: 4pt; }}
+.ftr {{ grid-area: ftr; background: #e2e8f0; padding: 4pt; }}
+.cards {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8pt;
+  margin-top: 10pt;
+}}
+.card {{ border: 1px solid #cbd5e1; padding: 6pt; }}
+.flex-ord {{ display: flex; gap: 6pt; margin-top: 8pt; }}
+.flex-ord .a {{ order: 2; align-self: flex-end; }}
+.flex-ord .b {{ order: -1; align-self: center; }}
+.hero-bg {{
+  margin-top: 8pt;
+  height: 36pt;
+  background-image: url("{png_uri}");
+  background-size: 12pt 12pt;
+  background-repeat: repeat-x;
+  background-position: left center;
+  outline: 1.5pt dashed #0f766e;
+  outline-offset: -3pt;
+}}
+</style></head><body>
+<svg style="display:none" width="0" height="0">
+  <defs>
+    <symbol id="badge-icon" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10" fill="currentColor"/>
+      <path d="M7 12l3 3 7-7" fill="none" stroke="#ffffff" stroke-width="2.5"/>
+    </symbol>
+  </defs>
+</svg>
+<div class="dash">
+  <div class="hdr">Executive Header</div>
+  <div class="nav">Sidebar Nav</div>
+  <div class="main">Main Panel</div>
+  <div class="side">Aligned</div>
+  <div class="ftr">Footer Area</div>
+</div>
+<div class="cards">
+  <div class="card">Card 1</div>
+  <div class="card">Card 2</div>
+</div>
+<div class="flex-ord">
+  <div class="a">Second</div>
+  <div class="b">First</div>
+  <div>Middle</div>
+</div>
+<form>
+  <input type="text" value="Jane Doe">
+  <input type="checkbox" checked>
+  <input type="radio" checked>
+  <input type="date" value="2026-12-10">
+  <input type="hidden" value="secret">
+  <select><option>Option A</option><option selected>Option B</option></select>
+  <textarea rows="2" cols="24">Line one text</textarea>
+  <progress value="70" max="100"></progress>
+  <meter value="0.8" min="0" max="1" low="0.3" high="0.7" optimum="0.9"></meter>
+</form>
+<svg width="120" height="40" viewBox="0 0 120 40" preserveAspectRatio="xMinYMid meet">
+  <defs>
+    <clipPath id="cp-circle"><circle cx="90" cy="20" r="16"/></clipPath>
+  </defs>
+  <use href="#badge-icon" x="4" y="4" width="32" height="32" style="color:#16a34a"/>
+  <circle cx="56" cy="20" r="12" fill="none" stroke="#2563eb" stroke-width="4" stroke-dasharray="60 20" stroke-dashoffset="15"/>
+  <g clip-path="url(#cp-circle)">
+    <rect x="70" y="0" width="40" height="40" fill="#f59e0b"/>
+  </g>
+</svg>
+<div class="hero-bg"></div>
+</body></html>"##
+        );
+
+        let art = render_html_to_pdf(&html, &RenderOptions::default()).expect("render pass8");
+        let info = inspect_pdf(&art.bytes).expect("inspect pass8");
+        assert_eq!(info.page_count, 1);
+        assert!(info.has_xref && info.has_eof);
+        assert!(
+            info.vector_op_count > 15,
+            "expected rich vector ops, got {}",
+            info.vector_op_count
+        );
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            lossy.contains("/Subtype /Image"),
+            "expected embedded background image XObject"
+        );
+        // Verify deterministic output.
+        let art2 = render_html_to_pdf(&html, &RenderOptions::default()).expect("second render");
+        assert_eq!(art.bytes, art2.bytes, "Pass 8 PDF must be byte-identical");
+    }
+
+    #[test]
+    fn svg_use_cycle_and_expansion_bomb_never_loops_or_panics() {
+        let html = r##"<!doctype html><html><body>
+        <svg width="200" height="200" viewBox="0 0 200 200">
+          <defs>
+            <g id="self"><rect width="10" height="10" fill="red"/><use href="#self" x="5"/></g>
+            <g id="ping"><circle cx="10" cy="10" r="5" fill="blue"/><use href="#pong" x="10"/></g>
+            <g id="pong"><circle cx="10" cy="10" r="5" fill="green"/><use href="#ping" y="10"/></g>
+            <g id="b0"><rect width="2" height="2" fill="#000"/></g>
+            <g id="b1"><use href="#b0"/><use href="#b0" x="3"/></g>
+            <g id="b2"><use href="#b1"/><use href="#b1" y="3"/></g>
+            <g id="b3"><use href="#b2"/><use href="#b2" x="6"/></g>
+            <g id="b4"><use href="#b3"/><use href="#b3" y="6"/></g>
+            <g id="b5"><use href="#b4"/><use href="#b4" x="12"/></g>
+            <g id="b6"><use href="#b5"/><use href="#b5" y="12"/></g>
+            <g id="b7"><use href="#b6"/><use href="#b6" x="24"/></g>
+            <g id="b8"><use href="#b7"/><use href="#b7" y="24"/></g>
+            <g id="b9"><use href="#b8"/><use href="#b8" x="48"/></g>
+            <g id="b10"><use href="#b9"/><use href="#b9" y="48"/></g>
+          </defs>
+          <use href="#self" x="0" y="0"/>
+          <use href="#ping" x="20" y="20"/>
+          <use href="#b10" x="40" y="40"/>
+        </svg>
+        </body></html>"##;
+
+        let t0 = std::time::Instant::now();
+        let art = render_html_to_pdf(html, &RenderOptions::default()).expect("render cycle guard");
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let info = inspect_pdf(&art.bytes).expect("inspect cycle guard pdf");
+        assert_eq!(info.page_count, 1);
+        assert!(
+            elapsed_ms < 2000.0,
+            "SVG <use> cycle/bomb took {elapsed_ms:.1}ms (expected bounded fast completion)"
+        );
+    }
+
+    #[test]
+    fn background_image_url_strictly_honors_file_access_sandbox() {
+        let html = r#"<!doctype html><html><head><style>
+        .box { width: 120pt; height: 80pt; background-image: url("/etc/passwd"); background-size: cover; }
+        .box2 { width: 120pt; height: 80pt; background-image: url("../../Cargo.toml"); background-repeat: repeat-x; }
+        </style></head><body><div class="box">A</div><div class="box2">B</div></body></html>"#;
+
+        let opts = RenderOptions {
+            file_access: FileAccess::Deny,
+            ..RenderOptions::default()
+        };
+        let art = render_html_to_pdf(html, &opts).expect("render sandboxed bg-image");
+        let _info = inspect_pdf(&art.bytes).expect("inspect sandboxed bg-image");
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            !lossy.contains("/Subtype /Image"),
+            "FileAccess::Deny must block filesystem background-image"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_pass8_grid_forms_svg_use_bg_outline_never_panic(
+            min_px in 20u16..300u16,
+            auto_mode in prop_oneof!["auto-fit", "auto-fill"],
+            ord1 in -5i32..5i32,
+            ord2 in -5i32..5i32,
+            r_start in 1i32..4i32,
+            r_span in 1usize..4usize,
+            c_start in -3i32..4i32,
+            align_s in prop_oneof!["start", "center", "end", "stretch"],
+            just_s in prop_oneof!["start", "center", "end", "stretch"],
+            prog_val in -50.0f64..150.0f64,
+            prog_max in -10.0f64..200.0f64,
+            meter_val in -10.0f64..120.0f64,
+            dash_off in -100.0f64..200.0f64,
+            par in prop_oneof!["none", "xMinYMin meet", "xMidYMid slice", "xMaxYMax meet", "bogus"],
+            out_off in -8.0f64..12.0f64,
+            bg_rep in prop_oneof!["no-repeat", "repeat-x", "repeat-y", "repeat"],
+            bg_sz in prop_oneof!["cover", "contain", "auto", "24px 16px"],
+        ) {
+            let png_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEUlEQVR42mP4zwAE/0EISAAAHPED/doIc9sAAAAASUVORK5CYII=";
+            let html = format!(
+                "<!doctype html><html><head><style>\
+                 .g1 {{ display: grid; grid-template-columns: repeat({auto_mode}, minmax({min_px}px, 1fr)); gap: 6pt; }}\
+                 .g2 {{ display: grid; grid-template-areas: \"a a\" \"b c\"; grid-template-columns: minmax(60pt, 1fr) 1fr; }}\
+                 .i1 {{ order: {ord1}; grid-row: {r_start} / span {r_span}; align-self: {align_s}; justify-self: {just_s}; outline: 2px solid #2563eb; outline-offset: {out_off:.1}pt; }}\
+                 .i2 {{ order: {ord2}; grid-column: {c_start} / span 1; }}\
+                 .bg {{ height: 30pt; background-image: url(\"{png_uri}\"); background-size: {bg_sz}; background-repeat: {bg_rep}; }}\
+                 </style></head><body>\
+                 <div class=\"g1\"><div class=\"i1\">A</div><div class=\"i2\">B</div><div>C</div></div>\
+                 <div class=\"g2\"><div style=\"grid-area:a\">Hdr</div><div style=\"grid-area:b\">L</div><div style=\"grid-area:c\">R</div></div>\
+                 <input type=\"text\" value=\"Test\"><input type=\"checkbox\" checked><input type=\"radio\" checked>\
+                 <select><option>One</option><option selected>Two</option></select>\
+                 <textarea rows=\"2\">Hello\nWorld</textarea>\
+                 <progress value=\"{prog_val:.1}\" max=\"{prog_max:.1}\"></progress>\
+                 <meter value=\"{meter_val:.1}\" min=\"0\" max=\"100\" low=\"25\" high=\"75\" optimum=\"80\"></meter>\
+                 <svg width=\"80\" height=\"40\" viewBox=\"0 0 80 40\" preserveAspectRatio=\"{par}\">\
+                   <defs><symbol id=\"s\" viewBox=\"0 0 20 20\"><rect width=\"20\" height=\"20\" fill=\"#0f766e\"/></symbol>\
+                   <clipPath id=\"c\"><circle cx=\"40\" cy=\"20\" r=\"15\"/></clipPath></defs>\
+                   <use href=\"#s\" x=\"2\" y=\"2\" width=\"16\" height=\"16\"/>\
+                   <g clip-path=\"url(#c)\"><circle cx=\"40\" cy=\"20\" r=\"18\" fill=\"none\" stroke=\"#dc2626\" stroke-width=\"3\" stroke-dasharray=\"12 6\" stroke-dashoffset=\"{dash_off:.1}\"/></g>\
+                 </svg>\
+                 <div class=\"bg\"></div>\
+                 </body></html>"
+            );
+            let res = render_html_to_pdf(&html, &RenderOptions::default());
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                let info = inspect_pdf(&art.bytes);
+                prop_assert!(info.is_ok());
+            }
+        }
+    }
 }

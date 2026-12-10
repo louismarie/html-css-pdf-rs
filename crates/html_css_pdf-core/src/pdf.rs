@@ -1018,7 +1018,17 @@ fn render_item(
                             }
                             let _ = write!(stream, "{}", fmt_num(*v));
                         }
-                        stream.push_str("] 0 d");
+                        let period: f64 = if d.len().is_multiple_of(2) {
+                            d.iter().sum()
+                        } else {
+                            d.iter().sum::<f64>() * 2.0
+                        };
+                        let phase = if period > 1e-6 && st.dash_offset.is_finite() {
+                            st.dash_offset.rem_euclid(period)
+                        } else {
+                            0.0
+                        };
+                        let _ = write!(stream, "] {} d", fmt_num(phase));
                     }
                 }
                 stream.push('\n');
@@ -1384,6 +1394,37 @@ fn render_item(
                 stream.push_str("W n\n");
             }
         }
+        Item::PushPathClip { ops, even_odd } => {
+            alpha_stack.push(cur_alpha);
+            stream.push_str("q\n");
+            if !ops.is_empty() {
+                for op in ops {
+                    match op {
+                        PathOp::MoveTo(x, y) => {
+                            let _ = writeln!(stream, "{} {} m", fmt_num(tx(*x)), fmt_num(ty(*y)));
+                        }
+                        PathOp::LineTo(x, y) => {
+                            let _ = writeln!(stream, "{} {} l", fmt_num(tx(*x)), fmt_num(ty(*y)));
+                        }
+                        PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                            let _ = writeln!(
+                                stream,
+                                "{} {} {} {} {} {} c",
+                                fmt_num(tx(*x1)),
+                                fmt_num(ty(*y1)),
+                                fmt_num(tx(*x2)),
+                                fmt_num(ty(*y2)),
+                                fmt_num(tx(*x3)),
+                                fmt_num(ty(*y3))
+                            );
+                        }
+                        PathOp::Close => stream.push_str("h\n"),
+                    }
+                }
+                let clip_op = if *even_odd { "W*" } else { "W" };
+                let _ = writeln!(stream, "{clip_op} n");
+            }
+        }
         Item::PopState => {
             alpha_stack.pop();
             stream.push_str("Q\n");
@@ -1659,7 +1700,7 @@ pub fn write_pdf_per_page(
                             used_alphas.insert((ak, ak));
                         }
                     }
-                    Item::PushClip { .. } => {
+                    Item::PushClip { .. } | Item::PushPathClip { .. } => {
                         alpha_stack.push(cur_alpha);
                     }
                     Item::PopState => {

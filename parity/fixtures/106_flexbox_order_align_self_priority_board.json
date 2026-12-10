@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Flexbox Order &amp; Align-Self</title><style>\n@page { size: A4; margin: 14mm; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; color: #0f172a; margin: 0; }\nh1 { font-size: 14pt; margin: 0 0 8pt 0; color: #0f172a; border-bottom: 2px solid #2563eb; padding-bottom: 5pt; }\nh2 { font-size: 10pt; margin: 14pt 0 6pt 0; color: #1e3a8a; }\n.strip {\n  display: flex;\n  gap: 8pt;\n  background: #f8fafc;\n  border: 1px solid #cbd5e1;\n  border-radius: 5pt;\n  padding: 10pt;\n  min-height: 90pt;\n  align-items: stretch;\n}\n.card {\n  flex: 1;\n  background: #ffffff;\n  border: 1px solid #94a3b8;\n  border-radius: 4pt;\n  padding: 7pt;\n}\n.col-strip {\n  display: flex;\n  flex-direction: column;\n  gap: 6pt;\n  background: #f8fafc;\n  border: 1px solid #cbd5e1;\n  border-radius: 5pt;\n  padding: 10pt;\n}\n.row-item {\n  border: 1px solid #cbd5e1;\n  border-radius: 4pt;\n  padding: 6pt 10pt;\n  background: #ffffff;\n}\n</style></head><body>\n<h1>Release Priority Strip — Flexbox <code>order</code> &amp; <code>align-self</code></h1>\n\n<h2>1. Row Flex with Reordering &amp; Per-Item Cross-Axis Alignment</h2>\n<div class=\"strip\">\n  <div class=\"card\" style=\"order: 3; align-self: flex-end; border-top: 3pt solid #64748b;\">\n    <strong>P3 Backlog</strong><div style=\"font-size:8pt;color:#475569;\">order: 3 · flex-end</div>\n  </div>\n  <div class=\"card\" style=\"order: -2; align-self: stretch; border-top: 3pt solid #dc2626; background: #fef2f2;\">\n    <strong>P0 Critical</strong><div style=\"font-size:8pt;color:#991b1b;\">order: -2 · stretch<br>Blocks production release until verified.</div>\n  </div>\n  <div class=\"card\" style=\"order: 1; align-self: center; border-top: 3pt solid #f59e0b; background: #fffbeb;\">\n    <strong>P2 Medium</strong><div style=\"font-size:8pt;color:#92400e;\">order: 1 · center</div>\n  </div>\n  <div class=\"card\" style=\"order: 0; align-self: flex-start; border-top: 3pt solid #2563eb; background: #eff6ff;\">\n    <strong>P1 High</strong><div style=\"font-size:8pt;color:#1e40af;\">order: 0 · flex-start</div>\n  </div>\n</div>\n\n<h2>2. Column Flex with Reordering &amp; Horizontal Alignment</h2>\n<div class=\"col-strip\">\n  <div class=\"row-item\" style=\"order: 2; align-self: flex-end; background:#f0fdf4;\">Step 3 — Final Sign-off (order: 2, flex-end)</div>\n  <div class=\"row-item\" style=\"order: -1; align-self: flex-start; background:#eff6ff;\">Step 1 — Architecture Review (order: -1, flex-start)</div>\n  <div class=\"row-item\" style=\"order: 1; align-self: center; background:#fef3c7;\">Step 2 — Automated Parity Gate (order: 1, center)</div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Release Priority Strip",
+    "P0 Critical",
+    "P1 High",
+    "Step 1",
+    "Step 3"
+  ]
+}

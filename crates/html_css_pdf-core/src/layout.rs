@@ -20,10 +20,11 @@ use crate::fonts::{Family, FontKey};
 use crate::images::{self, DecodedImage};
 use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
-    Align, BackgroundSize, BorderStyle, BoxShadow, CaptionSide, Clear, ComputedStyle, CssGradient,
-    Display, Float, GradientStop, GridTrack, Justify, LineHeight, LinearDirection, ListStyle,
-    OverflowWrap, Position, PseudoStyles, RadialShape, RadialSize, TextAlign, TextTransform,
-    TransformOp, TransformOrigin, VAlign, WhiteSpace, WordBreak,
+    Align, BackgroundRepeat, BackgroundSize, BorderStyle, BoxShadow, CaptionSide, Clear,
+    ComputedStyle, CssGradient, Display, Float, GradientStop, GridLinePlacement, GridTrack,
+    Justify, LineHeight, LinearDirection, ListStyle, OverflowWrap, Position, PseudoStyles,
+    RadialShape, RadialSize, TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign,
+    WhiteSpace, WordBreak,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -67,6 +68,7 @@ pub struct PathStroke {
     pub color: Color,
     pub width: f64,
     pub dash: Option<Vec<f64>>,
+    pub dash_offset: f64,
     /// PDF line cap style (`0` = butt, `1` = round, `2` = square).
     pub linecap: u8,
     /// PDF line join style (`0` = miter, `1` = round, `2` = bevel).
@@ -218,6 +220,8 @@ pub enum Item {
         h: f64,
         r: f64,
     },
+    /// Save PDF graphics state (`q`) and apply an arbitrary vector clipping path (`W n` / `W* n`).
+    PushPathClip { ops: Vec<PathOp>, even_odd: bool },
     /// Restore PDF graphics state (`Q`).
     PopState,
 }
@@ -259,6 +263,25 @@ impl Item {
                 transform: None, ..
             }
             | Item::PopState => {}
+            Item::PushPathClip { ops, .. } => {
+                for op in ops {
+                    match op {
+                        PathOp::MoveTo(x, y) | PathOp::LineTo(x, y) => {
+                            *x += dx;
+                            *y += dy;
+                        }
+                        PathOp::CurveTo(x1, y1, x2, y2, x3, y3) => {
+                            *x1 += dx;
+                            *y1 += dy;
+                            *x2 += dx;
+                            *y2 += dy;
+                            *x3 += dx;
+                            *y3 += dy;
+                        }
+                        PathOp::Close => {}
+                    }
+                }
+            }
             Item::Image { x, y, clip, .. } => {
                 *x += dx;
                 *y += dy;
@@ -379,6 +402,7 @@ pub struct BgImageSpec {
     pub img_h: u32,
     pub size: BackgroundSize,
     pub position: (Len, Len),
+    pub repeat: BackgroundRepeat,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -394,6 +418,10 @@ pub struct Deco {
     pub styles: [BorderStyle; 4],
     pub radius: f64,
     pub radius_pct: Option<f64>,
+    pub outline_width: f64,
+    pub outline_style: BorderStyle,
+    pub outline_color: Color,
+    pub outline_offset: f64,
     pub opacity: f64,
     pub transform: Vec<TransformOp>,
     pub transform_origin: TransformOrigin,
@@ -1287,32 +1315,93 @@ impl<'a> Pager<'a> {
                         Len::Calc { pct, pt } => top + (h - draw_h) * (pct / 100.0) + pt,
                         Len::Auto => top + (h - draw_h) * 0.5,
                     };
-                    if r > 0.0 {
-                        start_items.push(Item::PushClip {
-                            x: deco.x,
-                            y: top,
-                            w: deco.w,
-                            h,
-                            r,
-                        });
-                        start_items.push(Item::Image {
-                            x: pos_x,
-                            y: pos_y,
-                            w: draw_w,
-                            h: draw_h,
-                            image_id: bgi.image_id,
-                            clip: None,
-                        });
-                        start_items.push(Item::PopState);
-                    } else {
-                        start_items.push(Item::Image {
-                            x: pos_x,
-                            y: pos_y,
-                            w: draw_w,
-                            h: draw_h,
-                            image_id: bgi.image_id,
-                            clip: Some([deco.x, top, deco.w, h]),
-                        });
+                    if draw_w > 0.0 && draw_h > 0.0 {
+                        let rep_x = matches!(
+                            bgi.repeat,
+                            BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX
+                        );
+                        let rep_y = matches!(
+                            bgi.repeat,
+                            BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY
+                        );
+                        if !rep_x && !rep_y {
+                            if r > 0.0 {
+                                start_items.push(Item::PushClip {
+                                    x: deco.x,
+                                    y: top,
+                                    w: deco.w,
+                                    h,
+                                    r,
+                                });
+                                start_items.push(Item::Image {
+                                    x: pos_x,
+                                    y: pos_y,
+                                    w: draw_w,
+                                    h: draw_h,
+                                    image_id: bgi.image_id,
+                                    clip: None,
+                                });
+                                start_items.push(Item::PopState);
+                            } else {
+                                start_items.push(Item::Image {
+                                    x: pos_x,
+                                    y: pos_y,
+                                    w: draw_w,
+                                    h: draw_h,
+                                    image_id: bgi.image_id,
+                                    clip: Some([deco.x, top, deco.w, h]),
+                                });
+                            }
+                        } else {
+                            let start_x = if rep_x {
+                                let shift = ((pos_x - deco.x) / draw_w).ceil().max(0.0);
+                                pos_x - shift * draw_w
+                            } else {
+                                pos_x
+                            };
+                            let start_y = if rep_y {
+                                let shift = ((pos_y - top) / draw_h).ceil().max(0.0);
+                                pos_y - shift * draw_h
+                            } else {
+                                pos_y
+                            };
+                            start_items.push(Item::PushClip {
+                                x: deco.x,
+                                y: top,
+                                w: deco.w,
+                                h,
+                                r,
+                            });
+                            let max_x = deco.x + deco.w;
+                            let max_y = top + h;
+                            let mut tiles = 0usize;
+                            let mut ty = start_y;
+                            while ty < max_y - EPS && tiles < 512 {
+                                let mut tx = start_x;
+                                while tx < max_x - EPS && tiles < 512 {
+                                    if tx + draw_w > deco.x + EPS && ty + draw_h > top + EPS {
+                                        start_items.push(Item::Image {
+                                            x: tx,
+                                            y: ty,
+                                            w: draw_w,
+                                            h: draw_h,
+                                            image_id: bgi.image_id,
+                                            clip: None,
+                                        });
+                                        tiles += 1;
+                                    }
+                                    if !rep_x {
+                                        break;
+                                    }
+                                    tx += draw_w;
+                                }
+                                if !rep_y {
+                                    break;
+                                }
+                                ty += draw_h;
+                            }
+                            start_items.push(Item::PopState);
+                        }
                     }
                 }
             }
@@ -1384,6 +1473,32 @@ impl<'a> Pager<'a> {
                     deco.colors,
                     deco.styles,
                     r,
+                    [p == p0, true, p == p1, true],
+                );
+            }
+
+            if deco.outline_width > 0.0
+                && !matches!(deco.outline_style, BorderStyle::None | BorderStyle::Hidden)
+                && deco.w > 0.0
+                && h > 0.0
+            {
+                let ow = deco.outline_width;
+                let exp = deco.outline_offset + ow;
+                let ox = deco.x - exp;
+                let oy = top - exp;
+                let ow_box = (deco.w + 2.0 * exp).max(0.0);
+                let oh_box = (h + 2.0 * exp).max(0.0);
+                let or = if r > 0.0 { (r + exp).max(0.0) } else { 0.0 };
+                push_borders(
+                    &mut end_items,
+                    ox,
+                    oy,
+                    ow_box,
+                    oh_box,
+                    [ow; 4],
+                    [deco.outline_color; 4],
+                    [deco.outline_style; 4],
+                    or,
                     [p == p0, true, p == p1, true],
                 );
             }
@@ -2344,7 +2459,183 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn is_replaced(&self, id: NodeId) -> bool {
-        matches!(self.doc.element_name(id), Some("img" | "svg"))
+        matches!(
+            self.doc.element_name(id),
+            Some("img" | "svg" | "input" | "select" | "textarea" | "progress" | "meter")
+        )
+    }
+
+    fn is_form_control(&self, id: NodeId) -> bool {
+        matches!(
+            self.doc.element_name(id),
+            Some("input" | "select" | "textarea" | "progress" | "meter")
+        )
+    }
+
+    fn selected_option_text(&self, select_node: NodeId) -> String {
+        let mut first_opt: Option<String> = None;
+        let mut selected_opt: Option<String> = None;
+        let mut stack: Vec<NodeId> = self
+            .doc
+            .children(select_node)
+            .iter()
+            .rev()
+            .copied()
+            .collect();
+        while let Some(nid) = stack.pop() {
+            match self.doc.element_name(nid) {
+                Some("option") => {
+                    let mut buf = String::new();
+                    self.collect_plain_text(nid, &mut buf, 0);
+                    let txt = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if first_opt.is_none() {
+                        first_opt = Some(txt.clone());
+                    }
+                    if self.doc.attr(nid, "selected").is_some() {
+                        selected_opt = Some(txt);
+                    }
+                }
+                Some("optgroup") => {
+                    for &c in self.doc.children(nid).iter().rev() {
+                        stack.push(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        selected_opt.or(first_opt).unwrap_or_default()
+    }
+
+    fn select_max_option_width(&self, select_node: NodeId, font: FontKey, size: f64) -> f64 {
+        let mut max_w = 0.0f64;
+        let mut stack: Vec<NodeId> = self
+            .doc
+            .children(select_node)
+            .iter()
+            .rev()
+            .copied()
+            .collect();
+        while let Some(nid) = stack.pop() {
+            match self.doc.element_name(nid) {
+                Some("option") => {
+                    let mut buf = String::new();
+                    self.collect_plain_text(nid, &mut buf, 0);
+                    let txt = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+                    max_w = max_w.max(self.fonts.text_width(font, &txt, size));
+                }
+                Some("optgroup") => {
+                    for &c in self.doc.children(nid).iter().rev() {
+                        stack.push(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        max_w
+    }
+
+    fn collect_plain_text(&self, node: NodeId, out: &mut String, depth: usize) {
+        if depth > 16 {
+            return;
+        }
+        for &c in self.doc.children(node) {
+            if let Some(t) = self.doc.text(c) {
+                out.push_str(t);
+            } else if self.doc.element_name(c).is_some() {
+                self.collect_plain_text(c, out, depth + 1);
+            }
+        }
+    }
+
+    fn form_control_intrinsic_size(&self, node: NodeId, cs: &ComputedStyle) -> (f64, f64) {
+        let name = self.doc.element_name(node).unwrap_or("");
+        let font = cs.font();
+        let lm = self.fonts.line_metrics(font, cs.font_size);
+        let lh = match cs.line_height {
+            LineHeight::Normal => lm.normal_line_height,
+            LineHeight::Factor(f) => f * cs.font_size,
+            LineHeight::Pt(p) => p,
+        }
+        .max(cs.font_size * 1.15);
+        match name {
+            "input" => {
+                let itype = self
+                    .doc
+                    .attr(node, "type")
+                    .map(str::trim)
+                    .unwrap_or("text")
+                    .to_ascii_lowercase();
+                match itype.as_str() {
+                    "checkbox" | "radio" => (13.0 * PX, 13.0 * PX),
+                    "submit" | "button" | "reset" => {
+                        let label = self
+                            .doc
+                            .attr(node, "value")
+                            .unwrap_or(match itype.as_str() {
+                                "submit" => "Submit",
+                                "reset" => "Reset",
+                                _ => "",
+                            });
+                        let w = self
+                            .fonts
+                            .text_width(font, label, cs.font_size)
+                            .max(24.0 * PX);
+                        (w, lh)
+                    }
+                    "hidden" => (0.0, 0.0),
+                    _ => {
+                        let default_chars: usize = match itype.as_str() {
+                            "date" => 14,
+                            "number" => 12,
+                            _ => 20,
+                        };
+                        let chars = self
+                            .doc
+                            .attr(node, "size")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .filter(|&n| n > 0)
+                            .unwrap_or(default_chars)
+                            .min(120);
+                        let ch_w = self.fonts.char_width(font, '0', cs.font_size).max(4.0);
+                        ((chars as f64 * ch_w * 1.05).max(40.0 * PX), lh)
+                    }
+                }
+            }
+            "select" => {
+                let chev_w = (cs.font_size * 1.25).clamp(11.0, 18.0);
+                let text_w = self.select_max_option_width(node, font, cs.font_size);
+                ((text_w + chev_w + 4.0).max(48.0 * PX), lh + 1.25 * PX)
+            }
+            "textarea" => {
+                let cols = self
+                    .doc
+                    .attr(node, "cols")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(20)
+                    .min(200);
+                let rows = self
+                    .doc
+                    .attr(node, "rows")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(2)
+                    .min(100);
+                let ch_w = self.fonts.char_width(font, '0', cs.font_size).max(4.0);
+                let row_h = match cs.line_height {
+                    LineHeight::Normal => cs.font_size * 1.18,
+                    LineHeight::Factor(f) => f * cs.font_size,
+                    LineHeight::Pt(p) => p,
+                };
+                (
+                    (cols as f64 * ch_w).max(40.0 * PX),
+                    (rows as f64 * row_h).max(row_h),
+                )
+            }
+            "progress" => (10.0 * cs.font_size, cs.font_size),
+            "meter" => (5.0 * cs.font_size, cs.font_size),
+            _ => (0.0, 0.0),
+        }
     }
 
     fn load_image_by_src(&mut self, src: &str) -> Option<(usize, u32, u32)> {
@@ -2400,8 +2691,11 @@ impl<'a> LayoutEngine<'a> {
         avail_w: f64,
     ) -> (f64, f64) {
         let name = self.doc.element_name(node).unwrap_or("");
+        let is_form = self.is_form_control(node);
         let (intr_w, intr_h) = if name == "svg" {
             svg::svg_intrinsic_size(self.doc, node)
+        } else if is_form {
+            self.form_control_intrinsic_size(node, cs)
         } else if let Some((_, iw, ih)) = self.load_image(node) {
             (f64::from(iw) * PX, f64::from(ih) * PX)
         } else {
@@ -2438,17 +2732,36 @@ impl<'a> LayoutEngine<'a> {
                 }),
             Len::Auto => None,
         };
-        let attr_w = self.parse_html_dim_pt(node, "width");
-        let attr_h = self.parse_html_dim_pt(node, "height");
+        let attr_w = if is_form {
+            None
+        } else {
+            self.parse_html_dim_pt(node, "width")
+        };
+        let attr_h = if is_form {
+            None
+        } else {
+            self.parse_html_dim_pt(node, "height")
+        };
         let spec_w = css_w.or(attr_w);
         let spec_h = css_h.or(attr_h);
+        let keep_aspect = !is_form
+            || (name == "input"
+                && matches!(
+                    self.doc
+                        .attr(node, "type")
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "checkbox" | "radio"
+                ));
 
         let (mut w, mut h) = match (spec_w, spec_h) {
             (Some(w), Some(h)) => (w, h),
             (Some(w), None) => {
                 if let Some(ar) = cs.aspect_ratio {
                     (w, w / ar)
-                } else if intr_w > 0.0 && intr_h > 0.0 {
+                } else if keep_aspect && intr_w > 0.0 && intr_h > 0.0 {
                     (w, w * intr_h / intr_w)
                 } else {
                     (w, intr_h)
@@ -2457,7 +2770,7 @@ impl<'a> LayoutEngine<'a> {
             (None, Some(h)) => {
                 if let Some(ar) = cs.aspect_ratio {
                     (h * ar, h)
-                } else if intr_w > 0.0 && intr_h > 0.0 {
+                } else if keep_aspect && intr_w > 0.0 && intr_h > 0.0 {
                     (h * intr_w / intr_h, h)
                 } else {
                     (intr_w, h)
@@ -2565,6 +2878,555 @@ impl<'a> LayoutEngine<'a> {
                     });
                 }
             }
+        } else if self.is_form_control(node) {
+            self.paint_form_control(node, cs, x, y, w, h, out);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_form_control(
+        &self,
+        node: NodeId,
+        cs: &ComputedStyle,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        out: &mut Vec<Item>,
+    ) {
+        let name = self.doc.element_name(node).unwrap_or("");
+        let accent = cs.accent_color.unwrap_or(Color {
+            r: 0.0,
+            g: 0.459,
+            b: 1.0,
+        });
+        let border_gray = Color {
+            r: 0.463,
+            g: 0.463,
+            b: 0.463,
+        };
+        let placeholder_gray = Color {
+            r: 0.46,
+            g: 0.46,
+            b: 0.46,
+        };
+        let font = cs.font();
+        let lm = self.fonts.line_metrics(font, cs.font_size);
+
+        match name {
+            "input" => {
+                let itype = self
+                    .doc
+                    .attr(node, "type")
+                    .map(str::trim)
+                    .unwrap_or("text")
+                    .to_ascii_lowercase();
+                match itype.as_str() {
+                    "checkbox" => {
+                        let s = w.min(h);
+                        let cx = x + (w - s) * 0.5;
+                        let cy = y + (h - s) * 0.5;
+                        let r = (s * 0.18).min(2.0 * PX);
+                        let checked = self.doc.attr(node, "checked").is_some();
+                        if checked {
+                            out.push(Item::RoundRect {
+                                x: cx,
+                                y: cy,
+                                w: s,
+                                h: s,
+                                r,
+                                color: accent,
+                            });
+                            out.push(Item::Path {
+                                ops: vec![
+                                    PathOp::MoveTo(cx + s * 0.21, cy + s * 0.53),
+                                    PathOp::LineTo(cx + s * 0.41, cy + s * 0.73),
+                                    PathOp::LineTo(cx + s * 0.79, cy + s * 0.28),
+                                ],
+                                fill: None,
+                                fill_opacity: 1.0,
+                                fill_gradient: None,
+                                fill_even_odd: false,
+                                stroke: Some(PathStroke {
+                                    color: Color::WHITE,
+                                    width: (s * 0.155).max(1.0),
+                                    dash: None,
+                                    dash_offset: 0.0,
+                                    linecap: 1,
+                                    linejoin: 1,
+                                    opacity: 1.0,
+                                }),
+                                clip: None,
+                            });
+                        } else {
+                            out.push(Item::RoundRect {
+                                x: cx,
+                                y: cy,
+                                w: s,
+                                h: s,
+                                r,
+                                color: Color::WHITE,
+                            });
+                            let sw = (0.9 * PX).max(0.65);
+                            out.push(Item::RoundStroke {
+                                x: cx + sw * 0.5,
+                                y: cy + sw * 0.5,
+                                w: (s - sw).max(0.0),
+                                h: (s - sw).max(0.0),
+                                r: (r - sw * 0.5).max(0.0),
+                                width: sw,
+                                color: border_gray,
+                                dash: None,
+                            });
+                        }
+                    }
+                    "radio" => {
+                        let s = w.min(h);
+                        let rad = s * 0.5;
+                        let cx = x + w * 0.5;
+                        let cy = y + h * 0.5;
+                        let checked = self.doc.attr(node, "checked").is_some();
+                        let sw = (0.95 * PX).max(0.7);
+                        out.push(Item::Circle {
+                            cx,
+                            cy,
+                            r: (rad - sw * 0.5).max(0.5),
+                            fill: true,
+                            width: 0.0,
+                            color: Color::WHITE,
+                        });
+                        out.push(Item::Circle {
+                            cx,
+                            cy,
+                            r: (rad - sw * 0.5).max(0.5),
+                            fill: false,
+                            width: sw,
+                            color: if checked { accent } else { border_gray },
+                        });
+                        if checked {
+                            out.push(Item::Circle {
+                                cx,
+                                cy,
+                                r: (rad * 0.52).max(1.2),
+                                fill: true,
+                                width: 0.0,
+                                color: accent,
+                            });
+                        }
+                    }
+                    "submit" | "button" | "reset" => {
+                        let label = self
+                            .doc
+                            .attr(node, "value")
+                            .unwrap_or(match itype.as_str() {
+                                "submit" => "Submit",
+                                "reset" => "Reset",
+                                _ => "",
+                            })
+                            .to_string();
+                        if !label.is_empty() {
+                            let tw = self.fonts.text_width(font, &label, cs.font_size);
+                            let tx = x + ((w - tw) * 0.5).max(0.0);
+                            let ty = y + (h + lm.ascent - lm.descent) * 0.5;
+                            out.push(Item::PushClip { x, y, w, h, r: 0.0 });
+                            out.push(Item::Text {
+                                x: tx,
+                                y: ty,
+                                font,
+                                size: cs.font_size,
+                                color: cs.color,
+                                text: label,
+                                letter_spacing: cs.letter_spacing,
+                            });
+                            out.push(Item::PopState);
+                        }
+                    }
+                    "hidden" => {}
+                    _ => {
+                        let raw_val = self.doc.attr(node, "value").unwrap_or("");
+                        let (display_txt, txt_color) = if !raw_val.is_empty() {
+                            if itype == "password" {
+                                ("•".repeat(raw_val.chars().count()), cs.color)
+                            } else {
+                                (raw_val.to_string(), cs.color)
+                            }
+                        } else if let Some(ph) = self.doc.attr(node, "placeholder") {
+                            (ph.to_string(), placeholder_gray)
+                        } else {
+                            (String::new(), cs.color)
+                        };
+                        let icon_reserve = if itype == "date" && w > 28.0 {
+                            (cs.font_size * 1.2).clamp(10.0, 15.0)
+                        } else {
+                            0.0
+                        };
+                        out.push(Item::PushClip { x, y, w, h, r: 0.0 });
+                        if !display_txt.is_empty() {
+                            let avail_txt_w = (w - icon_reserve - 2.0).max(0.0);
+                            let tw = self.fonts.text_width(font, &display_txt, cs.font_size);
+                            let tx = match cs.text_align {
+                                TextAlign::Center => x + 1.0 + ((avail_txt_w - tw) * 0.5).max(0.0),
+                                TextAlign::Right => x + 1.0 + (avail_txt_w - tw).max(0.0),
+                                _ => x + 1.5,
+                            };
+                            let ty = y + (h + lm.ascent - lm.descent) * 0.5;
+                            out.push(Item::Text {
+                                x: tx,
+                                y: ty,
+                                font,
+                                size: cs.font_size,
+                                color: txt_color,
+                                text: display_txt,
+                                letter_spacing: cs.letter_spacing,
+                            });
+                        }
+                        if icon_reserve > 0.0 {
+                            let sz = (cs.font_size * 0.85).clamp(7.0, 10.5);
+                            let ix = x + w - sz - 2.0;
+                            let iy = y + (h - sz) * 0.5;
+                            let sw = 0.65;
+                            out.push(Item::RoundStroke {
+                                x: ix,
+                                y: iy + sz * 0.12,
+                                w: sz,
+                                h: sz * 0.88,
+                                r: 1.0,
+                                width: sw,
+                                color: border_gray,
+                                dash: None,
+                            });
+                            out.push(Item::Line {
+                                x1: ix,
+                                y1: iy + sz * 0.38,
+                                x2: ix + sz,
+                                y2: iy + sz * 0.38,
+                                width: sw,
+                                color: border_gray,
+                                dash: None,
+                            });
+                            out.push(Item::Line {
+                                x1: ix + sz * 0.28,
+                                y1: iy,
+                                x2: ix + sz * 0.28,
+                                y2: iy + sz * 0.22,
+                                width: sw,
+                                color: border_gray,
+                                dash: None,
+                            });
+                            out.push(Item::Line {
+                                x1: ix + sz * 0.72,
+                                y1: iy,
+                                x2: ix + sz * 0.72,
+                                y2: iy + sz * 0.22,
+                                width: sw,
+                                color: border_gray,
+                                dash: None,
+                            });
+                        }
+                        out.push(Item::PopState);
+                    }
+                }
+            }
+            "select" => {
+                let txt = self.selected_option_text(node);
+                let chev_w = (cs.font_size * 1.15).clamp(10.0, 16.0);
+                out.push(Item::PushClip { x, y, w, h, r: 0.0 });
+                if !txt.is_empty() {
+                    let ty = y + (h + lm.ascent - lm.descent) * 0.5;
+                    out.push(Item::Text {
+                        x: x + 1.5,
+                        y: ty,
+                        font,
+                        size: cs.font_size,
+                        color: cs.color,
+                        text: txt,
+                        letter_spacing: cs.letter_spacing,
+                    });
+                }
+                if w > chev_w * 0.8 {
+                    let cx = x + w - chev_w * 0.5;
+                    let cy = y + h * 0.5;
+                    let hw = (cs.font_size * 0.26).clamp(2.2, 3.8);
+                    let hh = hw * 0.62;
+                    out.push(Item::Path {
+                        ops: vec![
+                            PathOp::MoveTo(cx - hw, cy - hh * 0.7),
+                            PathOp::LineTo(cx, cy + hh * 0.8),
+                            PathOp::LineTo(cx + hw, cy - hh * 0.7),
+                        ],
+                        fill: None,
+                        fill_opacity: 1.0,
+                        fill_gradient: None,
+                        fill_even_odd: false,
+                        stroke: Some(PathStroke {
+                            color: cs.color,
+                            width: (cs.font_size * 0.11).clamp(0.75, 1.3),
+                            dash: None,
+                            dash_offset: 0.0,
+                            linecap: 1,
+                            linejoin: 1,
+                            opacity: 1.0,
+                        }),
+                        clip: None,
+                    });
+                }
+                out.push(Item::PopState);
+            }
+            "textarea" => {
+                let mut raw = String::new();
+                self.collect_plain_text(node, &mut raw, 0);
+                if raw.starts_with('\n') {
+                    raw.remove(0);
+                }
+                let (content, txt_color) = if !raw.is_empty() {
+                    (raw, cs.color)
+                } else if let Some(ph) = self.doc.attr(node, "placeholder") {
+                    (ph.to_string(), placeholder_gray)
+                } else {
+                    (String::new(), cs.color)
+                };
+                if !content.is_empty() {
+                    let lh = match cs.line_height {
+                        LineHeight::Normal => lm.normal_line_height,
+                        LineHeight::Factor(f) => f * cs.font_size,
+                        LineHeight::Pt(p) => p,
+                    }
+                    .max(cs.font_size * 1.15);
+                    let max_lw = (w - 3.0).max(1.0);
+                    let mut lines: Vec<String> = Vec::new();
+                    for para in content.split('\n') {
+                        if para.is_empty() {
+                            lines.push(String::new());
+                            continue;
+                        }
+                        let mut cur = String::new();
+                        for word in para.split_inclusive(' ') {
+                            let cand = format!("{cur}{word}");
+                            if !cur.is_empty()
+                                && self.fonts.text_width(font, &cand, cs.font_size) > max_lw
+                            {
+                                lines.push(cur.trim_end().to_string());
+                                cur = word.trim_start().to_string();
+                            } else {
+                                cur = cand;
+                            }
+                        }
+                        if !cur.is_empty() {
+                            lines.push(cur.trim_end().to_string());
+                        }
+                    }
+                    out.push(Item::PushClip { x, y, w, h, r: 0.0 });
+                    let mut ly = y + lm.ascent + (lh - lm.ascent - lm.descent).max(0.0) * 0.5;
+                    for line in lines {
+                        if ly - lm.ascent > y + h + EPS {
+                            break;
+                        }
+                        if !line.is_empty() {
+                            out.push(Item::Text {
+                                x: x + 1.5,
+                                y: ly,
+                                font,
+                                size: cs.font_size,
+                                color: txt_color,
+                                text: line,
+                                letter_spacing: cs.letter_spacing,
+                            });
+                        }
+                        ly += lh;
+                    }
+                    out.push(Item::PopState);
+                }
+            }
+            "progress" => {
+                let max_v = self
+                    .doc
+                    .attr(node, "max")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(1.0);
+                let frac = self
+                    .doc
+                    .attr(node, "value")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .map(|v| (v / max_v).clamp(0.0, 1.0))
+                    .unwrap_or(0.35);
+                let track_h = (h * 0.50).clamp(3.5, 8.0).min(h);
+                let track_y = y + (h - track_h) * 0.5;
+                let r = (track_h * 0.5).min(w * 0.5);
+                let track_bg = Color {
+                    r: 0.937,
+                    g: 0.937,
+                    b: 0.937,
+                };
+                let track_border = Color {
+                    r: 0.698,
+                    g: 0.698,
+                    b: 0.698,
+                };
+                out.push(Item::RoundRect {
+                    x,
+                    y: track_y,
+                    w,
+                    h: track_h,
+                    r,
+                    color: track_bg,
+                });
+                let fill_w = (w * frac).clamp(0.0, w);
+                if fill_w > 0.1 {
+                    out.push(Item::PushClip {
+                        x,
+                        y: track_y,
+                        w,
+                        h: track_h,
+                        r,
+                    });
+                    out.push(Item::Rect {
+                        x,
+                        y: track_y,
+                        w: fill_w,
+                        h: track_h,
+                        color: accent,
+                    });
+                    out.push(Item::PopState);
+                }
+                let sw = 0.5;
+                out.push(Item::RoundStroke {
+                    x: x + sw * 0.5,
+                    y: track_y + sw * 0.5,
+                    w: (w - sw).max(0.0),
+                    h: (track_h - sw).max(0.0),
+                    r: (r - sw * 0.5).max(0.0),
+                    width: sw,
+                    color: track_border,
+                    dash: None,
+                });
+            }
+            "meter" => {
+                let min_v = self
+                    .doc
+                    .attr(node, "min")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let mut max_v = self
+                    .doc
+                    .attr(node, "max")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(1.0);
+                if max_v <= min_v {
+                    max_v = min_v + 1.0;
+                }
+                let val = self
+                    .doc
+                    .attr(node, "value")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(min_v)
+                    .clamp(min_v, max_v);
+                let low = self
+                    .doc
+                    .attr(node, "low")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(min_v)
+                    .clamp(min_v, max_v);
+                let high = self
+                    .doc
+                    .attr(node, "high")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(max_v)
+                    .clamp(low, max_v);
+                let opt = self
+                    .doc
+                    .attr(node, "optimum")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or((min_v + max_v) * 0.5)
+                    .clamp(min_v, max_v);
+                let region = |v: f64| -> i32 {
+                    if v < low {
+                        0
+                    } else if v > high {
+                        2
+                    } else {
+                        1
+                    }
+                };
+                let bar_color = match (region(opt) - region(val)).abs() {
+                    0 => Color {
+                        r: 0.169,
+                        g: 0.761,
+                        b: 0.325,
+                    },
+                    1 => Color {
+                        r: 0.961,
+                        g: 0.620,
+                        b: 0.043,
+                    },
+                    _ => Color {
+                        r: 0.863,
+                        g: 0.149,
+                        b: 0.149,
+                    },
+                };
+                let frac = ((val - min_v) / (max_v - min_v)).clamp(0.0, 1.0);
+                let track_h = if h > 10.0 {
+                    (h * 0.65).clamp(6.0, h)
+                } else {
+                    h
+                };
+                let track_y = y + (h - track_h) * 0.5;
+                let r = (track_h * 0.25).min(w * 0.5);
+                out.push(Item::RoundRect {
+                    x,
+                    y: track_y,
+                    w,
+                    h: track_h,
+                    r,
+                    color: Color {
+                        r: 0.937,
+                        g: 0.937,
+                        b: 0.937,
+                    },
+                });
+                let fill_w = (w * frac).clamp(0.0, w);
+                if fill_w > 0.1 {
+                    out.push(Item::PushClip {
+                        x,
+                        y: track_y,
+                        w,
+                        h: track_h,
+                        r,
+                    });
+                    out.push(Item::Rect {
+                        x,
+                        y: track_y,
+                        w: fill_w,
+                        h: track_h,
+                        color: bar_color,
+                    });
+                    out.push(Item::PopState);
+                }
+                let sw = 0.5;
+                out.push(Item::RoundStroke {
+                    x: x + sw * 0.5,
+                    y: track_y + sw * 0.5,
+                    w: (w - sw).max(0.0),
+                    h: (track_h - sw).max(0.0),
+                    r: (r - sw * 0.5).max(0.0),
+                    width: sw,
+                    color: Color {
+                        r: 0.698,
+                        g: 0.698,
+                        b: 0.698,
+                    },
+                    dash: None,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -2618,6 +3480,8 @@ impl<'a> LayoutEngine<'a> {
         is_root: bool,
     ) -> Option<usize> {
         let has_border = (0..4).any(|i| s.has_border(i));
+        let has_outline = s.outline_width > 0.0
+            && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden);
         let paint_bg = self.print_background && !s.visibility_hidden;
         let bg_image = if paint_bg {
             s.background_image_url
@@ -2629,6 +3493,7 @@ impl<'a> LayoutEngine<'a> {
                     img_h,
                     size: s.background_size,
                     position: s.background_position,
+                    repeat: s.background_repeat,
                 })
         } else {
             None
@@ -2641,6 +3506,7 @@ impl<'a> LayoutEngine<'a> {
         };
         let has_effects = eff_grad.is_some()
             || bg_image.is_some()
+            || has_outline
             || !s.box_shadows.is_empty()
             || !s.transform.is_empty()
             || s.opacity < 1.0 - 1e-4
@@ -2666,6 +3532,10 @@ impl<'a> LayoutEngine<'a> {
             styles: s.border_style,
             radius: s.border_radius,
             radius_pct: s.border_radius_pct,
+            outline_width: if visible { s.outline_width } else { 0.0 },
+            outline_style: s.outline_style,
+            outline_color: s.outline_color.unwrap_or(s.color),
+            outline_offset: s.outline_offset,
             opacity: s.opacity,
             transform: s.transform.clone(),
             transform_origin: s.transform_origin,
@@ -3896,6 +4766,31 @@ impl<'a> LayoutEngine<'a> {
                 [true; 4],
             );
             self.paint_replaced_content(node, s, bx + bl + pl, bt + pt, cw, ch, &mut items);
+            if s.outline_width > 0.0
+                && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden)
+                && box_w > 0.0
+                && box_h > 0.0
+            {
+                let ow = s.outline_width;
+                let exp = s.outline_offset + ow;
+                let or = if eff_r > 0.0 {
+                    (eff_r + exp).max(0.0)
+                } else {
+                    0.0
+                };
+                push_borders(
+                    &mut items,
+                    bx - exp,
+                    -exp,
+                    (box_w + 2.0 * exp).max(0.0),
+                    (box_h + 2.0 * exp).max(0.0),
+                    [ow; 4],
+                    [s.outline_color.unwrap_or(s.color); 4],
+                    [s.outline_style; 4],
+                    or,
+                    [true; 4],
+                );
+            }
             if let Some(uri) = self.enclosing_href(node) {
                 items.push(Item::Link {
                     x: bx + bl + pl,
@@ -4050,7 +4945,7 @@ impl<'a> LayoutEngine<'a> {
                     inl.last_space = true;
                     return;
                 }
-                if name == "img" || name == "svg" {
+                if self.is_replaced(node) {
                     self.collect_replaced_inline(node, &cs, inl, avail_w);
                     return;
                 }
@@ -4131,18 +5026,19 @@ impl<'a> LayoutEngine<'a> {
         inl: &mut Inline,
         avail_w: f64,
     ) {
-        let ml = cs.margin_side(3, avail_w);
-        let mr = cs.margin_side(1, avail_w);
-        let mt = cs.margin_side(0, avail_w);
-        let mb = cs.margin_side(2, avail_w);
+        let base_w = if avail_w.is_finite() { avail_w } else { 0.0 };
+        let ml = cs.margin_side(3, base_w);
+        let mr = cs.margin_side(1, base_w);
+        let mt = cs.margin_side(0, base_w);
+        let mb = cs.margin_side(2, base_w);
         let (bt, br, bb, bl) = (cs.bw(0), cs.bw(1), cs.bw(2), cs.bw(3));
         let (pt, pr, pb, pl) = (
-            cs.padding_side(0, avail_w),
-            cs.padding_side(1, avail_w),
-            cs.padding_side(2, avail_w),
-            cs.padding_side(3, avail_w),
+            cs.padding_side(0, base_w),
+            cs.padding_side(1, base_w),
+            cs.padding_side(2, base_w),
+            cs.padding_side(3, base_w),
         );
-        let (cw, ch) = self.replaced_content_size(node, cs, (avail_w - ml - mr).max(0.0));
+        let (cw, ch) = self.replaced_content_size(node, cs, (base_w - ml - mr).max(0.0));
         let box_w = cw + bl + br + pl + pr;
         let box_h = ch + bt + bb + pt + pb;
         let eff_r = cs.resolved_border_radius(box_w, box_h);
@@ -4195,6 +5091,31 @@ impl<'a> LayoutEngine<'a> {
                 [true; 4],
             );
             self.paint_replaced_content(node, cs, ml + bl + pl, mt + bt + pt, cw, ch, &mut items);
+            if cs.outline_width > 0.0
+                && !matches!(cs.outline_style, BorderStyle::None | BorderStyle::Hidden)
+                && box_w > 0.0
+                && box_h > 0.0
+            {
+                let ow = cs.outline_width;
+                let exp = cs.outline_offset + ow;
+                let or = if eff_r > 0.0 {
+                    (eff_r + exp).max(0.0)
+                } else {
+                    0.0
+                };
+                push_borders(
+                    &mut items,
+                    ml - exp,
+                    mt - exp,
+                    (box_w + 2.0 * exp).max(0.0),
+                    (box_h + 2.0 * exp).max(0.0),
+                    [ow; 4],
+                    [cs.outline_color.unwrap_or(cs.color); 4],
+                    [cs.outline_style; 4],
+                    or,
+                    [true; 4],
+                );
+            }
             if let Some(uri) = self.enclosing_href(node) {
                 items.push(Item::Link {
                     x: ml + bl + pl,
@@ -4210,12 +5131,34 @@ impl<'a> LayoutEngine<'a> {
         }
         let total_h = mt + box_h + mb;
         let total_w = ml + box_w + mr;
+        let baseline = match self.doc.element_name(node) {
+            Some("input") => {
+                let itype = self
+                    .doc
+                    .attr(node, "type")
+                    .map(str::trim)
+                    .unwrap_or("text")
+                    .to_ascii_lowercase();
+                if matches!(itype.as_str(), "checkbox" | "radio") {
+                    mt + box_h
+                } else {
+                    let lm = self.fonts.line_metrics(cs.font(), cs.font_size);
+                    mt + bt + pt + (ch + lm.ascent - lm.descent) * 0.5
+                }
+            }
+            Some("select") => {
+                let lm = self.fonts.line_metrics(cs.font(), cs.font_size);
+                mt + bt + pt + (ch + lm.ascent - lm.descent) * 0.5
+            }
+            Some("progress" | "meter") => (mt + box_h - cs.font_size * 0.2).max(0.0),
+            _ => total_h,
+        };
         inl.pieces.push(Piece::Atomic {
             items,
             w: total_w,
             min_w: total_w,
             h: total_h,
-            baseline: total_h,
+            baseline,
         });
         inl.last_space = false;
     }
@@ -5277,219 +6220,875 @@ impl<'a> LayoutEngine<'a> {
         if items.is_empty() {
             return;
         }
+        // CSS Grid & Flexbox `order` (stable sort preserving DOM order on ties).
+        items.sort_by_key(|(el, _)| el.map_or(0, |e| self.style(e).order));
 
-        let tracks = if s.grid_template_columns.is_empty() {
-            vec![GridTrack::Fr(1.0)]
-        } else {
-            s.grid_template_columns.clone()
-        };
-        let ncols = tracks.len().max(1);
         let col_gap = s.column_gap;
         let row_gap = s.row_gap;
-        let total_gaps = col_gap * ncols.saturating_sub(1) as f64;
-        let avail = (w - total_gaps).max(0.0);
 
-        // Assign items to grid rows (respecting `grid-column: span N`).
-        struct CellPlacement {
-            col: usize,
-            span: usize,
+        fn grid_track_fixed_min(tr: &GridTrack, container: f64) -> Option<f64> {
+            match tr {
+                GridTrack::Pt(pt) => Some(pt.max(0.0)),
+                GridTrack::Percent(p) => Some((container * p / 100.0).max(0.0)),
+                GridTrack::Calc { pct, pt } => Some((container * pct / 100.0 + pt).max(0.0)),
+                GridTrack::MinMax(min_t, max_t) => grid_track_fixed_min(min_t, container)
+                    .or_else(|| grid_track_fixed_min(max_t, container)),
+                GridTrack::Auto | GridTrack::Fr(_) | GridTrack::AutoRepeat { .. } => None,
+            }
+        }
+
+        // Expand `repeat(auto-fit, ...)` and `repeat(auto-fill, ...)` column tracks.
+        let mut tracks: Vec<GridTrack> = Vec::new();
+        let mut is_auto_fit: Vec<bool> = Vec::new();
+        let mut non_repeat_fixed = 0.0f64;
+        let mut non_repeat_count = 0usize;
+        for tr in &s.grid_template_columns {
+            if !matches!(tr, GridTrack::AutoRepeat { .. }) {
+                non_repeat_count += 1;
+                non_repeat_fixed += grid_track_fixed_min(tr, w).unwrap_or(0.0);
+            }
+        }
+        for tr in &s.grid_template_columns {
+            if let GridTrack::AutoRepeat {
+                fit,
+                tracks: pattern,
+            } = tr
+            {
+                if pattern.is_empty() {
+                    continue;
+                }
+                let pat_min: f64 = pattern
+                    .iter()
+                    .map(|p| grid_track_fixed_min(p, w).unwrap_or(0.0))
+                    .sum::<f64>()
+                    + col_gap * pattern.len().saturating_sub(1) as f64;
+                let rem_w = (w - non_repeat_fixed - col_gap * non_repeat_count as f64).max(0.0);
+                let reps = if pat_min > EPS {
+                    ((rem_w + col_gap) / (pat_min + col_gap)).floor() as usize
+                } else {
+                    1
+                }
+                .clamp(1, 64);
+                for _ in 0..reps {
+                    for pt in pattern {
+                        if tracks.len() >= 128 {
+                            break;
+                        }
+                        tracks.push(pt.clone());
+                        is_auto_fit.push(*fit);
+                    }
+                }
+            } else if tracks.len() < 128 {
+                tracks.push(tr.clone());
+                is_auto_fit.push(false);
+            }
+        }
+
+        // Build named areas map: name -> (row0, row_span, col0, col_span).
+        let mut area_bounds: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
+        let mut area_cols = 0usize;
+        for (r_idx, row_cells) in s.grid_template_areas.iter().enumerate() {
+            area_cols = area_cols.max(row_cells.len());
+            for (c_idx, cell_opt) in row_cells.iter().enumerate() {
+                if let Some(name) = cell_opt {
+                    area_bounds
+                        .entry(name.clone())
+                        .and_modify(|(r0, r1, c0, c1)| {
+                            *r0 = (*r0).min(r_idx);
+                            *r1 = (*r1).max(r_idx);
+                            *c0 = (*c0).min(c_idx);
+                            *c1 = (*c1).max(c_idx);
+                        })
+                        .or_insert((r_idx, r_idx, c_idx, c_idx));
+                }
+            }
+        }
+        let area_map: BTreeMap<String, (usize, usize, usize, usize)> = area_bounds
+            .into_iter()
+            .map(|(k, (r0, r1, c0, c1))| (k, (r0, r1 - r0 + 1, c0, c1 - c0 + 1)))
+            .collect();
+
+        if tracks.is_empty() {
+            let n = area_cols.max(1);
+            tracks = vec![GridTrack::Fr(1.0); n];
+            is_auto_fit = vec![false; n];
+        } else if area_cols > tracks.len() {
+            let extra = area_cols - tracks.len();
+            tracks.extend(std::iter::repeat_n(GridTrack::Auto, extra));
+            is_auto_fit.extend(std::iter::repeat_n(false, extra));
+        }
+        let explicit_ncols = tracks.len().max(1);
+        let explicit_nrows = s
+            .grid_template_rows
+            .len()
+            .max(s.grid_template_areas.len())
+            .max(1);
+
+        let resolve_grid_line = |line: i32, explicit_n: usize| -> usize {
+            if line > 0 {
+                usize::try_from(line - 1).unwrap_or(0)
+            } else if line < 0 {
+                usize::try_from((explicit_n as i32 + 1 + line).max(0)).unwrap_or(0)
+            } else {
+                0
+            }
+        };
+        let resolve_axis = |p: GridLinePlacement, explicit_n: usize| -> (Option<usize>, usize) {
+            match (p.start, p.end) {
+                (Some(s_l), Some(e_l)) => {
+                    let a = resolve_grid_line(s_l, explicit_n);
+                    let b = resolve_grid_line(e_l, explicit_n);
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    (Some(lo), hi.saturating_sub(lo).max(1))
+                }
+                (Some(s_l), None) => {
+                    let lo = resolve_grid_line(s_l, explicit_n);
+                    (Some(lo), p.span.unwrap_or(1).max(1))
+                }
+                (None, Some(e_l)) => {
+                    let sp = p.span.unwrap_or(1).max(1);
+                    let hi = resolve_grid_line(e_l, explicit_n);
+                    (Some(hi.saturating_sub(sp)), sp)
+                }
+                (None, None) => (None, p.span.unwrap_or(1).max(1)),
+            }
+        };
+
+        struct PendingGridItem {
+            opt_row: Option<usize>,
+            row_span: usize,
+            opt_col: Option<usize>,
+            col_span: usize,
             el: Option<NodeId>,
             texts: Vec<NodeId>,
         }
-        let mut rows: Vec<Vec<CellPlacement>> = Vec::new();
-        let mut cur_row: Vec<CellPlacement> = Vec::new();
-        let mut cur_col = 0usize;
+        let mut pending: Vec<PendingGridItem> = Vec::with_capacity(items.len());
+        let mut ncols = explicit_ncols;
         for (el, texts) in items {
-            let span = el
-                .map(|e| self.style(e).grid_column_span.min(ncols))
-                .unwrap_or(1)
-                .max(1);
-            if cur_col + span > ncols && !cur_row.is_empty() {
-                rows.push(std::mem::take(&mut cur_row));
-                cur_col = 0;
+            let (opt_row, row_span, opt_col, col_span) = if let Some(e) = el {
+                let cs = self.style(e);
+                if let Some((ar, ar_sp, ac, ac_sp)) = cs
+                    .grid_area
+                    .as_deref()
+                    .and_then(|a| area_map.get(a))
+                    .copied()
+                {
+                    (Some(ar), ar_sp, Some(ac), ac_sp)
+                } else {
+                    let (rr, r_sp) = resolve_axis(cs.grid_row, explicit_nrows);
+                    let (cc, c_sp) = resolve_axis(cs.grid_column, explicit_ncols);
+                    let c_sp = c_sp.max(cs.grid_column_span).clamp(1, 64);
+                    (rr, r_sp.clamp(1, 64), cc, c_sp)
+                }
+            } else {
+                (None, 1, None, 1)
+            };
+            if let Some(c) = opt_col {
+                let end_c = (c + col_span).min(64);
+                if end_c > ncols {
+                    ncols = end_c;
+                }
             }
-            cur_row.push(CellPlacement {
-                col: cur_col,
-                span: span.min(ncols.saturating_sub(cur_col).max(1)),
+            pending.push(PendingGridItem {
+                opt_row,
+                row_span,
+                opt_col,
+                col_span,
                 el,
                 texts,
             });
-            cur_col += span;
-            if cur_col >= ncols {
-                rows.push(std::mem::take(&mut cur_row));
-                cur_col = 0;
-            }
         }
-        if !cur_row.is_empty() {
-            rows.push(cur_row);
+        if ncols > tracks.len() {
+            let extra = ncols - tracks.len();
+            tracks.extend(std::iter::repeat_n(GridTrack::Auto, extra));
+            is_auto_fit.extend(std::iter::repeat_n(false, extra));
         }
 
-        // Compute Auto track intrinsic widths (only for single-column items in Auto tracks).
-        let mut auto_w = vec![0.0f64; ncols];
-        for r in &rows {
-            for cell in r {
-                if cell.span == 1 && matches!(tracks.get(cell.col), Some(GridTrack::Auto)) {
-                    let (_, mx) = match cell.el {
-                        Some(e) => {
-                            let cs = self.style(e);
-                            let m = cs.margin_side(1, avail) + cs.margin_side(3, avail);
-                            let (a, b) = self.intrinsic(e);
-                            (a + m, b + m)
+        // 2D occupancy grid for exact CSS Grid auto-placement & explicit placement.
+        let mut occ: Vec<Vec<bool>> = Vec::new();
+        let ensure_occ = |occ: &mut Vec<Vec<bool>>, target_r: usize, cols: usize| {
+            while occ.len() < target_r {
+                occ.push(vec![false; cols]);
+            }
+        };
+        let is_free = |occ: &[Vec<bool>],
+                       r: usize,
+                       c: usize,
+                       r_sp: usize,
+                       c_sp: usize,
+                       cols: usize|
+         -> bool {
+            if c + c_sp > cols {
+                return false;
+            }
+            for rr in r..(r + r_sp) {
+                if let Some(row_vec) = occ.get(rr) {
+                    for cc in c..(c + c_sp) {
+                        if row_vec.get(cc).copied().unwrap_or(false) {
+                            return false;
                         }
-                        None => self.inline_intrinsic(node, &cell.texts),
-                    };
-                    if let Some(slot) = auto_w.get_mut(cell.col) {
-                        *slot = slot.max(mx);
                     }
+                }
+            }
+            true
+        };
+        let mark_occ = |occ: &mut Vec<Vec<bool>>,
+                        r: usize,
+                        c: usize,
+                        r_sp: usize,
+                        c_sp: usize,
+                        cols: usize| {
+            ensure_occ(occ, r + r_sp, cols);
+            for rr in r..(r + r_sp) {
+                if let Some(row_vec) = occ.get_mut(rr) {
+                    for cc in c..(c + c_sp).min(cols) {
+                        if let Some(slot) = row_vec.get_mut(cc) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        };
+
+        struct PlacedGridItem {
+            row: usize,
+            row_span: usize,
+            col: usize,
+            col_span: usize,
+            el: Option<NodeId>,
+            texts: Vec<NodeId>,
+        }
+        let mut placed: Vec<PlacedGridItem> = Vec::with_capacity(pending.len());
+        let mut deferred: Vec<PendingGridItem> = Vec::new();
+
+        // Pass 1: explicit row + explicit col (includes named grid-area).
+        for p in pending {
+            if let (Some(r), Some(c)) = (p.opt_row, p.opt_col) {
+                let c = c.min(ncols.saturating_sub(1));
+                let c_sp = p.col_span.min(ncols.saturating_sub(c)).max(1);
+                mark_occ(&mut occ, r, c, p.row_span, c_sp, ncols);
+                placed.push(PlacedGridItem {
+                    row: r,
+                    row_span: p.row_span,
+                    col: c,
+                    col_span: c_sp,
+                    el: p.el,
+                    texts: p.texts,
+                });
+            } else {
+                deferred.push(p);
+            }
+        }
+
+        // Pass 2: explicit row only -> place in first free column of that row.
+        let mut remaining: Vec<PendingGridItem> = Vec::new();
+        for p in deferred {
+            if let Some(r) = p.opt_row {
+                let c_sp = p.col_span.min(ncols).max(1);
+                let mut chosen_c = 0usize;
+                for c in 0..=ncols.saturating_sub(c_sp) {
+                    if is_free(&occ, r, c, p.row_span, c_sp, ncols) {
+                        chosen_c = c;
+                        break;
+                    }
+                }
+                mark_occ(&mut occ, r, chosen_c, p.row_span, c_sp, ncols);
+                placed.push(PlacedGridItem {
+                    row: r,
+                    row_span: p.row_span,
+                    col: chosen_c,
+                    col_span: c_sp,
+                    el: p.el,
+                    texts: p.texts,
+                });
+            } else {
+                remaining.push(p);
+            }
+        }
+
+        // Pass 3: explicit col only & fully auto-placed items (row-major cursor).
+        let mut cur_r = 0usize;
+        let mut cur_c = 0usize;
+        for p in remaining {
+            if let Some(c) = p.opt_col {
+                let c = c.min(ncols.saturating_sub(1));
+                let c_sp = p.col_span.min(ncols.saturating_sub(c)).max(1);
+                let mut r = 0usize;
+                while r < 4096 && !is_free(&occ, r, c, p.row_span, c_sp, ncols) {
+                    r += 1;
+                }
+                mark_occ(&mut occ, r, c, p.row_span, c_sp, ncols);
+                placed.push(PlacedGridItem {
+                    row: r,
+                    row_span: p.row_span,
+                    col: c,
+                    col_span: c_sp,
+                    el: p.el,
+                    texts: p.texts,
+                });
+            } else {
+                let c_sp = p.col_span.min(ncols).max(1);
+                let mut guard = 0usize;
+                while guard < 16384 {
+                    guard += 1;
+                    if cur_c + c_sp > ncols {
+                        cur_r += 1;
+                        cur_c = 0;
+                    }
+                    if is_free(&occ, cur_r, cur_c, p.row_span, c_sp, ncols) {
+                        break;
+                    }
+                    cur_c += 1;
+                }
+                mark_occ(&mut occ, cur_r, cur_c, p.row_span, c_sp, ncols);
+                placed.push(PlacedGridItem {
+                    row: cur_r,
+                    row_span: p.row_span,
+                    col: cur_c,
+                    col_span: c_sp,
+                    el: p.el,
+                    texts: p.texts,
+                });
+                cur_c += c_sp;
+                if cur_c >= ncols {
+                    cur_r += 1;
+                    cur_c = 0;
                 }
             }
         }
 
-        // Resolve track widths.
-        let mut col_w = vec![0.0f64; ncols];
-        let mut used = 0.0f64;
-        let mut total_fr = 0.0f64;
-        let mut auto_indices = Vec::new();
-        for (i, tr) in tracks.iter().enumerate() {
-            match *tr {
-                GridTrack::Pt(pt) => {
-                    if let Some(slot) = col_w.get_mut(i) {
-                        *slot = pt;
-                    }
-                    used += pt;
-                }
-                GridTrack::Percent(pct) => {
-                    let val = (w * pct / 100.0).max(0.0);
-                    if let Some(slot) = col_w.get_mut(i) {
-                        *slot = val;
-                    }
-                    used += val;
-                }
-                GridTrack::Calc { pct, pt } => {
-                    let val = (w * pct / 100.0 + pt).max(0.0);
-                    if let Some(slot) = col_w.get_mut(i) {
-                        *slot = val;
-                    }
-                    used += val;
-                }
-                GridTrack::Auto => {
-                    let val = auto_w.get(i).copied().unwrap_or(0.0);
-                    if let Some(slot) = col_w.get_mut(i) {
-                        *slot = val;
-                    }
-                    used += val;
-                    auto_indices.push(i);
-                }
-                GridTrack::Fr(f) => {
-                    total_fr += f;
-                }
-            }
-        }
-        let free = (avail - used).max(0.0);
-        if total_fr > 0.0 {
-            for (i, tr) in tracks.iter().enumerate() {
-                if let GridTrack::Fr(f) = *tr {
-                    if let Some(slot) = col_w.get_mut(i) {
-                        *slot = free * f / total_fr;
+        // Collapse empty `auto-fit` tracks (CSS Grid Level 1 §7.2.3.2).
+        let mut col_active = vec![true; ncols];
+        if is_auto_fit.iter().any(|&f| f) {
+            let mut col_has_item = vec![false; ncols];
+            for p in &placed {
+                for c in p.col..(p.col + p.col_span).min(ncols) {
+                    if let Some(slot) = col_has_item.get_mut(c) {
+                        *slot = true;
                     }
                 }
             }
-        } else if !auto_indices.is_empty() && free > 0.0 {
-            let each = free / auto_indices.len() as f64;
-            for i in auto_indices {
-                if let Some(slot) = col_w.get_mut(i) {
-                    *slot += each;
+            for c in 0..ncols {
+                if is_auto_fit.get(c).copied().unwrap_or(false)
+                    && !col_has_item.get(c).copied().unwrap_or(false)
+                {
+                    if let Some(slot) = col_active.get_mut(c) {
+                        *slot = false;
+                    }
+                }
+            }
+            if !col_active.iter().any(|&a| a) {
+                if let Some(first) = col_active.first_mut() {
+                    *first = true;
                 }
             }
         }
 
-        let mut col_x = Vec::with_capacity(ncols);
-        let mut cx = x;
-        for cw in &col_w {
-            col_x.push(cx);
-            cx += cw + col_gap;
-        }
+        let active_ncols = col_active.iter().filter(|&&a| a).count().max(1);
+        let total_gaps = col_gap * active_ncols.saturating_sub(1) as f64;
+        let avail = (w - total_gaps).max(0.0);
 
-        // Lay out each grid row (pass 1 natural heights, pass 2 stretch to row height).
-        let mut first_row = true;
-        for row in rows {
-            struct LaidCell {
-                x: f64,
-                bw: f64,
-                mt: f64,
-                mb: f64,
-                el: Option<NodeId>,
-                texts: Vec<NodeId>,
-                items: Vec<Item>,
-                h: f64,
-                align: Align,
-                auto_h: bool,
-            }
-            let mut laid = Vec::with_capacity(row.len());
-            for cell in row {
-                let end = (cell.col + cell.span).min(ncols);
-                let cell_x = col_x.get(cell.col).copied().unwrap_or(x);
-                let cell_w: f64 = col_w.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
-                    + col_gap * cell.span.saturating_sub(1) as f64;
-                let (ml, mr, mt, mb, align, auto_h) = match cell.el {
+        // Compute intrinsic widths for Auto / MinMax-Auto tracks (single-column items).
+        let mut auto_w = vec![0.0f64; ncols];
+        let needs_auto_measure = |tr: &GridTrack| -> bool {
+            matches!(tr, GridTrack::Auto)
+                || matches!(tr, GridTrack::MinMax(a, b) if matches!(a.as_ref(), GridTrack::Auto) || matches!(b.as_ref(), GridTrack::Auto))
+        };
+        for p in &placed {
+            if p.col_span == 1 && tracks.get(p.col).is_some_and(needs_auto_measure) {
+                let (_, mx) = match p.el {
                     Some(e) => {
                         let cs = self.style(e);
-                        (
-                            cs.margin_side(3, cell_w),
-                            cs.margin_side(1, cell_w),
-                            cs.margin_side(0, cell_w),
-                            cs.margin_side(2, cell_w),
-                            cs.align_self.unwrap_or(s.align_items),
-                            cs.height.is_auto(),
-                        )
+                        let m = cs.margin_side(1, avail) + cs.margin_side(3, avail);
+                        let (a, b) = self.intrinsic(e);
+                        (a + m, b + m)
                     }
-                    None => (0.0, 0.0, 0.0, 0.0, s.align_items, true),
+                    None => self.inline_intrinsic(node, &p.texts),
                 };
-                let bw = (cell_w - ml - mr).max(0.0);
-                let ix = cell_x + ml;
-                let (items, h) = self.layout_flex_item(node, cell.el, &cell.texts, ix, bw, None);
-                laid.push(LaidCell {
-                    x: ix,
-                    bw,
-                    mt,
-                    mb,
-                    el: cell.el,
-                    texts: cell.texts,
-                    items,
-                    h,
-                    align,
-                    auto_h,
-                });
-            }
-            let row_h = laid.iter().map(|c| c.h).fold(0.0f64, f64::max);
-            let mut row_items = Vec::new();
-            for c in laid {
-                let (items, h) = if c.align == Align::Stretch && c.auto_h && c.h + EPS < row_h {
-                    match c.el {
-                        Some(_) => {
-                            let target_bb = (row_h - c.mt - c.mb).max(0.0);
-                            self.layout_flex_item(node, c.el, &c.texts, c.x, c.bw, Some(target_bb))
-                        }
-                        None => (c.items, c.h),
-                    }
-                } else {
-                    (c.items, c.h)
-                };
-                let dy = match c.align {
-                    Align::Center => (row_h - h) / 2.0,
-                    Align::End => row_h - h,
-                    _ => 0.0,
-                };
-                for mut it in items {
-                    it.translate(0.0, dy);
-                    row_items.push(it);
+                if let Some(slot) = auto_w.get_mut(p.col) {
+                    *slot = slot.max(mx);
                 }
             }
-            if !first_row {
+        }
+
+        // Resolve column track widths (supporting Pt, Percent, Calc, Auto, Fr, MinMax).
+        let mut col_min = vec![0.0f64; ncols];
+        let mut col_max = vec![0.0f64; ncols];
+        let mut col_fr = vec![0.0f64; ncols];
+        let mut col_is_auto = vec![false; ncols];
+        let resolve_subtrack = |t: &GridTrack, auto_v: f64| -> Option<f64> {
+            match t {
+                GridTrack::Pt(pt) => Some(pt.max(0.0)),
+                GridTrack::Percent(pct) => Some((w * pct / 100.0).max(0.0)),
+                GridTrack::Calc { pct, pt } => Some((w * pct / 100.0 + pt).max(0.0)),
+                GridTrack::Auto => Some(auto_v),
+                _ => None,
+            }
+        };
+        for (i, tr) in tracks.iter().enumerate() {
+            if !col_active.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let av = auto_w.get(i).copied().unwrap_or(0.0);
+            let (mn, mx, fr, is_a) = match tr {
+                GridTrack::Pt(pt) => {
+                    let v = pt.max(0.0);
+                    (v, v, 0.0, false)
+                }
+                GridTrack::Percent(pct) => {
+                    let v = (w * pct / 100.0).max(0.0);
+                    (v, v, 0.0, false)
+                }
+                GridTrack::Calc { pct, pt } => {
+                    let v = (w * pct / 100.0 + pt).max(0.0);
+                    (v, v, 0.0, false)
+                }
+                GridTrack::Auto => (av, f64::INFINITY, 0.0, true),
+                GridTrack::Fr(f) => (0.0, f64::INFINITY, *f, false),
+                GridTrack::MinMax(min_t, max_t) => {
+                    let mn = resolve_subtrack(min_t, av).unwrap_or(0.0);
+                    match max_t.as_ref() {
+                        GridTrack::Fr(f) => (mn, f64::INFINITY, *f, false),
+                        GridTrack::Auto => (mn, av.max(mn), 0.0, true),
+                        other => {
+                            let mx = resolve_subtrack(other, av).unwrap_or(mn).max(mn);
+                            (mn, mx, 0.0, false)
+                        }
+                    }
+                }
+                GridTrack::AutoRepeat { .. } => (0.0, 0.0, 0.0, false),
+            };
+            if let Some(s) = col_min.get_mut(i) {
+                *s = mn;
+            }
+            if let Some(s) = col_max.get_mut(i) {
+                *s = mx;
+            }
+            if let Some(s) = col_fr.get_mut(i) {
+                *s = fr;
+            }
+            if let Some(s) = col_is_auto.get_mut(i) {
+                *s = is_a;
+            }
+        }
+
+        let mut col_w = vec![0.0f64; ncols];
+        let mut frozen = vec![false; ncols];
+        let mut has_flex = false;
+        for i in 0..ncols {
+            if !col_active.get(i).copied().unwrap_or(false) {
+                if let Some(f) = frozen.get_mut(i) {
+                    *f = true;
+                }
+                continue;
+            }
+            if col_fr.get(i).copied().unwrap_or(0.0) > 0.0 {
+                has_flex = true;
+            } else {
+                if let Some(cw) = col_w.get_mut(i) {
+                    *cw = col_min.get(i).copied().unwrap_or(0.0);
+                }
+                if let Some(f) = frozen.get_mut(i) {
+                    *f = true;
+                }
+            }
+        }
+
+        if has_flex {
+            for _ in 0..=ncols {
+                let fixed_sum: f64 = (0..ncols)
+                    .filter(|&i| frozen.get(i).copied().unwrap_or(true))
+                    .map(|i| col_w.get(i).copied().unwrap_or(0.0))
+                    .sum();
+                let rem_fr: f64 = (0..ncols)
+                    .filter(|&i| !frozen.get(i).copied().unwrap_or(true))
+                    .map(|i| col_fr.get(i).copied().unwrap_or(0.0))
+                    .sum();
+                if rem_fr <= EPS {
+                    break;
+                }
+                let fr_unit = ((avail - fixed_sum).max(0.0)) / rem_fr;
+                let mut newly_frozen = false;
+                for i in 0..ncols {
+                    if !frozen.get(i).copied().unwrap_or(true) {
+                        let mn = col_min.get(i).copied().unwrap_or(0.0);
+                        let fr = col_fr.get(i).copied().unwrap_or(0.0);
+                        if mn > fr * fr_unit + EPS {
+                            if let Some(cw) = col_w.get_mut(i) {
+                                *cw = mn;
+                            }
+                            if let Some(f) = frozen.get_mut(i) {
+                                *f = true;
+                            }
+                            newly_frozen = true;
+                        }
+                    }
+                }
+                if !newly_frozen {
+                    for i in 0..ncols {
+                        if !frozen.get(i).copied().unwrap_or(true) {
+                            let fr = col_fr.get(i).copied().unwrap_or(0.0);
+                            let mn = col_min.get(i).copied().unwrap_or(0.0);
+                            if let Some(cw) = col_w.get_mut(i) {
+                                *cw = (fr * fr_unit).max(mn);
+                            }
+                            if let Some(f) = frozen.get_mut(i) {
+                                *f = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        } else {
+            let used: f64 = col_w.iter().sum();
+            let mut free = (avail - used).max(0.0);
+            if free > EPS {
+                let growable: Vec<usize> = (0..ncols)
+                    .filter(|&i| {
+                        col_active.get(i).copied().unwrap_or(false)
+                            && col_max.get(i).copied().unwrap_or(0.0).is_finite()
+                            && col_max.get(i).copied().unwrap_or(0.0)
+                                > col_w.get(i).copied().unwrap_or(0.0) + EPS
+                    })
+                    .collect();
+                if !growable.is_empty() {
+                    let share = free / growable.len() as f64;
+                    for i in growable {
+                        let cur = col_w.get(i).copied().unwrap_or(0.0);
+                        let cap = col_max.get(i).copied().unwrap_or(cur);
+                        let add = share.min(cap - cur).max(0.0);
+                        if let Some(cw) = col_w.get_mut(i) {
+                            *cw += add;
+                        }
+                        free = (free - add).max(0.0);
+                    }
+                }
+            }
+            if free > EPS {
+                let auto_indices: Vec<usize> = (0..ncols)
+                    .filter(|&i| {
+                        col_active.get(i).copied().unwrap_or(false)
+                            && col_is_auto.get(i).copied().unwrap_or(false)
+                    })
+                    .collect();
+                if !auto_indices.is_empty() {
+                    let each = free / auto_indices.len() as f64;
+                    for i in auto_indices {
+                        if let Some(cw) = col_w.get_mut(i) {
+                            *cw += each;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compute column X positions (collapsed auto-fit columns take 0 width and 0 gap).
+        let mut col_x = vec![x; ncols];
+        let mut cx = x;
+        let mut seen_active = false;
+        for i in 0..ncols {
+            if col_active.get(i).copied().unwrap_or(false) {
+                if seen_active {
+                    cx += col_gap;
+                }
+                if let Some(slot) = col_x.get_mut(i) {
+                    *slot = cx;
+                }
+                cx += col_w.get(i).copied().unwrap_or(0.0);
+                seen_active = true;
+            } else if let Some(slot) = col_x.get_mut(i) {
+                *slot = cx;
+            }
+        }
+
+        // Lay out all placed items (pass 1: natural heights + horizontal justify-self).
+        struct LaidGridItem {
+            row: usize,
+            row_span: usize,
+            x: f64,
+            bw: f64,
+            mt: f64,
+            mb: f64,
+            el: Option<NodeId>,
+            texts: Vec<NodeId>,
+            items: Vec<Item>,
+            h: f64,
+            align: Align,
+            auto_h: bool,
+        }
+        let mut laid_all: Vec<LaidGridItem> = Vec::with_capacity(placed.len());
+        let mut nrows = s
+            .grid_template_rows
+            .len()
+            .max(s.grid_template_areas.len())
+            .max(1);
+        for p in placed {
+            nrows = nrows.max(p.row + p.row_span);
+            let end_c = (p.col + p.col_span).min(ncols);
+            let cell_x = col_x.get(p.col).copied().unwrap_or(x);
+            let active_in_span = (p.col..end_c)
+                .filter(|&c| col_active.get(c).copied().unwrap_or(false))
+                .count();
+            let cell_w: f64 = col_w.get(p.col..end_c).unwrap_or(&[]).iter().sum::<f64>()
+                + col_gap * active_in_span.saturating_sub(1) as f64;
+            let (ix, bw, mt, mb, align, auto_h) = match p.el {
+                Some(e) => {
+                    let cs = self.style(e);
+                    let ml = cs.margin_side(3, cell_w);
+                    let mr = cs.margin_side(1, cell_w);
+                    let mt = cs.margin_side(0, cell_w);
+                    let mb = cs.margin_side(2, cell_w);
+                    let ml_auto = cs.margin.get(3).is_some_and(|m| m.is_auto());
+                    let mr_auto = cs.margin.get(1).is_some_and(|m| m.is_auto());
+                    let align = cs.align_self.unwrap_or(s.align_items);
+                    let justify = cs.justify_self.unwrap_or(s.justify_items);
+                    let frame = cs.padding_side(1, cell_w)
+                        + cs.padding_side(3, cell_w)
+                        + cs.bw(1)
+                        + cs.bw(3);
+                    let to_bb = |v: f64| {
+                        if cs.border_box {
+                            v.max(frame)
+                        } else {
+                            v + frame
+                        }
+                    };
+                    let avail_item = (cell_w - ml - mr).max(0.0);
+                    let mut bw = match cs.width.resolve(cell_w) {
+                        Some(v) => to_bb(v.max(0.0)),
+                        None if justify == Align::Stretch && !ml_auto && !mr_auto => avail_item,
+                        None => {
+                            let (mn, mx) = self.intrinsic_for_flex(e);
+                            mx.min(avail_item.max(mn))
+                        }
+                    };
+                    if let Some(mx) = cs.max_width.resolve(cell_w) {
+                        bw = bw.min(to_bb(mx.max(0.0)));
+                    }
+                    if let Some(mn) = cs.min_width.resolve(cell_w) {
+                        bw = bw.max(to_bb(mn.max(0.0)));
+                    }
+                    let free_x = (cell_w - bw - ml - mr).max(0.0);
+                    let ix = if ml_auto && mr_auto {
+                        cell_x + (cell_w - bw).max(0.0) * 0.5
+                    } else if ml_auto {
+                        cell_x + (cell_w - bw - mr).max(0.0)
+                    } else if mr_auto {
+                        cell_x + ml
+                    } else {
+                        match justify {
+                            Align::Center => cell_x + ml + free_x * 0.5,
+                            Align::End => cell_x + ml + free_x,
+                            _ => cell_x + ml,
+                        }
+                    };
+                    (ix, bw, mt, mb, align, cs.height.is_auto())
+                }
+                None => (cell_x, cell_w, 0.0, 0.0, s.align_items, true),
+            };
+            let (items, h) = self.layout_flex_item(node, p.el, &p.texts, ix, bw, None);
+            laid_all.push(LaidGridItem {
+                row: p.row,
+                row_span: p.row_span,
+                x: ix,
+                bw,
+                mt,
+                mb,
+                el: p.el,
+                texts: p.texts,
+                items,
+                h,
+                align,
+                auto_h,
+            });
+        }
+
+        // Resolve row track heights (explicit `grid-template-rows`, `grid-auto-rows`, single-row, multi-row spans).
+        let container_h = match s.height {
+            Len::Pt(h) => Some(if s.border_box {
+                (h - s.bw(0) - s.bw(2) - s.padding_side(0, w) - s.padding_side(2, w)).max(0.0)
+            } else {
+                h
+            }),
+            _ => None,
+        };
+        let mut row_h = vec![0.0f64; nrows];
+        let mut row_fixed = vec![false; nrows];
+        let mut row_fr = vec![0.0f64; nrows];
+        for r in 0..nrows {
+            let tr = s.grid_template_rows.get(r).or(s.grid_auto_rows.as_ref());
+            if let Some(tr) = tr {
+                match tr {
+                    GridTrack::Pt(pt) => {
+                        if let Some(slot) = row_h.get_mut(r) {
+                            *slot = pt.max(0.0);
+                        }
+                        if let Some(f) = row_fixed.get_mut(r) {
+                            *f = true;
+                        }
+                    }
+                    GridTrack::Percent(pct) => {
+                        if let Some(ch) = container_h {
+                            if let Some(slot) = row_h.get_mut(r) {
+                                *slot = (ch * pct / 100.0).max(0.0);
+                            }
+                            if let Some(f) = row_fixed.get_mut(r) {
+                                *f = true;
+                            }
+                        }
+                    }
+                    GridTrack::Fr(f) => {
+                        if let Some(slot) = row_fr.get_mut(r) {
+                            *slot = *f;
+                        }
+                    }
+                    GridTrack::MinMax(min_t, max_t) => {
+                        if let GridTrack::Pt(mn) = min_t.as_ref() {
+                            if let Some(slot) = row_h.get_mut(r) {
+                                *slot = mn.max(0.0);
+                            }
+                        }
+                        if let GridTrack::Fr(f) = max_t.as_ref() {
+                            if let Some(slot) = row_fr.get_mut(r) {
+                                *slot = *f;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for it in &laid_all {
+            if it.row_span == 1 && !row_fixed.get(it.row).copied().unwrap_or(false) {
+                if let Some(slot) = row_h.get_mut(it.row) {
+                    *slot = slot.max(it.h);
+                }
+            }
+        }
+        for it in &laid_all {
+            if it.row_span > 1 {
+                let r_end = (it.row + it.row_span).min(nrows);
+                let span_h: f64 = row_h.get(it.row..r_end).unwrap_or(&[]).iter().sum::<f64>()
+                    + row_gap * (r_end.saturating_sub(it.row).saturating_sub(1)) as f64;
+                if it.h > span_h + EPS {
+                    let deficit = it.h - span_h;
+                    let flex_rows: Vec<usize> = (it.row..r_end)
+                        .filter(|&r| !row_fixed.get(r).copied().unwrap_or(false))
+                        .collect();
+                    let targets = if flex_rows.is_empty() {
+                        (it.row..r_end).collect::<Vec<_>>()
+                    } else {
+                        flex_rows
+                    };
+                    if !targets.is_empty() {
+                        let each = deficit / targets.len() as f64;
+                        for r in targets {
+                            if let Some(slot) = row_h.get_mut(r) {
+                                *slot += each;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let total_row_fr: f64 = row_fr.iter().sum();
+        if let Some(ch) = container_h {
+            if total_row_fr > EPS {
+                let row_gaps_total = row_gap * nrows.saturating_sub(1) as f64;
+                let used_h: f64 = row_h.iter().sum();
+                let extra_h = (ch - row_gaps_total - used_h).max(0.0);
+                if extra_h > EPS {
+                    for r in 0..nrows {
+                        let f = row_fr.get(r).copied().unwrap_or(0.0);
+                        if f > 0.0 {
+                            if let Some(slot) = row_h.get_mut(r) {
+                                *slot += extra_h * f / total_row_fr;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Partition rows into non-overlapping pagination bands.
+        let mut bands: Vec<(usize, usize)> = Vec::new();
+        let mut b_start = 0usize;
+        while b_start < nrows {
+            let mut b_end = b_start + 1;
+            loop {
+                let mut extended = b_end;
+                for it in &laid_all {
+                    if it.row >= b_start && it.row < b_end {
+                        extended = extended.max((it.row + it.row_span).min(nrows));
+                    }
+                }
+                if extended == b_end {
+                    break;
+                }
+                b_end = extended;
+            }
+            bands.push((b_start, b_end));
+            b_start = b_end;
+        }
+
+        let mut first_band = true;
+        for (b_start, b_end) in bands {
+            let mut rel_y = vec![0.0f64; b_end - b_start];
+            let mut cy = 0.0f64;
+            for r in b_start..b_end {
+                if let Some(slot) = rel_y.get_mut(r - b_start) {
+                    *slot = cy;
+                }
+                cy += row_h.get(r).copied().unwrap_or(0.0);
+                if r + 1 < b_end {
+                    cy += row_gap;
+                }
+            }
+            let band_h = cy;
+            let mut band_items: Vec<Item> = Vec::new();
+            for it in &laid_all {
+                if it.row < b_start || it.row >= b_end {
+                    continue;
+                }
+                let r_end = (it.row + it.row_span).min(b_end);
+                let cell_h: f64 = row_h.get(it.row..r_end).unwrap_or(&[]).iter().sum::<f64>()
+                    + row_gap * (r_end.saturating_sub(it.row).saturating_sub(1)) as f64;
+                let (items, h) = if it.align == Align::Stretch && it.auto_h && it.h + EPS < cell_h {
+                    match it.el {
+                        Some(_) => {
+                            let target_bb = (cell_h - it.mt - it.mb).max(0.0);
+                            self.layout_flex_item(
+                                node,
+                                it.el,
+                                &it.texts,
+                                it.x,
+                                it.bw,
+                                Some(target_bb),
+                            )
+                        }
+                        None => (it.items.clone(), it.h),
+                    }
+                } else {
+                    (it.items.clone(), it.h)
+                };
+                let align_dy = match it.align {
+                    Align::Center => (cell_h - h) / 2.0,
+                    Align::End => cell_h - h,
+                    _ => 0.0,
+                };
+                let row_off = rel_y.get(it.row - b_start).copied().unwrap_or(0.0);
+                let dy = row_off + align_dy;
+                for mut item in items {
+                    item.translate(0.0, dy);
+                    band_items.push(item);
+                }
+            }
+            if !first_band {
                 flow.fixed_gap(row_gap);
             }
-            first_row = false;
-            flow.content(row_h, row_items, None);
+            first_band = false;
+            flow.content(band_h, band_items, None);
         }
     }
 
@@ -5524,6 +7123,7 @@ impl<'a> LayoutEngine<'a> {
         if !run.is_empty() {
             items.push((None, run));
         }
+        items.sort_by_key(|(el, _)| el.map_or(0, |e| self.style(e).order));
         items
     }
 
@@ -7625,8 +9225,14 @@ impl<'a> LayoutEngine<'a> {
             let gaps = s.column_gap * ncols.saturating_sub(1) as f64;
             let mut fixed_sum = 0.0f64;
             for tr in &s.grid_template_columns {
-                if let GridTrack::Pt(pt) = *tr {
-                    fixed_sum += pt;
+                match tr {
+                    GridTrack::Pt(pt) => fixed_sum += pt,
+                    GridTrack::MinMax(min_t, _) => {
+                        if let GridTrack::Pt(pt) = min_t.as_ref() {
+                            fixed_sum += pt;
+                        }
+                    }
+                    _ => {}
                 }
             }
             let (cmn, cmx) = self.contents_intrinsic(node);

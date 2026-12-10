@@ -133,6 +133,33 @@ pub enum GridTrack {
     Calc { pct: f64, pt: f64 },
     Fr(f64),
     Auto,
+    MinMax(Box<GridTrack>, Box<GridTrack>),
+    AutoRepeat { fit: bool, tracks: Vec<GridTrack> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GridLinePlacement {
+    /// Explicit 1-based start line (positive, or negative from grid end).
+    pub start: Option<i32>,
+    /// Explicit 1-based end line (positive, or negative from grid end).
+    pub end: Option<i32>,
+    /// Explicit span count (`span N`).
+    pub span: Option<usize>,
+}
+
+impl GridLinePlacement {
+    pub fn is_auto(self) -> bool {
+        self.start.is_none() && self.end.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundRepeat {
+    #[default]
+    Repeat,
+    RepeatX,
+    RepeatY,
+    NoRepeat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,8 +337,13 @@ pub struct ComputedStyle {
     pub background_image_url: Option<String>,
     pub background_size: BackgroundSize,
     pub background_position: (Len, Len),
-    pub background_repeat: bool,
+    pub background_repeat: BackgroundRepeat,
     pub box_shadows: Vec<BoxShadow>,
+    pub outline_width: f64,
+    pub outline_style: BorderStyle,
+    pub outline_color: Option<Color>,
+    pub outline_offset: f64,
+    pub accent_color: Option<Color>,
     pub transform: Vec<TransformOp>,
     pub transform_origin: TransformOrigin,
     pub opacity: f64,
@@ -354,8 +386,11 @@ pub struct ComputedStyle {
     pub flex_column: bool,
     pub flex_wrap: bool,
     pub justify_content: Justify,
+    pub justify_items: Align,
+    pub justify_self: Option<Align>,
     pub align_items: Align,
     pub align_self: Option<Align>,
+    pub order: i32,
     pub flex_grow: f64,
     pub flex_shrink: f64,
     pub flex_basis: Len,
@@ -368,6 +403,12 @@ pub struct ComputedStyle {
     pub column_rule_color: Color,
     pub column_span_all: bool,
     pub grid_template_columns: Vec<GridTrack>,
+    pub grid_template_rows: Vec<GridTrack>,
+    pub grid_auto_rows: Option<GridTrack>,
+    pub grid_template_areas: Vec<Vec<Option<String>>>,
+    pub grid_column: GridLinePlacement,
+    pub grid_row: GridLinePlacement,
+    pub grid_area: Option<String>,
     pub grid_column_span: usize,
     pub position: Position,
     pub z_index: Option<i32>,
@@ -409,8 +450,13 @@ impl Default for ComputedStyle {
             background_image_url: None,
             background_size: BackgroundSize::Auto,
             background_position: (Len::Percent(0.0), Len::Percent(0.0)),
-            background_repeat: true,
+            background_repeat: BackgroundRepeat::Repeat,
             box_shadows: Vec::new(),
+            outline_width: 0.0,
+            outline_style: BorderStyle::None,
+            outline_color: None,
+            outline_offset: 0.0,
+            accent_color: None,
             transform: Vec::new(),
             transform_origin: TransformOrigin::default(),
             opacity: 1.0,
@@ -453,8 +499,11 @@ impl Default for ComputedStyle {
             flex_column: false,
             flex_wrap: false,
             justify_content: Justify::Start,
+            justify_items: Align::Stretch,
+            justify_self: None,
             align_items: Align::Stretch,
             align_self: None,
+            order: 0,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Len::Auto,
@@ -467,6 +516,12 @@ impl Default for ComputedStyle {
             column_rule_color: Color::BLACK,
             column_span_all: false,
             grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_auto_rows: None,
+            grid_template_areas: Vec::new(),
+            grid_column: GridLinePlacement::default(),
+            grid_row: GridLinePlacement::default(),
+            grid_area: None,
             grid_column_span: 1,
             position: Position::Static,
             z_index: None,
@@ -616,6 +671,14 @@ u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 center { text-align: center }
 mark { background-color: yellow; color: black }
+input[type="hidden"] { display: none }
+input, select, textarea, progress, meter { display: inline-block }
+select, progress, meter, input[type="checkbox"], input[type="radio"], input[type="submit"], input[type="button"], input[type="reset"] { box-sizing: border-box }
+input, select, textarea { font-family: sans-serif; font-size: 13.333px; color: #000000; background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; padding: 1px 2px }
+select { padding: 1px 4px }
+textarea { font-family: monospace; padding: 2px }
+input[type="checkbox"], input[type="radio"] { border: none; background-color: transparent; padding: 0; margin: 3px 3px 3px 4px; border-radius: 0 }
+input[type="submit"], input[type="button"], input[type="reset"] { background-color: #efefef; padding: 1px 6px; text-align: center }
 "#;
 
 const QUIRKS_UA_CSS: &str = r#"
@@ -660,6 +723,7 @@ const INHERITED: &[&str] = &[
     "word-spacing",
     "caption-side",
     "page",
+    "accent-color",
 ];
 
 /// Expand a shorthand declaration into longhands (unknown properties pass
@@ -907,6 +971,48 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
         }
         "grid-column-gap" => vec![("column-gap".into(), value.into())],
         "grid-row-gap" => vec![("row-gap".into(), value.into())],
+        "place-items" => {
+            let parts = split_components(value);
+            let a = parts.first().cloned().unwrap_or_default();
+            let j = parts.get(1).cloned().unwrap_or_else(|| a.clone());
+            vec![("align-items".into(), a), ("justify-items".into(), j)]
+        }
+        "place-self" => {
+            let parts = split_components(value);
+            let a = parts.first().cloned().unwrap_or_default();
+            let j = parts.get(1).cloned().unwrap_or_else(|| a.clone());
+            vec![("align-self".into(), a), ("justify-self".into(), j)]
+        }
+        "outline" => {
+            if matches!(lower.as_str(), "none" | "0") {
+                return vec![
+                    ("outline-width".into(), "0".into()),
+                    ("outline-style".into(), "none".into()),
+                ];
+            }
+            let (mut w, mut s, mut c) = (
+                "medium".to_string(),
+                "none".to_string(),
+                "currentcolor".to_string(),
+            );
+            for comp in split_components(value) {
+                let l = comp.to_ascii_lowercase();
+                if is_border_style(&l) {
+                    s = l;
+                } else if matches!(l.as_str(), "thin" | "medium" | "thick")
+                    || parse_length(&l, 12.0, 12.0).is_some()
+                {
+                    w = l;
+                } else {
+                    c = comp;
+                }
+            }
+            vec![
+                ("outline-width".into(), w),
+                ("outline-style".into(), s),
+                ("outline-color".into(), c),
+            ]
+        }
         "list-style" => {
             let mut out = Vec::new();
             for p in split_components(&lower) {
@@ -1854,8 +1960,11 @@ fn parse_single_grid_track(tok: &str, em: f64, rem: f64) -> Option<GridTrack> {
         return None;
     }
     if let Some(inner) = t.strip_prefix("minmax(").and_then(|s| s.strip_suffix(')')) {
-        if let Some((_, max_part)) = inner.split_once(',') {
-            return parse_single_grid_track(max_part, em, rem);
+        let parts = split_commas(inner);
+        if parts.len() >= 2 {
+            let min_t = parse_single_grid_track(parts.first()?, em, rem).unwrap_or(GridTrack::Auto);
+            let max_t = parse_single_grid_track(parts.get(1)?, em, rem).unwrap_or(GridTrack::Auto);
+            return Some(GridTrack::MinMax(Box::new(min_t), Box::new(max_t)));
         }
         return Some(GridTrack::Auto);
     }
@@ -1872,22 +1981,40 @@ fn parse_grid_tracks(v: &str, em: f64, rem: f64) -> Vec<GridTrack> {
     let mut out = Vec::new();
     for tok in split_components(v) {
         let low = tok.trim().to_ascii_lowercase();
+        if low.starts_with('[') && low.ends_with(']') {
+            // Optional grid line names like `[main-start]` — skip cleanly.
+            continue;
+        }
         if let Some(inner) = low
             .strip_prefix("repeat(")
             .and_then(|s| s.strip_suffix(')'))
         {
             if let Some((count_str, pattern_str)) = inner.split_once(',') {
-                let count: usize = count_str.trim().parse().unwrap_or(0).min(64);
+                let c_trim = count_str.trim();
                 let pattern: Vec<GridTrack> = split_components(pattern_str)
                     .into_iter()
+                    .filter(|p| !(p.starts_with('[') && p.ends_with(']')))
                     .filter_map(|p| parse_single_grid_track(&p, em, rem))
                     .collect();
-                if count > 0 && !pattern.is_empty() {
-                    for _ in 0..count {
-                        if out.len() >= 128 {
-                            break;
+                if pattern.is_empty() {
+                    continue;
+                }
+                if c_trim == "auto-fit" || c_trim == "auto-fill" {
+                    if out.len() < 128 {
+                        out.push(GridTrack::AutoRepeat {
+                            fit: c_trim == "auto-fit",
+                            tracks: pattern,
+                        });
+                    }
+                } else {
+                    let count: usize = c_trim.parse().unwrap_or(0).min(64);
+                    if count > 0 {
+                        for _ in 0..count {
+                            if out.len() >= 128 {
+                                break;
+                            }
+                            out.extend(pattern.iter().cloned());
                         }
-                        out.extend(pattern.iter().cloned());
                     }
                 }
             }
@@ -1900,23 +2027,121 @@ fn parse_grid_tracks(v: &str, em: f64, rem: f64) -> Vec<GridTrack> {
     out
 }
 
-fn parse_grid_span(v: &str) -> usize {
-    let low = v.trim().to_ascii_lowercase();
-    if let Some(rest) = low.strip_prefix("span") {
-        return rest.trim().parse::<usize>().unwrap_or(1).clamp(1, 64);
+fn parse_grid_template_areas(v: &str) -> Vec<Vec<Option<String>>> {
+    let trim = v.trim();
+    if trim.eq_ignore_ascii_case("none") || trim.is_empty() {
+        return Vec::new();
     }
-    if let Some((a, b)) = low.split_once('/') {
-        let b_trim = b.trim();
-        if let Some(rest) = b_trim.strip_prefix("span") {
-            return rest.trim().parse::<usize>().unwrap_or(1).clamp(1, 64);
-        }
-        if let (Ok(start), Ok(end)) = (a.trim().parse::<i32>(), b_trim.parse::<i32>()) {
-            if end > start {
-                return usize::try_from(end - start).unwrap_or(1).clamp(1, 64);
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let bytes = trim.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
             }
+            let row_str = &trim[start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            let cells: Vec<Option<String>> = row_str
+                .split_ascii_whitespace()
+                .map(|tok| {
+                    if tok.bytes().all(|c| c == b'.') {
+                        None
+                    } else {
+                        Some(tok.to_string())
+                    }
+                })
+                .collect();
+            if !cells.is_empty() && rows.len() < 64 {
+                rows.push(cells);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    rows
+}
+
+fn parse_grid_line_part(part: &str) -> (Option<i32>, Option<usize>) {
+    let low = part.trim().to_ascii_lowercase();
+    if low.is_empty() || low == "auto" {
+        return (None, None);
+    }
+    if let Some(rest) = low.strip_prefix("span") {
+        let n = rest
+            .trim()
+            .split_ascii_whitespace()
+            .find_map(|tok| tok.parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, 64);
+        return (None, Some(n));
+    }
+    if let Ok(line) = low.parse::<i32>() {
+        if line != 0 {
+            return (Some(line.clamp(-64, 64)), None);
+        }
+    }
+    (None, None)
+}
+
+fn parse_grid_line_placement(v: &str) -> GridLinePlacement {
+    if let Some((a, b)) = v.split_once('/') {
+        let (s_line, s_span) = parse_grid_line_part(a);
+        let (e_line, e_span) = parse_grid_line_part(b);
+        GridLinePlacement {
+            start: s_line,
+            end: e_line,
+            span: e_span.or(s_span),
+        }
+    } else {
+        let (s_line, s_span) = parse_grid_line_part(v);
+        GridLinePlacement {
+            start: s_line,
+            end: None,
+            span: s_span,
+        }
+    }
+}
+
+fn parse_grid_span(v: &str) -> usize {
+    let p = parse_grid_line_placement(v);
+    if let Some(sp) = p.span {
+        return sp;
+    }
+    if let (Some(s), Some(e)) = (p.start, p.end) {
+        if s > 0 && e > s {
+            return usize::try_from(e - s).unwrap_or(1).clamp(1, 64);
         }
     }
     1
+}
+
+fn parse_background_repeat(v: &str) -> BackgroundRepeat {
+    let low = v.trim().to_ascii_lowercase();
+    let parts: Vec<&str> = low.split_ascii_whitespace().collect();
+    match parts.as_slice() {
+        ["no-repeat"] | ["no-repeat", "no-repeat"] => BackgroundRepeat::NoRepeat,
+        ["repeat-x"] | ["repeat", "no-repeat"] => BackgroundRepeat::RepeatX,
+        ["repeat-y"] | ["no-repeat", "repeat"] => BackgroundRepeat::RepeatY,
+        ["repeat"] | ["repeat", "repeat"] => BackgroundRepeat::Repeat,
+        _ => {
+            if low.contains("no-repeat") {
+                BackgroundRepeat::NoRepeat
+            } else if low.contains("repeat-x") {
+                BackgroundRepeat::RepeatX
+            } else if low.contains("repeat-y") {
+                BackgroundRepeat::RepeatY
+            } else {
+                BackgroundRepeat::Repeat
+            }
+        }
+    }
 }
 
 fn parse_gradient_stops(raw_stops: &[String], current: Color) -> Option<Vec<GradientStop>> {
@@ -2391,6 +2616,7 @@ fn compute(
         list_style: parent.list_style,
         visibility_hidden: parent.visibility_hidden,
         page_name: parent.page_name.clone(),
+        accent_color: parent.accent_color,
         ..initial.clone()
     };
     if sp.is_empty() {
@@ -2861,13 +3087,36 @@ fn compute(
             cs.justify_content = j;
         }
     }
+    if let Some(v) = get("justify-items") {
+        if let Some(a) = parse_align(&v.to_ascii_lowercase()) {
+            cs.justify_items = a;
+        }
+    }
+    if let Some(v) = get("justify-self") {
+        let l = v.to_ascii_lowercase();
+        if l == "auto" || l == "initial" {
+            cs.justify_self = None;
+        } else {
+            cs.justify_self = parse_align(&l);
+        }
+    }
     if let Some(v) = get("align-items") {
         if let Some(a) = parse_align(&v.to_ascii_lowercase()) {
             cs.align_items = a;
         }
     }
     if let Some(v) = get("align-self") {
-        cs.align_self = parse_align(&v.to_ascii_lowercase());
+        let l = v.to_ascii_lowercase();
+        if l == "auto" || l == "initial" {
+            cs.align_self = None;
+        } else {
+            cs.align_self = parse_align(&l);
+        }
+    }
+    if let Some(v) = get("order") {
+        if let Ok(ord) = v.trim().parse::<i32>() {
+            cs.order = ord;
+        }
     }
     if let Some(v) = get("flex-grow") {
         if let Ok(g) = v.parse::<f64>() {
@@ -2964,8 +3213,89 @@ fn compute(
     if let Some(v) = get("grid-template-columns") {
         cs.grid_template_columns = parse_grid_tracks(&v, em, rem);
     }
+    if let Some(v) = get("grid-template-rows") {
+        cs.grid_template_rows = parse_grid_tracks(&v, em, rem);
+    }
+    if let Some(v) = get("grid-auto-rows") {
+        cs.grid_auto_rows = parse_grid_tracks(&v, em, rem).into_iter().next();
+    }
+    if let Some(v) = get("grid-template-areas") {
+        cs.grid_template_areas = parse_grid_template_areas(&v);
+    }
+    if let Some(v) = get("grid-area") {
+        let trim = v.trim();
+        let low = trim.to_ascii_lowercase();
+        if low == "auto" || low == "initial" {
+            cs.grid_area = None;
+        } else if trim.contains('/') {
+            let parts: Vec<&str> = trim.split('/').map(str::trim).collect();
+            let (rs, r_sp) = parts
+                .first()
+                .map(|p| parse_grid_line_part(p))
+                .unwrap_or((None, None));
+            let (cs_l, c_sp) = parts
+                .get(1)
+                .map(|p| parse_grid_line_part(p))
+                .unwrap_or((None, None));
+            let (re, re_sp) = parts
+                .get(2)
+                .map(|p| parse_grid_line_part(p))
+                .unwrap_or((None, None));
+            let (ce, ce_sp) = parts
+                .get(3)
+                .map(|p| parse_grid_line_part(p))
+                .unwrap_or((None, None));
+            cs.grid_row = GridLinePlacement {
+                start: rs,
+                end: re,
+                span: re_sp.or(r_sp),
+            };
+            cs.grid_column = GridLinePlacement {
+                start: cs_l,
+                end: ce,
+                span: ce_sp.or(c_sp),
+            };
+            cs.grid_column_span = cs.grid_column.span.unwrap_or(1);
+        } else if trim.parse::<i32>().is_err() {
+            cs.grid_area = Some(trim.to_string());
+        }
+    }
     if let Some(v) = get("grid-column") {
+        cs.grid_column = parse_grid_line_placement(&v);
         cs.grid_column_span = parse_grid_span(&v);
+    }
+    if let Some(v) = get("grid-column-start") {
+        let (line, sp) = parse_grid_line_part(&v);
+        cs.grid_column.start = line;
+        if let Some(n) = sp {
+            cs.grid_column.span = Some(n);
+            cs.grid_column_span = n;
+        }
+    }
+    if let Some(v) = get("grid-column-end") {
+        let (line, sp) = parse_grid_line_part(&v);
+        cs.grid_column.end = line;
+        if let Some(n) = sp {
+            cs.grid_column.span = Some(n);
+            cs.grid_column_span = n;
+        }
+    }
+    if let Some(v) = get("grid-row") {
+        cs.grid_row = parse_grid_line_placement(&v);
+    }
+    if let Some(v) = get("grid-row-start") {
+        let (line, sp) = parse_grid_line_part(&v);
+        cs.grid_row.start = line;
+        if let Some(n) = sp {
+            cs.grid_row.span = Some(n);
+        }
+    }
+    if let Some(v) = get("grid-row-end") {
+        let (line, sp) = parse_grid_line_part(&v);
+        cs.grid_row.end = line;
+        if let Some(n) = sp {
+            cs.grid_row.span = Some(n);
+        }
     }
     if let Some(v) = get("position") {
         cs.position = match v.to_ascii_lowercase().as_str() {
@@ -3135,7 +3465,44 @@ fn compute(
         if low == "inherit" {
             cs.background_repeat = parent.background_repeat;
         } else {
-            cs.background_repeat = !low.contains("no-repeat");
+            cs.background_repeat = parse_background_repeat(&low);
+        }
+    }
+    if let Some(v) = get("outline-style") {
+        if let Some(st) = parse_border_style(&v.to_ascii_lowercase()) {
+            cs.outline_style = st;
+        }
+    }
+    if !matches!(cs.outline_style, BorderStyle::None | BorderStyle::Hidden) {
+        let ow = get("outline-width")
+            .and_then(|v| border_width_value(&v, em, rem))
+            .unwrap_or(3.0 * PX);
+        cs.outline_width = if ow <= 0.0 { 0.0 } else { snap_border(ow) };
+    }
+    if let Some(v) = get("outline-color") {
+        let low = v.to_ascii_lowercase();
+        if low == "invert" || low == "currentcolor" {
+            cs.outline_color = None;
+        } else if let Some(c) = parse_color(&v, cs.color) {
+            match c {
+                Some(col) => cs.outline_color = Some(col),
+                None => cs.outline_style = BorderStyle::Hidden,
+            }
+        }
+    }
+    if let Some(v) = get("outline-offset") {
+        if let Some(Len::Pt(off)) = len(&v) {
+            cs.outline_offset = off;
+        }
+    }
+    if let Some(v) = get("accent-color") {
+        let low = v.to_ascii_lowercase();
+        if low == "auto" || low == "initial" {
+            cs.accent_color = None;
+        } else if low == "inherit" {
+            cs.accent_color = parent.accent_color;
+        } else if let Some(Some(col)) = parse_color(&v, cs.color) {
+            cs.accent_color = Some(col);
         }
     }
     if let Some(v) = get("box-shadow") {

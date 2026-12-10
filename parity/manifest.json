@@ -512,6 +512,106 @@
       "id": "102_executive_conference_badge_and_schedule",
       "description": "Conference speaker pass & track schedule combining radial-gradient header, rotated VIP SPEAKER ribbon, word-spacing & text-transform typography, and <colgroup> timetable",
       "fixture": "fixtures/102_executive_conference_badge_and_schedule.json"
+    },
+    {
+      "id": "103_grid_template_areas_executive_dashboard",
+      "description": "Executive dashboard using CSS Grid grid-template-areas, named grid-area placement, minmax() tracks, and multi-row sidebar spanning",
+      "fixture": "fixtures/103_grid_template_areas_executive_dashboard.json"
+    },
+    {
+      "id": "104_grid_auto_fit_minmax_responsive_cards",
+      "description": "Responsive card grids comparing repeat(auto-fit, minmax(140px, 1fr)) vs repeat(auto-fill, minmax(130px, 1fr)) track expansion and empty-track collapsing",
+      "fixture": "fixtures/104_grid_auto_fit_minmax_responsive_cards.json"
+    },
+    {
+      "id": "105_grid_explicit_row_span_justify_align_self",
+      "description": "Explicit CSS Grid grid-row start/span, grid-column 1/-1 full-bleed headers, justify-self/align-self alignment, and grid order",
+      "fixture": "fixtures/105_grid_explicit_row_span_justify_align_self.json"
+    },
+    {
+      "id": "106_flexbox_order_align_self_priority_board",
+      "description": "Flexbox order reordering (-1, 0, 1, 2) and align-self (flex-start, center, flex-end, stretch) on a sprint priority strip",
+      "fixture": "fixtures/106_flexbox_order_align_self_priority_board.json"
+    },
+    {
+      "id": "107_printable_w9_tax_form_controls",
+      "description": "Printable W-9 style tax identification form with text, checkbox, radio, date inputs, select dropdown, and textarea",
+      "fixture": "fixtures/107_printable_w9_tax_form_controls.json"
+    },
+    {
+      "id": "108_medical_patient_intake_form_and_progress",
+      "description": "Medical patient intake form with text/number/date/checkbox/radio inputs, select, textarea, progress bars, and clinical meter gauges",
+      "fixture": "fixtures/108_medical_patient_intake_form_and_progress.json"
+    },
+    {
+      "id": "109_hr_onboarding_checklist_form_controls",
+      "description": "HR employee onboarding checklist with custom accent-color checkboxes/radios, progress bars, select, and textarea",
+      "fixture": "fixtures/109_hr_onboarding_checklist_form_controls.json"
+    },
+    {
+      "id": "110_svg_defs_symbol_use_icon_dashboard",
+      "description": "Reusable SVG <defs>, <symbol>, and <use href x y width height> icon dashboard including document-level SVG sprite sheet",
+      "fixture": "fixtures/110_svg_defs_symbol_use_icon_dashboard.json"
+    },
+    {
+      "id": "111_svg_clippath_masked_chart_and_dashoffset",
+      "description": "SVG <clipPath> masked chart & circular badge, stroke-dasharray/stroke-dashoffset progress rings, and preserveAspectRatio modes",
+      "fixture": "fixtures/111_svg_clippath_masked_chart_and_dashoffset.json"
+    },
+    {
+      "id": "112_css_background_size_position_repeat_hero",
+      "description": "CSS background-image with background-size (cover, contain, explicit lengths), background-position, and background-repeat (no-repeat, repeat-x, repeat-y, repeat)",
+      "fixture": "fixtures/112_css_background_size_position_repeat_hero.json"
+    },
+    {
+      "id": "113_css_outline_offset_callout_and_focus_cards",
+      "description": "CSS outline (solid, dashed, dotted, double) with positive and negative outline-offset on cards and callouts",
+      "fixture": "fixtures/113_css_outline_offset_callout_and_focus_cards.json"
+    },
+    {
+      "id": "114_restaurant_tasting_menu_grid_and_ornaments",
+      "description": "Fine-dining restaurant tasting menu combining grid-template-areas, SVG <defs>/<use> ornaments, negative outline-offset double frame, and serif typography",
+      "fixture": "fixtures/114_restaurant_tasting_menu_grid_and_ornaments.json"
+    },
+    {
+      "id": "115_event_ticket_qr_perforation_and_stub",
+      "description": "Printable concert/conference event ticket with grid-template-areas main pass + stub, SVG QR code, dashed perforation tear line, and outline-offset VIP badge",
+      "fixture": "fixtures/115_event_ticket_qr_perforation_and_stub.json"
+    },
+    {
+      "id": "116_saas_enterprise_contract_signature_boxes",
+      "description": "Multi-page SaaS Master Services Agreement with printable form schedule checkboxes, governing law select, and execution signature boxes",
+      "fixture": "fixtures/116_saas_enterprise_contract_signature_boxes.json"
+    },
+    {
+      "id": "117_multipage_inventory_packing_manifest",
+      "description": "Multi-page warehouse inventory packing manifest with repeating thead/tfoot, SVG symbol handling icons, QC checkboxes, and pallet progress bars",
+      "fixture": "fixtures/117_multipage_inventory_packing_manifest.json"
+    },
+    {
+      "id": "118_magazine_editorial_spread_grid_areas",
+      "description": "Editorial magazine layout with grid-template-areas, asymmetric minmax() tracks, SVG clipPath circular author emblem, and pullquote",
+      "fixture": "fixtures/118_magazine_editorial_spread_grid_areas.json"
+    },
+    {
+      "id": "119_software_release_scorecard_svg_rings_and_meters",
+      "description": "Engineering release readiness scorecard combining SVG stroke-dashoffset gauges, HTML meter/progress bars, repeat(auto-fit, minmax(150px, 1fr)) cards, and outline frames",
+      "fixture": "fixtures/119_software_release_scorecard_svg_rings_and_meters.json"
+    },
+    {
+      "id": "120_corporate_expense_reimbursement_form",
+      "description": "Corporate travel & expense reimbursement form with text/email/date/number/checkbox/radio inputs, select dropdowns, textarea, and itemized ledger",
+      "fixture": "fixtures/120_corporate_expense_reimbursement_form.json"
+    },
+    {
+      "id": "121_real_estate_property_brochure_bg_and_grid",
+      "description": "Real-estate property brochure combining background-image cover hero + repeat-x band, grid-template-areas showcase, SVG symbol amenity icons, and outline-offset price card",
+      "fixture": "fixtures/121_real_estate_property_brochure_bg_and_grid.json"
+    },
+    {
+      "id": "122_comprehensive_pass8_kitchen_sink",
+      "description": "Comprehensive Pass 8 combined packet exercising grid-template-areas, repeat(auto-fit, minmax()), flex order/align-self, all HTML form controls, SVG defs/symbol/use/clipPath/dashoffset/preserveAspectRatio, background-size/repeat, and outline-offset",
+      "fixture": "fixtures/122_comprehensive_pass8_kitchen_sink.json"
     }
   ]
 }
