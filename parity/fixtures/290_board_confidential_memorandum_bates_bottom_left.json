@@ -1,0 +1,28 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 2,
+  "expect_vector_ops": true,
+  "watermark": "DO NOT DISTRIBUTE",
+  "watermark_angle": 40.0,
+  "watermark_opacity": 0.12,
+  "watermark_color": "#1e3a8a",
+  "bates_prefix": "MA-",
+  "bates_start": 1,
+  "bates_digits": 6,
+  "bates_position": "bottom-left",
+  "expected_min_extgstates": 1,
+  "expected_pdf_strings": [
+    "/Type /ExtGState",
+    "/ca 0.12",
+    "/CA 0.12"
+  ],
+  "expected_text_snippets": [
+    "Project Helios — Board Acquisition Memorandum",
+    "MA-000001",
+    "MA-000002",
+    "Valuation & Synergy Bridge"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Project Helios — Board Acquisition Memorandum</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.45; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 11pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 8pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; vertical-align: top; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.2pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.err { background: #fee2e2; color: #991b1b; }\n.info { background: #dbeafe; color: #1e40af; }\n.mono { font-family: \"Liberation Mono\", \"DejaVu Sans Mono\", monospace; font-size: 7.8pt; }\n.pb { page-break-before: always; }\n\n</style></head><body>\n\n<div class=\"banner\"><h1>Project Helios — Board Acquisition Memorandum</h1><p class=\"meta\">Prepared exclusively for the Board of Directors · December 10, 2026</p></div>\n<h2>1. Transaction Summary</h2>\n<div class=\"grid3\">\n  <div class=\"kpi\"><div class=\"lbl\">Enterprise Value</div><div class=\"val\">42.5 M€</div></div>\n  <div class=\"kpi\"><div class=\"lbl\">EV / FY26 ARR</div><div class=\"val\">5.4x</div></div>\n  <div class=\"kpi\"><div class=\"lbl\">Expected Close</div><div class=\"val\">Q1 2027</div></div>\n</div>\n<p>Management recommends acquiring 100% of the share capital of Helios Telemetry GmbH on a cash-free, debt-free basis to accelerate European industrial IoT expansion.</p>\n<div class=\"pb\">\n  <h2>2. Valuation &amp; Synergy Bridge</h2>\n  <table><thead><tr><th>Component</th><th class=\"num\">FY2027E (M€)</th><th class=\"num\">FY2028E (M€)</th></tr></thead><tbody>\n    <tr><td>Standalone Target Revenue</td><td class=\"num\">9.4</td><td class=\"num\">12.6</td></tr>\n    <tr class=\"zebra\"><td>Cross-Sell Commercial Synergies</td><td class=\"num\">1.8</td><td class=\"num\">3.9</td></tr>\n    <tr class=\"tot\"><td>Combined Incremental Revenue</td><td class=\"num\">11.2</td><td class=\"num\">16.5</td></tr>\n  </tbody></table>\n</div>\n\n</body></html>"
+}

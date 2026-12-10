@@ -10,10 +10,11 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    encrypt_pdf_document, inspect_pdf, merge_pdfs_with_encryption, render_html_to_pdf,
-    seal_pdf_document, split_pdf_with_encryption, validate_pdfa3, validate_pdfua, verify_pdf_seal,
-    Attachment, FacturXConfig, FacturXProfile, FileAccess, FontCache, PageSize, PdfEncryption,
-    PdfSealOptions, RenderOptions,
+    encrypt_pdf_document, inspect_pdf, merge_and_stamp_pdfs, merge_pdfs_with_encryption,
+    render_html_to_pdf, seal_pdf_document, split_pdf_with_encryption, validate_pdfa3,
+    validate_pdfua, verify_pdf_seal, Attachment, BatesOptions, BatesPosition, FacturXConfig,
+    FacturXProfile, FileAccess, FontCache, PageSize, PdfEncryption, PdfSealOptions,
+    PdfStampOptions, RenderOptions, WatermarkOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -132,6 +133,38 @@ enum Command {
         /// Reason recorded in the integrity seal (/Reason)
         #[arg(long = "seal-reason")]
         seal_reason: Option<String>,
+
+        /// Optional rotated diagonal watermark text stamped over rendered pages
+        #[arg(long = "watermark")]
+        watermark: Option<String>,
+
+        /// Diagonal watermark rotation angle in degrees (default: 45)
+        #[arg(long = "angle", default_value_t = 45.0, allow_hyphen_values = true)]
+        angle: f64,
+
+        /// Watermark alpha opacity 0.0..=1.0 emitted via PDF /ExtGState (default: 0.15)
+        #[arg(long = "opacity", default_value_t = 0.15)]
+        opacity: f64,
+
+        /// Watermark CSS color (e.g. "#dc2626"; default: "#dc2626")
+        #[arg(long = "watermark-color", default_value = "#dc2626")]
+        watermark_color: String,
+
+        /// Optional sequential legal Bates prefix (e.g. "EXH-")
+        #[arg(long = "bates-prefix")]
+        bates_prefix: Option<String>,
+
+        /// Starting Bates sequence number (default: 1)
+        #[arg(long = "bates-start", default_value_t = 1)]
+        bates_start: u64,
+
+        /// Zero-padded Bates digit width (default: 6 -> 000001)
+        #[arg(long = "bates-digits", default_value_t = 6)]
+        bates_digits: usize,
+
+        /// Bates stamp corner/edge placement (bottom-right, bottom-left, bottom-center, top-right, top-left, top-center)
+        #[arg(long = "bates-position", default_value = "bottom-right")]
+        bates_position: String,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -289,6 +322,85 @@ enum Command {
         /// Emit JSON verification report instead of human-readable text
         #[arg(long)]
         json: bool,
+    },
+
+    /// Stamp one or more PDFs with a rotated diagonal watermark (/ExtGState opacity) and/or sequential legal Bates numbering
+    Stamp {
+        /// Input PDF file(s) to stamp (multiple PDFs are merged in order before continuous Bates stamping)
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+
+        /// Output stamped PDF path
+        #[arg(short = 'o', long = "output")]
+        output: PathBuf,
+
+        /// Diagonal watermark text (e.g. "CONFIDENTIAL")
+        #[arg(long = "watermark")]
+        watermark: Option<String>,
+
+        /// Counter-clockwise watermark rotation angle in degrees (default: 45)
+        #[arg(long = "angle", default_value_t = 45.0, allow_hyphen_values = true)]
+        angle: f64,
+
+        /// Watermark alpha opacity 0.0..=1.0 via PDF /ExtGState /ca /CA (default: 0.15)
+        #[arg(long = "opacity", default_value_t = 0.15)]
+        opacity: f64,
+
+        /// Watermark CSS color (default: "#dc2626")
+        #[arg(long = "color", default_value = "#dc2626")]
+        color: String,
+
+        /// Optional explicit watermark font size in pt (auto-scales to page diagonal when omitted)
+        #[arg(long = "watermark-size")]
+        watermark_size: Option<f64>,
+
+        /// Place watermark behind existing page content instead of overlaying on top
+        #[arg(long = "underlay")]
+        underlay: bool,
+
+        /// Sequential legal Bates prefix (e.g. "EXH-")
+        #[arg(long = "bates-prefix")]
+        bates_prefix: Option<String>,
+
+        /// Optional sequential legal Bates suffix
+        #[arg(long = "bates-suffix", default_value = "")]
+        bates_suffix: String,
+
+        /// Starting Bates sequence number (enables Bates numbering if explicitly provided)
+        #[arg(long = "bates-start")]
+        bates_start: Option<u64>,
+
+        /// Zero-padded Bates digit width (1..=16, default: 6 -> 000001)
+        #[arg(long = "bates-digits", default_value_t = 6)]
+        bates_digits: usize,
+
+        /// Bates placement: bottom-right, bottom-left, bottom-center, top-right, top-left, top-center
+        #[arg(
+            long = "position",
+            alias = "bates-position",
+            default_value = "bottom-right"
+        )]
+        position: String,
+
+        /// Bates font size in pt (default: 9.5)
+        #[arg(long = "bates-size", default_value_t = 9.5)]
+        bates_size: f64,
+
+        /// Bates edge margin inset in pt (default: 18)
+        #[arg(long = "bates-margin", default_value_t = 18.0)]
+        bates_margin: f64,
+
+        /// Bates CSS color (default: "#111827")
+        #[arg(long = "bates-color", default_value = "#111827")]
+        bates_color: String,
+
+        /// Bates opacity 0.0..=1.0 (default: 1.0)
+        #[arg(long = "bates-opacity", default_value_t = 1.0)]
+        bates_opacity: f64,
+
+        /// Optional 1-based page range filter (e.g. "1-3,5")
+        #[arg(long = "pages")]
+        pages: Option<String>,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -485,6 +597,14 @@ fn run(cli: Cli) -> Result<(), String> {
             seal,
             seal_signer,
             seal_reason,
+            watermark,
+            angle,
+            opacity,
+            watermark_color,
+            bates_prefix,
+            bates_start,
+            bates_digits,
+            bates_position,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -530,6 +650,39 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 opts.seal = Some(s);
             }
+            let wm_opt = watermark
+                .filter(|v| !v.trim().is_empty())
+                .map(|text| WatermarkOptions {
+                    text,
+                    angle_deg: angle,
+                    opacity,
+                    color: watermark_color,
+                    font_size_pt: None,
+                    underlay: false,
+                });
+            let bates_opt = if let Some(prefix) = bates_prefix {
+                let pos = BatesPosition::parse(&bates_position).ok_or_else(|| {
+                    format!(
+                        "invalid --bates-position '{bates_position}' (expected bottom-right, bottom-left, bottom-center, top-right, top-left, or top-center)"
+                    )
+                })?;
+                Some(BatesOptions {
+                    prefix,
+                    start: bates_start,
+                    digits: bates_digits,
+                    position: pos,
+                    ..BatesOptions::default()
+                })
+            } else {
+                None
+            };
+            if wm_opt.is_some() || bates_opt.is_some() {
+                opts.stamp = Some(PdfStampOptions {
+                    watermark: wm_opt,
+                    bates: bates_opt,
+                    pages: None,
+                });
+            }
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
             if let Some(parent) = output.parent() {
@@ -562,12 +715,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 Some(dir) => Arc::new(FontCache::with_font_dir(&dir)),
                 None => Arc::new(FontCache::new()),
             };
-            cache.preload_common();
+            let warmup = Arc::clone(&cache);
             let bind_addr = format!("{host}:{port}");
             let handle = server::start_server(&bind_addr, cache)
                 .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
+            std::thread::spawn(move || {
+                warmup.preload_common();
+            });
             println!(
-                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html, POST /forms/chromium/convert/markdown, POST /forms/pdfengines/merge, POST /forms/pdfengines/split, POST /forms/pdfengines/encrypt)",
+                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html, POST /forms/chromium/convert/markdown, POST /forms/pdfengines/merge, POST /forms/pdfengines/split, POST /forms/pdfengines/encrypt, POST /forms/pdfengines/stamp)",
                 env!("CARGO_PKG_VERSION"),
                 handle.local_addr()
             );
@@ -882,6 +1038,95 @@ fn run(cli: Cli) -> Result<(), String> {
                     report.errors.join("; ")
                 ))
             }
+        }
+        Some(Command::Stamp {
+            inputs,
+            output,
+            watermark,
+            angle,
+            opacity,
+            color,
+            watermark_size,
+            underlay,
+            bates_prefix,
+            bates_suffix,
+            bates_start,
+            bates_digits,
+            position,
+            bates_size,
+            bates_margin,
+            bates_color,
+            bates_opacity,
+            pages,
+        }) => {
+            let wm_opt = watermark
+                .filter(|v| !v.trim().is_empty())
+                .map(|text| WatermarkOptions {
+                    text,
+                    angle_deg: angle,
+                    opacity,
+                    color,
+                    font_size_pt: watermark_size,
+                    underlay,
+                });
+            let enable_bates =
+                bates_prefix.is_some() || !bates_suffix.is_empty() || bates_start.is_some();
+            let bates_opt = if enable_bates {
+                let pos = BatesPosition::parse(&position).ok_or_else(|| {
+                    format!(
+                        "invalid --position '{position}' (expected bottom-right, bottom-left, bottom-center, top-right, top-left, or top-center)"
+                    )
+                })?;
+                Some(BatesOptions {
+                    prefix: bates_prefix.unwrap_or_default(),
+                    suffix: bates_suffix,
+                    start: bates_start.unwrap_or(1),
+                    digits: bates_digits,
+                    position: pos,
+                    font_size_pt: bates_size,
+                    margin_pt: bates_margin,
+                    color: bates_color,
+                    opacity: bates_opacity,
+                })
+            } else {
+                None
+            };
+            let stamp_opts = PdfStampOptions {
+                watermark: wm_opt,
+                bates: bates_opt,
+                pages,
+            };
+            if stamp_opts.is_empty() {
+                return Err(
+                    "stamp requires at least --watermark <TEXT> or --bates-prefix / --bates-start"
+                        .to_string(),
+                );
+            }
+            let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(inputs.len());
+            for path in &inputs {
+                let data = fs::read(path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                buffers.push(data);
+            }
+            let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
+            let art =
+                merge_and_stamp_pdfs(&slices, &stamp_opts, None).map_err(|e| e.to_string())?;
+            if let Some(parent) = output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+                }
+            }
+            fs::write(&output, &art.bytes)
+                .map_err(|e| format!("failed to write {}: {e}", output.display()))?;
+            println!(
+                "Stamped {} PDF(s) -> {} ({} page(s), {} bytes)",
+                inputs.len(),
+                output.display(),
+                art.page_count,
+                art.bytes.len()
+            );
+            Ok(())
         }
         Some(Command::Inspect { file, json }) => {
             let bytes =

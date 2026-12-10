@@ -11,7 +11,7 @@ use crate::css::{
 };
 use crate::dom::{Document, NodeId};
 use crate::fonts::{self, Family, FontKey, FontStack};
-use crate::images::ObjectFit;
+use crate::images::{ObjectFit, ObjectPosition};
 use crate::values::{
     parse_angle_deg, parse_color, parse_color_alpha, parse_length, split_commas, split_components,
     Color, Len, PX,
@@ -415,6 +415,7 @@ pub struct ComputedStyle {
     pub display: Display,
     pub color: Color,
     pub background: Option<Color>,
+    pub background_alpha: f64,
     pub background_gradient: Option<CssGradient>,
     pub background_image_url: Option<String>,
     pub background_size: BackgroundSize,
@@ -515,6 +516,7 @@ pub struct ComputedStyle {
     pub bottom: Len,
     pub left: Len,
     pub object_fit: ObjectFit,
+    pub object_position: ObjectPosition,
     pub break_before: bool,
     pub break_before_column: bool,
     pub break_before_avoid: bool,
@@ -555,6 +557,7 @@ impl Default for ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             background: None,
+            background_alpha: 1.0,
             background_gradient: None,
             background_image_url: None,
             background_size: BackgroundSize::Auto,
@@ -652,6 +655,7 @@ impl Default for ComputedStyle {
             bottom: Len::Auto,
             left: Len::Auto,
             object_fit: ObjectFit::Fill,
+            object_position: ObjectPosition::default(),
             break_before: false,
             break_before_column: false,
             break_before_avoid: false,
@@ -3549,11 +3553,27 @@ fn compute(
         cs.flow_root = v.eq_ignore_ascii_case("flow-root");
     }
     if let Some(v) = get("background-color") {
-        cs.background = match v.as_str() {
-            "inherit" => parent.background,
-            "initial" => None,
-            _ => parse_color(&v, cs.color).flatten(),
-        };
+        match v.as_str() {
+            "inherit" => {
+                cs.background = parent.background;
+                cs.background_alpha = parent.background_alpha;
+            }
+            "initial" => {
+                cs.background = None;
+                cs.background_alpha = 1.0;
+            }
+            _ => match parse_color_alpha(&v, cs.color) {
+                Some(Some((c, a))) => {
+                    cs.background = Some(c);
+                    cs.background_alpha = a.clamp(0.0, 1.0);
+                }
+                Some(None) => {
+                    cs.background = None;
+                    cs.background_alpha = 1.0;
+                }
+                None => {}
+            },
+        }
     }
     const SIDE_KEYS: [(&str, &str, &str, &str, &str); 4] = [
         (
@@ -3994,6 +4014,11 @@ fn compute(
     if let Some(v) = get("object-fit") {
         if let Some(fit) = ObjectFit::parse(&v) {
             cs.object_fit = fit;
+        }
+    }
+    if let Some(v) = get("object-position") {
+        if let Some(pos) = ObjectPosition::parse(&v) {
+            cs.object_position = pos;
         }
     }
     let is_page_break = |v: &str| {

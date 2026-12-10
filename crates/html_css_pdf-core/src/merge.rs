@@ -558,6 +558,7 @@ pub(crate) struct ParsedPdf {
     pub(crate) info_id: Option<u32>,
     pub(crate) encrypted: bool,
     pub(crate) has_trailer_id: bool,
+    pub(crate) trailer_id: Option<PdfObj>,
 }
 
 /// Decompress a `/FlateDecode` stream with a hard upper bound on output bytes.
@@ -665,6 +666,7 @@ pub(crate) fn parse_pdf_document_lenient(
     let mut info_id: Option<u32> = None;
     let mut encrypted = false;
     let mut has_trailer_id = false;
+    let mut trailer_id: Option<PdfObj> = None;
 
     let mut cur = PdfCursor::new(bytes, 0);
     while cur.pos < bytes.len() {
@@ -686,14 +688,17 @@ pub(crate) fn parse_pdf_document_lenient(
                 if dict.contains_key("Encrypt") {
                     encrypted = true;
                 }
-                if let Some(id_arr) = dict.get("ID").and_then(PdfObj::as_array) {
-                    if id_arr.len() >= 2
-                        && id_arr
-                            .iter()
-                            .take(2)
-                            .all(|o| o.decode_string_bytes().is_some_and(|b| !b.is_empty()))
-                    {
-                        has_trailer_id = true;
+                if let Some(id_obj) = dict.get("ID") {
+                    if let Some(id_arr) = id_obj.as_array() {
+                        if id_arr.len() >= 2
+                            && id_arr
+                                .iter()
+                                .take(2)
+                                .all(|o| o.decode_string_bytes().is_some_and(|b| !b.is_empty()))
+                        {
+                            has_trailer_id = true;
+                            trailer_id = Some(id_obj.clone());
+                        }
                     }
                 }
                 if let Some(r) = dict.get("Root").and_then(PdfObj::as_ref) {
@@ -725,14 +730,17 @@ pub(crate) fn parse_pdf_document_lenient(
                                     if d.contains_key("Encrypt") {
                                         encrypted = true;
                                     }
-                                    if let Some(id_arr) = d.get("ID").and_then(PdfObj::as_array) {
-                                        if id_arr.len() >= 2
-                                            && id_arr.iter().take(2).all(|o| {
-                                                o.decode_string_bytes()
-                                                    .is_some_and(|b| !b.is_empty())
-                                            })
-                                        {
-                                            has_trailer_id = true;
+                                    if let Some(id_obj) = d.get("ID") {
+                                        if let Some(id_arr) = id_obj.as_array() {
+                                            if id_arr.len() >= 2
+                                                && id_arr.iter().take(2).all(|o| {
+                                                    o.decode_string_bytes()
+                                                        .is_some_and(|b| !b.is_empty())
+                                                })
+                                            {
+                                                has_trailer_id = true;
+                                                trailer_id = Some(id_obj.clone());
+                                            }
                                         }
                                     }
                                     if let Some(r) = d.get("Root").and_then(PdfObj::as_ref) {
@@ -805,6 +813,7 @@ pub(crate) fn parse_pdf_document_lenient(
         info_id,
         encrypted,
         has_trailer_id,
+        trailer_id,
     })
 }
 
@@ -1127,7 +1136,7 @@ fn format_real(v: f64) -> String {
     }
 }
 
-fn serialize_obj(obj: &PdfObj, out: &mut Vec<u8>) {
+pub(crate) fn serialize_obj(obj: &PdfObj, out: &mut Vec<u8>) {
     match obj {
         PdfObj::Null => out.extend_from_slice(b"null"),
         PdfObj::Bool(true) => out.extend_from_slice(b"true"),

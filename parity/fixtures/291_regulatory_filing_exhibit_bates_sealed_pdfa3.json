@@ -1,0 +1,33 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 2,
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "seal": true,
+  "seal_signer": "European Regulatory Archive Authority",
+  "seal_reason": "Stamped & Sealed PDF/A-3b Archival Filing",
+  "watermark": "FILED COPY",
+  "watermark_angle": 45.0,
+  "watermark_opacity": 0.12,
+  "watermark_color": "#0f766e",
+  "bates_prefix": "REG-",
+  "bates_start": 501,
+  "bates_digits": 6,
+  "bates_position": "bottom-right",
+  "expected_min_extgstates": 1,
+  "expected_pdf_strings": [
+    "/Type /ExtGState",
+    "pdfaid:part>3<",
+    "/Type /Sig",
+    "/ByteRange"
+  ],
+  "expected_text_snippets": [
+    "Annual Statutory Capital Adequacy Filing",
+    "REG-000501",
+    "REG-000502",
+    "Tier 1 CET1 Ratio"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Annual Statutory Capital Adequacy Filing</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.45; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 11pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 8pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; vertical-align: top; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.2pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.err { background: #fee2e2; color: #991b1b; }\n.info { background: #dbeafe; color: #1e40af; }\n.mono { font-family: \"Liberation Mono\", \"DejaVu Sans Mono\", monospace; font-size: 7.8pt; }\n.pb { page-break-before: always; }\n\n</style></head><body>\n\n<div class=\"banner\"><h1>Annual Statutory Capital Adequacy Filing</h1><p class=\"meta\">ISO 19005-3 PDF/A-3b · Sequential Bates Numbered · SHA-256 /ByteRange Sealed</p></div>\n<h2>1. Prudential Capital Ratios</h2>\n<table><thead><tr><th>Metric</th><th class=\"num\">Reported</th><th class=\"num\">Minimum Requirement</th><th>Status</th></tr></thead><tbody>\n<tr><td>Tier 1 CET1 Ratio</td><td class=\"num\">16.4%</td><td class=\"num\">10.5%</td><td><span class=\"badge ok\">COMPLIANT</span></td></tr>\n<tr class=\"zebra\"><td>Liquidity Coverage Ratio (LCR)</td><td class=\"num\">142.0%</td><td class=\"num\">100.0%</td><td><span class=\"badge ok\">COMPLIANT</span></td></tr>\n<tr><td>Net Stable Funding Ratio (NSFR)</td><td class=\"num\">128.5%</td><td class=\"num\">100.0%</td><td><span class=\"badge ok\">COMPLIANT</span></td></tr>\n</tbody></table>\n<div class=\"pb\">\n  <h2>2. Executive Statutory Attestation</h2>\n  <p>This archival filing has been generated as ISO 19005-3 PDF/A-3b with 100% embedded subsetted TrueType fonts, stamped with sequential filing control numbers REG-000501 and REG-000502, and cryptographically sealed with a deterministic SHA-256 /ByteRange digest.</p>\n</div>\n\n</body></html>"
+}

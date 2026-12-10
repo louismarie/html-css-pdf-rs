@@ -12,6 +12,7 @@ use std::io::{Cursor, Read as _};
 
 use crate::resources::{ResourceLoader, MAX_IMAGE_FILE_BYTES};
 use crate::ttf::zlib_compress;
+use crate::values::{parse_length, Len};
 
 /// Maximum decoded image dimension on either axis (guards against OOM/bombs).
 const MAX_IMAGE_DIM: u32 = 8192;
@@ -109,6 +110,101 @@ impl DecodedImage {
     }
 }
 
+/// Single-axis CSS `object-position` coordinate (percentage of free space or explicit length).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PositionCoord {
+    /// Fraction `0.0..=1.0` (e.g. `0%` = `0.0`, `50%` = `0.5`, `100%` = `1.0`).
+    Fraction(f64),
+    /// Explicit offset in PostScript points from the top/left edge.
+    Pt(f64),
+}
+
+impl PositionCoord {
+    pub fn resolve(self, box_dim: f64, obj_dim: f64) -> f64 {
+        match self {
+            PositionCoord::Fraction(f) => (box_dim - obj_dim) * f,
+            PositionCoord::Pt(pt) => pt,
+        }
+    }
+}
+
+/// CSS `object-position` 2D anchor (default `50% 50%` = centered).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectPosition {
+    pub x: PositionCoord,
+    pub y: PositionCoord,
+}
+
+impl Default for ObjectPosition {
+    fn default() -> Self {
+        Self {
+            x: PositionCoord::Fraction(0.5),
+            y: PositionCoord::Fraction(0.5),
+        }
+    }
+}
+
+impl ObjectPosition {
+    /// Parse CSS `object-position` (`center`, `left top`, `right bottom`, `25% 75%`, `10px 20px`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let toks: Vec<String> = raw
+            .split_whitespace()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if toks.is_empty() {
+            return None;
+        }
+        let parse_coord = |t: &str| -> Option<PositionCoord> {
+            match t {
+                "left" | "top" => Some(PositionCoord::Fraction(0.0)),
+                "center" => Some(PositionCoord::Fraction(0.5)),
+                "right" | "bottom" => Some(PositionCoord::Fraction(1.0)),
+                _ => {
+                    if let Some(pct) = t.strip_suffix('%') {
+                        let p: f64 = pct.trim().parse().ok()?;
+                        p.is_finite().then_some(PositionCoord::Fraction(p / 100.0))
+                    } else if let Some(Len::Pt(pt)) = parse_length(t, 12.0, 12.0) {
+                        Some(PositionCoord::Pt(pt))
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        let is_horiz = |t: &str| matches!(t, "left" | "right");
+        let is_vert = |t: &str| matches!(t, "top" | "bottom");
+        match toks.as_slice() {
+            [a] => {
+                if is_vert(a) {
+                    Some(Self {
+                        x: PositionCoord::Fraction(0.5),
+                        y: parse_coord(a)?,
+                    })
+                } else {
+                    Some(Self {
+                        x: parse_coord(a)?,
+                        y: PositionCoord::Fraction(0.5),
+                    })
+                }
+            }
+            [a, b] => {
+                if (is_vert(a) && !is_vert(b)) || (is_horiz(b) && !is_horiz(a)) {
+                    Some(Self {
+                        x: parse_coord(b)?,
+                        y: parse_coord(a)?,
+                    })
+                } else {
+                    Some(Self {
+                        x: parse_coord(a)?,
+                        y: parse_coord(b)?,
+                    })
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// CSS `object-fit` mode for replaced images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ObjectFit {
@@ -144,39 +240,57 @@ impl ObjectFit {
         img_w: u32,
         img_h: u32,
     ) -> (f64, f64, f64, f64) {
-        if box_w <= 0.0 || box_h <= 0.0 || img_w == 0 || img_h == 0 {
+        self.fit_rect_pt_pos(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            f64::from(img_w) * 0.75,
+            f64::from(img_h) * 0.75,
+            ObjectPosition::default(),
+        )
+    }
+
+    /// Compute the rendered `(draw_x, draw_y, draw_w, draw_h)` rectangle inside
+    /// container box `(box_x, box_y, box_w, box_h)` for a replaced object with
+    /// intrinsic size `(intr_w_pt, intr_h_pt)` in PostScript points and `object-position`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_rect_pt_pos(
+        self,
+        box_x: f64,
+        box_y: f64,
+        box_w: f64,
+        box_h: f64,
+        intr_w_pt: f64,
+        intr_h_pt: f64,
+        pos: ObjectPosition,
+    ) -> (f64, f64, f64, f64) {
+        if box_w <= 0.0 || box_h <= 0.0 || intr_w_pt <= 0.0 || intr_h_pt <= 0.0 {
             return (box_x, box_y, box_w.max(0.0), box_h.max(0.0));
         }
-        let iw = f64::from(img_w) * 0.75;
-        let ih = f64::from(img_h) * 0.75;
-        match self {
-            ObjectFit::Fill => (box_x, box_y, box_w, box_h),
+        let (w, h) = match self {
+            ObjectFit::Fill => return (box_x, box_y, box_w, box_h),
             ObjectFit::Contain => {
-                let scale = (box_w / iw).min(box_h / ih);
-                let w = iw * scale;
-                let h = ih * scale;
-                (box_x + (box_w - w) / 2.0, box_y + (box_h - h) / 2.0, w, h)
+                let scale = (box_w / intr_w_pt).min(box_h / intr_h_pt);
+                (intr_w_pt * scale, intr_h_pt * scale)
             }
             ObjectFit::Cover => {
-                let scale = (box_w / iw).max(box_h / ih);
-                let w = iw * scale;
-                let h = ih * scale;
-                (box_x + (box_w - w) / 2.0, box_y + (box_h - h) / 2.0, w, h)
+                let scale = (box_w / intr_w_pt).max(box_h / intr_h_pt);
+                (intr_w_pt * scale, intr_h_pt * scale)
             }
-            ObjectFit::None => (
-                box_x + (box_w - iw) / 2.0,
-                box_y + (box_h - ih) / 2.0,
-                iw,
-                ih,
-            ),
+            ObjectFit::None => (intr_w_pt, intr_h_pt),
             ObjectFit::ScaleDown => {
-                if iw <= box_w && ih <= box_h {
-                    ObjectFit::None.fit_rect(box_x, box_y, box_w, box_h, img_w, img_h)
+                if intr_w_pt <= box_w && intr_h_pt <= box_h {
+                    (intr_w_pt, intr_h_pt)
                 } else {
-                    ObjectFit::Contain.fit_rect(box_x, box_y, box_w, box_h, img_w, img_h)
+                    let scale = (box_w / intr_w_pt).min(box_h / intr_h_pt);
+                    (intr_w_pt * scale, intr_h_pt * scale)
                 }
             }
-        }
+        };
+        let dx = box_x + pos.x.resolve(box_w, w);
+        let dy = box_y + pos.y.resolve(box_h, h);
+        (dx, dy, w, h)
     }
 }
 
@@ -264,6 +378,77 @@ pub fn load_image_src(src: &str, loader: &ResourceLoader<'_>) -> Option<DecodedI
     // resolved through the sandboxed loader (regular files only, size-capped).
     let (_, bytes) = loader.fetch(src, MAX_IMAGE_FILE_BYTES)?;
     decode_bytes(&bytes)
+}
+
+/// Decode percent-encoded bytes (RFC 3986 `%XX`) safely without panics.
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut i = 0usize;
+    while let Some(&b) = raw.get(i) {
+        if b == b'%' {
+            if let (Some(&h1), Some(&h2)) = (raw.get(i + 1), raw.get(i + 2)) {
+                if let (Some(v1), Some(v2)) = (hex_val(h1), hex_val(h2)) {
+                    out.push((v1 << 4) | v2);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    out
+}
+
+/// Load an SVG markup document from an `<img src="...">` attribute (`data:image/svg+xml;base64,...`,
+/// `data:image/svg+xml;utf8,...`, or a `.svg` file/asset resolved via [`ResourceLoader`]).
+pub fn load_svg_image_src(src: &str, loader: &ResourceLoader<'_>) -> Option<String> {
+    let src = src.trim();
+    if src.is_empty() {
+        return None;
+    }
+
+    if let Some(rest) = strip_ascii_prefix_ci(src, "data:") {
+        let (meta, data) = rest.split_once(',')?;
+        let meta_low = meta.to_ascii_lowercase();
+        if !meta_low.starts_with("image/svg+xml") {
+            return None;
+        }
+        let is_base64 = meta_low.split(';').any(|p| p.trim() == "base64");
+        let bytes = if is_base64 {
+            decode_base64(data)?
+        } else {
+            percent_decode_bytes(data)
+        };
+        if (bytes.len() as u64) > MAX_IMAGE_FILE_BYTES {
+            return None;
+        }
+        let text = std::str::from_utf8(&bytes).ok()?.to_string();
+        let trimmed = text.trim_start_matches('\u{feff}').trim();
+        return trimmed.contains("<svg").then_some(text);
+    }
+
+    let (_, bytes) = loader.fetch(src, MAX_IMAGE_FILE_BYTES)?;
+    let lower_src = src.to_ascii_lowercase();
+    let looks_svg = lower_src.ends_with(".svg")
+        || bytes.get(..bytes.len().min(512)).is_some_and(|head| {
+            let s = String::from_utf8_lossy(head).to_ascii_lowercase();
+            s.contains("<svg")
+        });
+    if !looks_svg {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?.to_string();
+    text.to_ascii_lowercase().contains("<svg").then_some(text)
 }
 
 fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {

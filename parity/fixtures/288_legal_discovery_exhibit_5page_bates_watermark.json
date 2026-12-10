@@ -1,0 +1,32 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 5,
+  "expect_vector_ops": true,
+  "watermark": "CONFIDENTIAL",
+  "watermark_angle": 45.0,
+  "watermark_opacity": 0.15,
+  "watermark_color": "#dc2626",
+  "bates_prefix": "EXH-",
+  "bates_start": 1,
+  "bates_digits": 6,
+  "bates_position": "bottom-right",
+  "expected_min_extgstates": 1,
+  "expected_pdf_strings": [
+    "/Type /ExtGState",
+    "/ca 0.15",
+    "/CA 0.15",
+    "/S /Transparency"
+  ],
+  "expected_text_snippets": [
+    "LEGAL DISCOVERY PRODUCTION BUNDLE",
+    "EXH-000001",
+    "EXH-000002",
+    "EXH-000003",
+    "EXH-000004",
+    "EXH-000005",
+    "Certificate of Production Completeness"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>Legal Discovery Production Bundle — Exhibits A–E</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.45; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 11pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 8pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; vertical-align: top; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.2pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.err { background: #fee2e2; color: #991b1b; }\n.info { background: #dbeafe; color: #1e40af; }\n.mono { font-family: \"Liberation Mono\", \"DejaVu Sans Mono\", monospace; font-size: 7.8pt; }\n.pb { page-break-before: always; }\n\n</style></head><body>\n<div class=\"banner\"><h1>LEGAL DISCOVERY PRODUCTION BUNDLE</h1><p class=\"meta\">Case No. 2026-CV-04192 · Meridian Logistics Corp. v. Northwind Freight Ltd.</p></div>\n<h2>Exhibit A — Index of Produced Records</h2>\n<table><thead><tr><th>Exhibit</th><th>Document Title</th><th>Date</th><th>Custodian</th></tr></thead><tbody>\n<tr><td>A</td><td>Master Freight Forwarding Agreement</td><td>2024-03-14</td><td>General Counsel</td></tr>\n<tr class=\"zebra\"><td>B</td><td>Schedule of Tariffs &amp; Surcharges</td><td>2024-03-14</td><td>Commercial Ops</td></tr>\n<tr><td>C</td><td>Quarterly Settlement Ledger Q1–Q4</td><td>2025-12-31</td><td>Treasury</td></tr>\n<tr class=\"zebra\"><td>D</td><td>Notice of Dispute &amp; Cure Demand</td><td>2026-04-08</td><td>Outside Counsel</td></tr>\n<tr><td>E</td><td>Certificate of Production Completeness</td><td>2026-12-10</td><td>eDiscovery Lead</td></tr>\n</tbody></table>\n<p>This production contains five sequentially Bates-stamped pages (EXH-000001 through EXH-000005) produced subject to the Stipulated Protective Order entered by the Court.</p>\n<div class=\"pb\"><h2>Exhibit B — Master Freight Forwarding Agreement (Excerpt)</h2>\n<div class=\"card\"><strong>Section 4.2 — Service Level Remedies.</strong> Carrier warrants on-time customs clearance across designated EU and North Atlantic corridors within 48 hours of vessel arrival, excluding force majeure events documented in writing within 24 hours.</div>\n<p>All invoices submitted under this Agreement shall itemize ocean freight, bunker adjustment factors, terminal handling charges, and customs brokerage fees separately in EUR.</p></div>\n<div class=\"pb\"><h2>Exhibit C — Disputed Settlement Ledger Summary</h2>\n<table><thead><tr><th>Invoice</th><th>Port Pair</th><th class=\"num\">Billed (EUR)</th><th class=\"num\">Disputed (EUR)</th></tr></thead><tbody>\n<tr><td>INV-2025-1102</td><td>Rotterdam → Montreal</td><td class=\"num\">84,200.00</td><td class=\"num\">11,450.00</td></tr>\n<tr class=\"zebra\"><td>INV-2025-1188</td><td>Antwerp → Halifax</td><td class=\"num\">62,900.00</td><td class=\"num\">7,820.00</td></tr>\n<tr class=\"tot\"><td colspan=\"2\">Total Disputed Variance</td><td class=\"num\">147,100.00</td><td class=\"num\">19,270.00</td></tr>\n</tbody></table></div>\n<div class=\"pb\"><h2>Exhibit D — Formal Notice of Dispute &amp; Preservation Hold</h2>\n<p>Pursuant to Section 11.4 of the Master Freight Forwarding Agreement, Claimant hereby serves formal written notice of billing discrepancy and requests immediate preservation of all electronic bills of lading, EDI 304/310 messages, and port demurrage logs.</p></div>\n<div class=\"pb\"><h2>Exhibit E — Certificate of Production Completeness</h2>\n<div class=\"card\"><p>I certify that the foregoing documents represent true and accurate copies of business records maintained in the ordinary course of business and stamped sequentially for discovery production.</p><p style=\"margin:6pt 0 0 0;\"><strong>Custodian Sign-Off:</strong> Eleanor Vance, Senior Litigation Paralegal · December 10, 2026</p></div></div>\n</body></html>"
+}

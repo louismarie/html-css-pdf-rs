@@ -1832,6 +1832,226 @@ fn render_item(
     }
 }
 
+/// Find the matching `Item::PopState` index for a `PushState`/`PushClip`/`PushPathClip` at `start_idx`.
+fn find_matching_pop(items: &[Item], start_idx: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, item) in items.iter().enumerate().skip(start_idx) {
+        match item {
+            Item::PushState { .. } | Item::PushClip { .. } | Item::PushPathClip { .. } => {
+                depth += 1;
+            }
+            Item::PopState => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Return `true` when `slice` contains at least two painting operations (so CSS `opacity < 1`
+/// requires an isolated ISO 32000 Transparency Group Form XObject to match Chromium compositing).
+fn has_multiple_paint_items(slice: &[Item]) -> bool {
+    let mut count = 0usize;
+    for item in slice {
+        match item {
+            Item::Rect { .. }
+            | Item::RoundRect { .. }
+            | Item::RoundStroke { .. }
+            | Item::Line { .. }
+            | Item::Circle { .. }
+            | Item::Path { .. }
+            | Item::Image { .. }
+            | Item::Text { .. }
+            | Item::TextShadow { .. }
+            | Item::LinearGradient { .. }
+            | Item::RadialGradient { .. }
+            | Item::BoxShadow { .. } => {
+                count += 1;
+                if count >= 2 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Build a PDF `/Resources` dictionary string with optional extra `/FmN` Form XObject entries.
+fn build_resources_dict(
+    font_resources: &str,
+    image_xobject_resources: &str,
+    extra_forms: &[(usize, usize)],
+    gs_resources: &str,
+    shading_resources: &str,
+) -> String {
+    let mut dict = format!("<< /Font << {font_resources} >>");
+    if !image_xobject_resources.is_empty() || !extra_forms.is_empty() {
+        let mut xobjs = image_xobject_resources.to_string();
+        for &(fm_idx, fm_oid) in extra_forms {
+            if !xobjs.is_empty() {
+                xobjs.push(' ');
+            }
+            let _ = write!(xobjs, "/Fm{fm_idx} {fm_oid} 0 R");
+        }
+        let _ = write!(dict, " /XObject << {xobjs} >>");
+    }
+    if !gs_resources.is_empty() {
+        let _ = write!(dict, " /ExtGState << {gs_resources} >>");
+    }
+    if !shading_resources.is_empty() {
+        let _ = write!(dict, " /Shading << {shading_resources} >>");
+    }
+    dict.push_str(" >>");
+    dict
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_slice_with_groups(
+    slice: &[Item],
+    stream: &mut String,
+    origin_x: f64,
+    origin_y_top: f64,
+    bbox_w: f64,
+    bbox_h: f64,
+    fonts: &FontRegistry,
+    font_map: &BTreeMap<PdfFontRef, usize>,
+    font_remaps: &BTreeMap<PdfFontRef, BTreeMap<u16, u16>>,
+    image_map: &BTreeMap<usize, usize>,
+    gs_map: &BTreeMap<(u16, u16), usize>,
+    font_resources: &str,
+    image_xobject_resources: &str,
+    gs_resources: &str,
+    shading_resources: &str,
+    shading_cursor: &mut usize,
+    alpha_stack: &mut Vec<f64>,
+    vector_ops: &mut usize,
+    form_group_obj_ids: &[usize],
+    form_cursor: &mut usize,
+    emitted_form_groups: &mut [Option<(usize, Vec<u8>)>],
+) -> Vec<(usize, usize)> {
+    let mut direct_forms: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < slice.len() {
+        if let Some(Item::PushState { opacity, transform }) = slice.get(idx) {
+            if *opacity < 1.0 - 1e-4 {
+                if let Some(end_idx) = find_matching_pop(slice, idx) {
+                    let inner_slice = slice.get(idx + 1..end_idx).unwrap_or(&[]);
+                    if has_multiple_paint_items(inner_slice) {
+                        let fm_idx = *form_cursor;
+                        if let Some(&fm_obj_id) = form_group_obj_ids.get(fm_idx) {
+                            *form_cursor += 1;
+                            let cur_alpha = alpha_stack.last().copied().unwrap_or(1.0);
+                            let invoke_alpha =
+                                (cur_alpha * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                            let mut inner_stream = String::with_capacity(256);
+                            if let Some([a, b, c, d, e, f]) = transform {
+                                let pa = *a;
+                                let pb = -*b;
+                                let pc = -*c;
+                                let pd = *d;
+                                let pe = origin_x - a * origin_x + c * origin_y_top + e;
+                                let pf = origin_y_top + b * origin_x - d * origin_y_top - f;
+                                let _ = writeln!(
+                                    inner_stream,
+                                    "q {} {} {} {} {} {} cm",
+                                    fmt_num(pa),
+                                    fmt_num(pb),
+                                    fmt_num(pc),
+                                    fmt_num(pd),
+                                    fmt_num(pe),
+                                    fmt_num(pf)
+                                );
+                            }
+                            let mut inner_alpha_stack = vec![1.0f64];
+                            let child_forms = render_slice_with_groups(
+                                inner_slice,
+                                &mut inner_stream,
+                                origin_x,
+                                origin_y_top,
+                                bbox_w,
+                                bbox_h,
+                                fonts,
+                                font_map,
+                                font_remaps,
+                                image_map,
+                                gs_map,
+                                font_resources,
+                                image_xobject_resources,
+                                gs_resources,
+                                shading_resources,
+                                shading_cursor,
+                                &mut inner_alpha_stack,
+                                vector_ops,
+                                form_group_obj_ids,
+                                form_cursor,
+                                emitted_form_groups,
+                            );
+                            if transform.is_some() {
+                                inner_stream.push_str("Q\n");
+                            }
+                            let form_res = build_resources_dict(
+                                font_resources,
+                                image_xobject_resources,
+                                &child_forms,
+                                gs_resources,
+                                shading_resources,
+                            );
+                            let inner_bytes = inner_stream.as_bytes();
+                            let mut form_obj = Vec::with_capacity(inner_bytes.len() + 256);
+                            form_obj.extend_from_slice(
+                                format!(
+                                    "<< /Type /XObject /Subtype /Form /FormType 1 /BBox [ 0 0 {} {} ] /Group << /Type /Group /S /Transparency /CS /DeviceRGB /I true /K false >> /Resources {form_res} /Length {} >>\nstream\n",
+                                    fmt_num(bbox_w),
+                                    fmt_num(bbox_h),
+                                    inner_bytes.len()
+                                )
+                                .as_bytes(),
+                            );
+                            form_obj.extend_from_slice(inner_bytes);
+                            form_obj.extend_from_slice(b"endstream");
+                            if let Some(slot) = emitted_form_groups.get_mut(fm_idx) {
+                                *slot = Some((fm_obj_id, form_obj));
+                            }
+                            let ak = alpha_key(invoke_alpha);
+                            if let Some(&gs_idx) = gs_map.get(&(ak, ak)) {
+                                let _ = writeln!(stream, "q /GS{gs_idx} gs /Fm{fm_idx} Do Q");
+                            } else {
+                                let _ = writeln!(stream, "q /Fm{fm_idx} Do Q");
+                            }
+                            direct_forms.push((fm_idx, fm_obj_id));
+                            idx = end_idx + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(item) = slice.get(idx) {
+            render_item(
+                stream,
+                item,
+                origin_x,
+                origin_y_top,
+                fonts,
+                font_map,
+                font_remaps,
+                image_map,
+                gs_map,
+                shading_cursor,
+                alpha_stack,
+                vector_ops,
+            );
+        }
+        idx += 1;
+    }
+    direct_forms
+}
+
 /// Serialize laid-out pages, optional per-page margin-box items, fonts,
 /// raster images, link annotations, metadata, and file attachments into
 /// deterministic PDF 1.7 bytes.
@@ -2030,6 +2250,9 @@ pub fn write_pdf_per_page_full(
     let mut shading_dicts: Vec<String> = Vec::new();
     let mut anchors: BTreeMap<String, (usize, f64, f64)> = BTreeMap::new();
     let mut raw_bookmarks: Vec<(u8, String, usize, f64)> = Vec::new();
+    let mut page_has_transparency: Vec<bool> = vec![false; page_count];
+    let use_transparency_groups = !is_tagged;
+    let mut form_group_count = 0usize;
 
     for i in 0..page_count {
         let pg = geom_at(i);
@@ -2051,7 +2274,7 @@ pub fn write_pdf_per_page_full(
         ];
         for (items, ox, oy, sc) in slices {
             let mut alpha_stack: Vec<f64> = Vec::new();
-            for item in items {
+            for (item_idx, item) in items.iter().enumerate() {
                 let cur_alpha = alpha_stack.last().copied().unwrap_or(1.0);
                 match item {
                     Item::Text {
@@ -2098,6 +2321,9 @@ pub fn write_pdf_per_page_full(
                             if base_alpha < 1.0 - 1e-4 {
                                 let ak = alpha_key(base_alpha);
                                 used_alphas.insert((ak, ak));
+                                if let Some(slot) = page_has_transparency.get_mut(i) {
+                                    *slot = true;
+                                }
                             }
                         } else {
                             for mult in [0.22, 0.42] {
@@ -2105,12 +2331,28 @@ pub fn write_pdf_per_page_full(
                                 if pa < 1.0 - 1e-4 {
                                     let ak = alpha_key(pa);
                                     used_alphas.insert((ak, ak));
+                                    if let Some(slot) = page_has_transparency.get_mut(i) {
+                                        *slot = true;
+                                    }
                                 }
                             }
                         }
                     }
                     Item::Image { image_id, .. } if *image_id < images.len() => {
                         used_images.insert(*image_id);
+                        if images.get(*image_id).is_some_and(|img| {
+                            matches!(
+                                img.encoding,
+                                ImageEncoding::FlateRgb {
+                                    compressed_alpha: Some(_),
+                                    ..
+                                }
+                            )
+                        }) {
+                            if let Some(slot) = page_has_transparency.get_mut(i) {
+                                *slot = true;
+                            }
+                        }
                     }
                     Item::LinearGradient {
                         x,
@@ -2168,6 +2410,9 @@ pub fn write_pdf_per_page_full(
                                     (cur_alpha * fill_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
                                 if eff_fa < 1.0 - 1e-4 {
                                     used_alphas.insert((alpha_key(eff_fa), alpha_key(cur_alpha)));
+                                    if let Some(slot) = page_has_transparency.get_mut(i) {
+                                        *slot = true;
+                                    }
                                 }
                                 if let Some(st) = stroke {
                                     let eff_sa =
@@ -2175,6 +2420,9 @@ pub fn write_pdf_per_page_full(
                                     if eff_sa < 1.0 - 1e-4 {
                                         used_alphas
                                             .insert((alpha_key(cur_alpha), alpha_key(eff_sa)));
+                                        if let Some(slot) = page_has_transparency.get_mut(i) {
+                                            *slot = true;
+                                        }
                                     }
                                 }
                             }
@@ -2192,6 +2440,9 @@ pub fn write_pdf_per_page_full(
                             };
                             if eff_fa < 1.0 - 1e-4 || eff_sa < 1.0 - 1e-4 {
                                 used_alphas.insert((alpha_key(eff_fa), alpha_key(eff_sa)));
+                                if let Some(slot) = page_has_transparency.get_mut(i) {
+                                    *slot = true;
+                                }
                             }
                         }
                     }
@@ -2200,15 +2451,34 @@ pub fn write_pdf_per_page_full(
                             if layer_alpha > 0.001 {
                                 let ak = alpha_key(layer_alpha);
                                 used_alphas.insert((ak, ak));
+                                if let Some(slot) = page_has_transparency.get_mut(i) {
+                                    *slot = true;
+                                }
                             }
                         }
                     }
                     Item::PushState { opacity, .. } => {
+                        let is_isolated_group = use_transparency_groups
+                            && *opacity < 1.0 - 1e-4
+                            && find_matching_pop(items, item_idx).is_some_and(|end_idx| {
+                                has_multiple_paint_items(
+                                    items.get(item_idx + 1..end_idx).unwrap_or(&[]),
+                                )
+                            });
                         let eff = (cur_alpha * opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-                        alpha_stack.push(eff);
                         if eff < 1.0 - 1e-4 {
                             let ak = alpha_key(eff);
                             used_alphas.insert((ak, ak));
+                            if let Some(slot) = page_has_transparency.get_mut(i) {
+                                *slot = true;
+                            }
+                        }
+                        if is_isolated_group {
+                            form_group_count += 1;
+                            // Inside an isolated Transparency Group Form XObject, compositing starts at full opacity.
+                            alpha_stack.push(1.0);
+                        } else {
+                            alpha_stack.push(eff);
                         }
                     }
                     Item::PushClip { .. } | Item::PushPathClip { .. } => {
@@ -2415,6 +2685,13 @@ pub fn write_pdf_per_page_full(
             content_id,
             annot_ids,
         });
+    }
+
+    // Isolated Transparency Group Form XObjects (`/Subtype /Form /Group << /S /Transparency /I true >>`)
+    let mut form_group_obj_ids: Vec<usize> = Vec::with_capacity(form_group_count);
+    for _ in 0..form_group_count {
+        form_group_obj_ids.push(next_id);
+        next_id += 1;
     }
 
     // Sort attachments deterministically by filename for the PDF `/EmbeddedFiles` name tree.
@@ -3177,6 +3454,8 @@ pub fn write_pdf_per_page_full(
     // Pages + content streams
     let mut total_vector_ops = 0usize;
     let mut shading_cursor = 0usize;
+    let mut form_cursor = 0usize;
+    let mut emitted_form_groups: Vec<Option<(usize, Vec<u8>)>> = vec![None; form_group_count];
     let mut struct_text_cursor = 0usize;
     let mut struct_fig_cursor = 0usize;
     let mut struct_link_cursor = 0usize;
@@ -3224,6 +3503,17 @@ pub fn write_pdf_per_page_full(
         let media_box = format!("[0 0 {} {}]", fmt_num(pg.width_pt), fmt_num(pg.height_pt));
         let mut stream = String::with_capacity(1024);
         let mut next_mcid = 0usize;
+        let mut page_direct_forms: Vec<(usize, usize)> = Vec::new();
+        let bbox_w = if has_scale && eff_scale < 1.0 {
+            (pg.width_pt / eff_scale).max(pg.width_pt)
+        } else {
+            pg.width_pt
+        };
+        let bbox_h = if has_scale && eff_scale < 1.0 {
+            (pg.height_pt / eff_scale).max(pg.height_pt)
+        } else {
+            pg.height_pt
+        };
         if let Some(items) = pages.get(i) {
             if has_scale {
                 let _ = writeln!(
@@ -3236,94 +3526,88 @@ pub fn write_pdf_per_page_full(
                 );
             }
             let mut alpha_stack = Vec::new();
-            for (item_idx, item) in items.iter().enumerate() {
-                if let Some(ref mut st) = struct_state {
-                    match item {
-                        Item::Text { y, text, size, .. } if !text.is_empty() && *size > 0.0 => {
-                            let eidx = if let Some((pos, idx)) =
-                                find_text_match(st, struct_text_cursor, text)
-                            {
-                                struct_text_cursor = pos;
-                                idx
-                            } else {
-                                // Generated prefix/list-marker text (e.g. `REQ-01:` or `1.`):
-                                // look ahead to the next text run on the same baseline so markers
-                                // bind cleanly to their owning `/LI` or `/P` element.
-                                let next_same_line = items
-                                    .get(item_idx + 1..)
-                                    .unwrap_or(&[])
-                                    .iter()
-                                    .take(4)
-                                    .find_map(|nxt| match nxt {
-                                        Item::Text {
-                                            y: ny,
-                                            text: nt,
-                                            size: ns,
-                                            ..
-                                        } if !nt.is_empty()
-                                            && *ns > 0.0
-                                            && (ny - y).abs() < 2.5 =>
-                                        {
-                                            find_text_match(st, struct_text_cursor, nt)
-                                        }
-                                        _ => None,
-                                    });
-                                if let Some((pos, idx)) = next_same_line {
+            if struct_state.is_none() {
+                let forms = render_slice_with_groups(
+                    items,
+                    &mut stream,
+                    origin_x,
+                    origin_y_top,
+                    bbox_w,
+                    bbox_h,
+                    fonts,
+                    &font_map,
+                    &font_remaps,
+                    &image_map,
+                    &gs_map,
+                    &font_resources,
+                    &xobject_resources,
+                    &gs_resources,
+                    &shading_resources,
+                    &mut shading_cursor,
+                    &mut alpha_stack,
+                    &mut total_vector_ops,
+                    &form_group_obj_ids,
+                    &mut form_cursor,
+                    &mut emitted_form_groups,
+                );
+                page_direct_forms.extend(forms);
+            } else {
+                for (item_idx, item) in items.iter().enumerate() {
+                    if let Some(ref mut st) = struct_state {
+                        match item {
+                            Item::Text { y, text, size, .. } if !text.is_empty() && *size > 0.0 => {
+                                let eidx = if let Some((pos, idx)) =
+                                    find_text_match(st, struct_text_cursor, text)
+                                {
                                     struct_text_cursor = pos;
                                     idx
                                 } else {
-                                    st.text_leaf_indices
-                                        .get(struct_text_cursor)
-                                        .copied()
-                                        .unwrap_or(0)
-                                }
-                            };
-                            let (role_name, elem_obj_id) = st
-                                .elems
-                                .get(eidx)
-                                .map(|el| (el.role.clone(), el.obj_id))
-                                .unwrap_or_else(|| ("P".to_string(), st.root_id));
-                            let mcid = next_mcid;
-                            next_mcid += 1;
-                            if let Some(el) = st.elems.get_mut(eidx) {
-                                el.mcids.push((i, mcid));
-                            }
-                            if let Some(owners) = st.page_mcid_owners.get_mut(i) {
-                                owners.push(elem_obj_id);
-                            }
-                            let _ = writeln!(stream, "/{role_name} << /MCID {mcid} >> BDC");
-                            render_item(
-                                &mut stream,
-                                item,
-                                origin_x,
-                                origin_y_top,
-                                fonts,
-                                &font_map,
-                                &font_remaps,
-                                &image_map,
-                                &gs_map,
-                                &mut shading_cursor,
-                                &mut alpha_stack,
-                                &mut total_vector_ops,
-                            );
-                            stream.push_str("EMC\n");
-                        }
-                        Item::Image { w, h, image_id, .. }
-                            if *w > 0.0 && *h > 0.0 && image_map.contains_key(image_id) =>
-                        {
-                            if let Some(&fidx) = st.figure_indices.get(struct_fig_cursor) {
-                                struct_fig_cursor += 1;
-                                let elem_obj_id =
-                                    st.elems.get(fidx).map_or(st.root_id, |el| el.obj_id);
+                                    // Generated prefix/list-marker text (e.g. `REQ-01:` or `1.`):
+                                    // look ahead to the next text run on the same baseline so markers
+                                    // bind cleanly to their owning `/LI` or `/P` element.
+                                    let next_same_line = items
+                                        .get(item_idx + 1..)
+                                        .unwrap_or(&[])
+                                        .iter()
+                                        .take(4)
+                                        .find_map(|nxt| match nxt {
+                                            Item::Text {
+                                                y: ny,
+                                                text: nt,
+                                                size: ns,
+                                                ..
+                                            } if !nt.is_empty()
+                                                && *ns > 0.0
+                                                && (ny - y).abs() < 2.5 =>
+                                            {
+                                                find_text_match(st, struct_text_cursor, nt)
+                                            }
+                                            _ => None,
+                                        });
+                                    if let Some((pos, idx)) = next_same_line {
+                                        struct_text_cursor = pos;
+                                        idx
+                                    } else {
+                                        st.text_leaf_indices
+                                            .get(struct_text_cursor)
+                                            .copied()
+                                            .unwrap_or(0)
+                                    }
+                                };
+                                let (role_name, elem_obj_id) = st
+                                    .elems
+                                    .get(eidx)
+                                    .map(|el| (el.role.clone(), el.obj_id))
+                                    .unwrap_or_else(|| ("P".to_string(), st.root_id));
                                 let mcid = next_mcid;
                                 next_mcid += 1;
-                                if let Some(el) = st.elems.get_mut(fidx) {
+                                if let Some(el) = st.elems.get_mut(eidx) {
                                     el.mcids.push((i, mcid));
                                 }
                                 if let Some(owners) = st.page_mcid_owners.get_mut(i) {
                                     owners.push(elem_obj_id);
                                 }
-                                let _ = writeln!(stream, "/Figure << /MCID {mcid} >> BDC");
+                                let _ = writeln!(stream, "/{role_name} << /MCID {mcid} >> BDC");
                                 render_item(
                                     &mut stream,
                                     item,
@@ -3339,7 +3623,67 @@ pub fn write_pdf_per_page_full(
                                     &mut total_vector_ops,
                                 );
                                 stream.push_str("EMC\n");
-                            } else {
+                            }
+                            Item::Image { w, h, image_id, .. }
+                                if *w > 0.0 && *h > 0.0 && image_map.contains_key(image_id) =>
+                            {
+                                if let Some(&fidx) = st.figure_indices.get(struct_fig_cursor) {
+                                    struct_fig_cursor += 1;
+                                    let elem_obj_id =
+                                        st.elems.get(fidx).map_or(st.root_id, |el| el.obj_id);
+                                    let mcid = next_mcid;
+                                    next_mcid += 1;
+                                    if let Some(el) = st.elems.get_mut(fidx) {
+                                        el.mcids.push((i, mcid));
+                                    }
+                                    if let Some(owners) = st.page_mcid_owners.get_mut(i) {
+                                        owners.push(elem_obj_id);
+                                    }
+                                    let _ = writeln!(stream, "/Figure << /MCID {mcid} >> BDC");
+                                    render_item(
+                                        &mut stream,
+                                        item,
+                                        origin_x,
+                                        origin_y_top,
+                                        fonts,
+                                        &font_map,
+                                        &font_remaps,
+                                        &image_map,
+                                        &gs_map,
+                                        &mut shading_cursor,
+                                        &mut alpha_stack,
+                                        &mut total_vector_ops,
+                                    );
+                                    stream.push_str("EMC\n");
+                                } else {
+                                    stream.push_str("/Artifact BMC\n");
+                                    render_item(
+                                        &mut stream,
+                                        item,
+                                        origin_x,
+                                        origin_y_top,
+                                        fonts,
+                                        &font_map,
+                                        &font_remaps,
+                                        &image_map,
+                                        &gs_map,
+                                        &mut shading_cursor,
+                                        &mut alpha_stack,
+                                        &mut total_vector_ops,
+                                    );
+                                    stream.push_str("EMC\n");
+                                }
+                            }
+                            Item::Rect { .. }
+                            | Item::RoundRect { .. }
+                            | Item::RoundStroke { .. }
+                            | Item::LinearGradient { .. }
+                            | Item::RadialGradient { .. }
+                            | Item::BoxShadow { .. }
+                            | Item::Line { .. }
+                            | Item::Circle { .. }
+                            | Item::Path { .. }
+                            | Item::TextShadow { .. } => {
                                 stream.push_str("/Artifact BMC\n");
                                 render_item(
                                     &mut stream,
@@ -3357,66 +3701,24 @@ pub fn write_pdf_per_page_full(
                                 );
                                 stream.push_str("EMC\n");
                             }
-                        }
-                        Item::Rect { .. }
-                        | Item::RoundRect { .. }
-                        | Item::RoundStroke { .. }
-                        | Item::LinearGradient { .. }
-                        | Item::RadialGradient { .. }
-                        | Item::BoxShadow { .. }
-                        | Item::Line { .. }
-                        | Item::Circle { .. }
-                        | Item::Path { .. }
-                        | Item::TextShadow { .. } => {
-                            stream.push_str("/Artifact BMC\n");
-                            render_item(
-                                &mut stream,
-                                item,
-                                origin_x,
-                                origin_y_top,
-                                fonts,
-                                &font_map,
-                                &font_remaps,
-                                &image_map,
-                                &gs_map,
-                                &mut shading_cursor,
-                                &mut alpha_stack,
-                                &mut total_vector_ops,
-                            );
-                            stream.push_str("EMC\n");
-                        }
-                        _ => {
-                            render_item(
-                                &mut stream,
-                                item,
-                                origin_x,
-                                origin_y_top,
-                                fonts,
-                                &font_map,
-                                &font_remaps,
-                                &image_map,
-                                &gs_map,
-                                &mut shading_cursor,
-                                &mut alpha_stack,
-                                &mut total_vector_ops,
-                            );
+                            _ => {
+                                render_item(
+                                    &mut stream,
+                                    item,
+                                    origin_x,
+                                    origin_y_top,
+                                    fonts,
+                                    &font_map,
+                                    &font_remaps,
+                                    &image_map,
+                                    &gs_map,
+                                    &mut shading_cursor,
+                                    &mut alpha_stack,
+                                    &mut total_vector_ops,
+                                );
+                            }
                         }
                     }
-                } else {
-                    render_item(
-                        &mut stream,
-                        item,
-                        origin_x,
-                        origin_y_top,
-                        fonts,
-                        &font_map,
-                        &font_remaps,
-                        &image_map,
-                        &gs_map,
-                        &mut shading_cursor,
-                        &mut alpha_stack,
-                        &mut total_vector_ops,
-                    );
                 }
             }
             if has_scale {
@@ -3425,9 +3727,34 @@ pub fn write_pdf_per_page_full(
         }
         if let Some(mitems) = margin_items.get(i) {
             let mut alpha_stack = Vec::new();
-            for item in mitems {
-                let wrap_pagination = struct_state.is_some()
-                    && !matches!(
+            if struct_state.is_none() {
+                let forms = render_slice_with_groups(
+                    mitems,
+                    &mut stream,
+                    0.0,
+                    pg.height_pt,
+                    pg.width_pt,
+                    pg.height_pt,
+                    fonts,
+                    &font_map,
+                    &font_remaps,
+                    &image_map,
+                    &gs_map,
+                    &font_resources,
+                    &xobject_resources,
+                    &gs_resources,
+                    &shading_resources,
+                    &mut shading_cursor,
+                    &mut alpha_stack,
+                    &mut total_vector_ops,
+                    &form_group_obj_ids,
+                    &mut form_cursor,
+                    &mut emitted_form_groups,
+                );
+                page_direct_forms.extend(forms);
+            } else {
+                for item in mitems {
+                    let wrap_pagination = !matches!(
                         item,
                         Item::PushState { .. }
                             | Item::PushClip { .. }
@@ -3440,25 +3767,26 @@ pub fn write_pdf_per_page_full(
                             | Item::PushGrayscale(_)
                             | Item::PopGrayscale
                     );
-                if wrap_pagination {
-                    stream.push_str("/Artifact << /Type /Pagination >> BDC\n");
-                }
-                render_item(
-                    &mut stream,
-                    item,
-                    0.0,
-                    pg.height_pt,
-                    fonts,
-                    &font_map,
-                    &font_remaps,
-                    &image_map,
-                    &gs_map,
-                    &mut shading_cursor,
-                    &mut alpha_stack,
-                    &mut total_vector_ops,
-                );
-                if wrap_pagination {
-                    stream.push_str("EMC\n");
+                    if wrap_pagination {
+                        stream.push_str("/Artifact << /Type /Pagination >> BDC\n");
+                    }
+                    render_item(
+                        &mut stream,
+                        item,
+                        0.0,
+                        pg.height_pt,
+                        fonts,
+                        &font_map,
+                        &font_remaps,
+                        &image_map,
+                        &gs_map,
+                        &mut shading_cursor,
+                        &mut alpha_stack,
+                        &mut total_vector_ops,
+                    );
+                    if wrap_pagination {
+                        stream.push_str("EMC\n");
+                    }
                 }
             }
         }
@@ -3483,8 +3811,26 @@ pub fn write_pdf_per_page_full(
             String::new()
         };
 
+        let group_entry = if page_has_transparency.get(i).copied().unwrap_or(false) {
+            " /Group << /Type /Group /S /Transparency /CS /DeviceRGB >>"
+        } else {
+            ""
+        };
+
+        let page_resources = if page_direct_forms.is_empty() {
+            resources_dict.clone()
+        } else {
+            build_resources_dict(
+                &font_resources,
+                &xobject_resources,
+                &page_direct_forms,
+                &gs_resources,
+                &shading_resources,
+            )
+        };
+
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources_dict}{annots_entry}{struct_page_entry} /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {page_resources}{group_entry}{annots_entry}{struct_page_entry} /Contents {} 0 R >>",
             po.content_id
         );
         write_obj(po.page_id, page_dict.as_bytes());
@@ -3572,6 +3918,18 @@ pub fn write_pdf_per_page_full(
                 };
                 write_obj(*aid, annot.as_bytes());
             }
+        }
+    }
+
+    // Emit isolated Transparency Group Form XObjects in exact ascending object ID order.
+    for (fm_idx, &oid) in form_group_obj_ids.iter().enumerate() {
+        if let Some(Some((_, bytes))) = emitted_form_groups.get(fm_idx) {
+            write_obj(oid, bytes);
+        } else {
+            write_obj(
+                oid,
+                b"<< /Type /XObject /Subtype /Form /FormType 1 /BBox [ 0 0 1 1 ] /Resources << >> /Length 0 >>\nstream\n\nendstream",
+            );
         }
     }
 

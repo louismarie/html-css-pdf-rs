@@ -1600,6 +1600,7 @@ fn is_supported_property(prop: &str) -> bool {
             | "table-layout"
             | "caption-side"
             | "object-fit"
+            | "object-position"
             | "accent-color"
             | "counter-reset"
             | "counter-increment"

@@ -1,0 +1,28 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "pdfa3": true,
+  "pdfua": true,
+  "seal": true,
+  "seal_signer": "Qualified Person — Helios BioMed AG",
+  "seal_reason": "EU GMP Annex 16 Batch Release Certification",
+  "expected_pdfinfo_snippets": [
+    "Tagged:          yes"
+  ],
+  "expected_pdf_strings": [
+    "/StructTreeRoot",
+    "pdfuaid:part>1<",
+    "pdfaid:part>3<",
+    "/ByteRange"
+  ],
+  "expected_text_snippets": [
+    "EU GMP Annex 16 — Batch Release Certificate",
+    "LOT-HB26-0914",
+    "HPLC Assay Purity",
+    "Qualified Person Certification"
+  ],
+  "html": "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\">\n<title>EU GMP Annex 16 — Batch Release Certificate</title>\n<style>\n@page { size: A4 portrait; margin: 16mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; line-height: 1.45; color: #0f172a; margin: 0; }\nh1 { font-size: 15pt; color: #0f172a; margin: 0 0 6pt 0; }\nh2 { font-size: 11.5pt; color: #1e3a8a; margin: 11pt 0 5pt 0; border-bottom: 0.75pt solid #cbd5e1; padding-bottom: 2.5pt; }\nh3 { font-size: 9.8pt; color: #0f766e; margin: 8pt 0 3.5pt 0; }\np { margin: 0 0 6pt 0; }\na { color: #1d4ed8; text-decoration: underline; }\ntable { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.3pt; }\nth, td { border: 0.75pt solid #cbd5e1; padding: 4.5pt 6pt; text-align: left; vertical-align: top; }\nthead th { background: #1e293b; color: #ffffff; font-weight: bold; }\n.num { text-align: right; }\n.zebra { background: #f8fafc; }\n.sub { background: #e2e8f0; font-weight: bold; }\n.tot { background: #0f172a; color: #ffffff; font-weight: bold; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 15pt; border-radius: 5pt; margin-bottom: 10pt; }\n.banner h1 { color: #ffffff; margin: 0 0 3pt 0; }\n.banner .meta { color: #cbd5e1; font-size: 8.2pt; margin: 0; }\n.card { border: 0.75pt solid #cbd5e1; background: #f8fafc; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; }\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; margin-bottom: 8pt; }\n.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.grid4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8pt; margin-bottom: 8pt; }\n.kpi { border: 0.75pt solid #cbd5e1; border-radius: 4pt; background: #ffffff; padding: 8pt 10pt; }\n.kpi .lbl { font-size: 7.5pt; text-transform: uppercase; color: #64748b; }\n.kpi .val { font-size: 13pt; font-weight: bold; color: #1e3a8a; margin-top: 2pt; }\n.badge { display: inline-block; padding: 1.5pt 6pt; border-radius: 3pt; font-size: 7.5pt; font-weight: bold; }\n.ok { background: #dcfce7; color: #166534; }\n.warn { background: #fef3c7; color: #92400e; }\n.err { background: #fee2e2; color: #991b1b; }\n.info { background: #dbeafe; color: #1e40af; }\n.mono { font-family: \"Liberation Mono\", \"DejaVu Sans Mono\", monospace; font-size: 7.8pt; }\n.pb { page-break-before: always; }\n\n</style></head><body>\n\n<div class=\"banner\"><h1>EU GMP Annex 16 — Batch Release Certificate</h1><p class=\"meta\">Batch: LOT-HB26-0914 · Manufacturing Site: Basel GMP Facility · PDF/A-3b + PDF/UA-1 + Sealed</p></div>\n<h2>1. Analytical Release Testing</h2>\n<table>\n  <thead><tr><th scope=\"col\">Test Parameter</th><th scope=\"col\">Method</th><th scope=\"col\">Specification</th><th scope=\"col\">Result</th><th scope=\"col\">Status</th></tr></thead>\n  <tbody>\n    <tr><td>HPLC Assay Purity</td><td>Ph. Eur. 2.2.29</td><td>98.0% – 102.0%</td><td>99.7%</td><td><span class=\"badge ok\">PASS</span></td></tr>\n    <tr class=\"zebra\"><td>Bacterial Endotoxins</td><td>Ph. Eur. 2.6.14</td><td>&lt; 0.25 EU/mL</td><td>&lt; 0.05 EU/mL</td><td><span class=\"badge ok\">PASS</span></td></tr>\n    <tr><td>Sterility (14-Day)</td><td>Ph. Eur. 2.6.1</td><td>No growth</td><td>Sterile</td><td><span class=\"badge ok\">PASS</span></td></tr>\n  </tbody>\n</table>\n<figure style=\"margin:8pt 0; padding:8pt; border:0.75pt solid #cbd5e1; border-radius:4pt; background:#ffffff;\">\n  <svg width=\"340\" height=\"58\" viewBox=\"0 0 340 58\" role=\"img\" aria-label=\"Accelerated stability assay profile remaining above 99.4 percent purity\" xmlns=\"http://www.w3.org/2000/svg\">\n    <line x1=\"20\" y1=\"46\" x2=\"320\" y2=\"46\" stroke=\"#94a3b8\" stroke-width=\"1\"/>\n    <polyline points=\"28,16 100,17 172,18 244,19 312,20\" fill=\"none\" stroke=\"#0f766e\" stroke-width=\"2.5\"/>\n    <circle cx=\"28\" cy=\"16\" r=\"3.5\" fill=\"#0f766e\"/><circle cx=\"172\" cy=\"18\" r=\"3.5\" fill=\"#0f766e\"/><circle cx=\"312\" cy=\"20\" r=\"3.5\" fill=\"#0f766e\"/>\n    <text x=\"170\" y=\"38\" font-size=\"8.5\" text-anchor=\"middle\" fill=\"#334155\">24-Month Stability Assay: 99.7% → 99.4% (Spec ≥ 98.0%)</text>\n  </svg>\n  <figcaption style=\"font-size:8pt;color:#475569;margin-top:4pt;\">Figure 1: Accelerated stability purity profile for Batch LOT-HB26-0914.</figcaption>\n</figure>\n<h2>2. Qualified Person Certification</h2>\n<p>I hereby certify that all manufacturing stages of Batch LOT-HB26-0914 were carried out in full compliance with EU GMP guidelines and the Marketing Authorization.</p>\n\n</body></html>"
+}

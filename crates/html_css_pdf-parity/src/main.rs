@@ -14,8 +14,8 @@ use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
     extract_embedded_file, inspect_navigation, inspect_pdf, render_html_to_pdf,
     render_html_to_pdf_with_cache, validate_facturx_pdf, validate_pdfa3, validate_pdfua,
-    verify_pdf_seal, Attachment, FacturXConfig, FacturXProfile, FontCache, PdfEncryption,
-    PdfSealOptions, RenderOptions,
+    verify_pdf_seal, Attachment, BatesOptions, BatesPosition, FacturXConfig, FacturXProfile,
+    FontCache, PdfEncryption, PdfSealOptions, PdfStampOptions, RenderOptions, WatermarkOptions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +149,24 @@ struct Fixture {
     /// Optional decoded `/Outlines` bookmark titles verified via structural `inspect_navigation`.
     #[serde(default)]
     expected_outline_titles: Vec<String>,
+    /// Optional rotated diagonal watermark text stamped onto the PDF via `stamp.rs`.
+    #[serde(default)]
+    watermark: Option<String>,
+    #[serde(default)]
+    watermark_angle: Option<f64>,
+    #[serde(default)]
+    watermark_opacity: Option<f64>,
+    #[serde(default)]
+    watermark_color: Option<String>,
+    /// Optional sequential legal Bates numbering prefix (e.g. `"EXH-"`).
+    #[serde(default)]
+    bates_prefix: Option<String>,
+    #[serde(default)]
+    bates_start: Option<u64>,
+    #[serde(default)]
+    bates_digits: Option<usize>,
+    #[serde(default)]
+    bates_position: Option<String>,
 }
 
 fn default_pages() -> usize {
@@ -638,6 +656,48 @@ fn eval_fixture(
     } else {
         None
     };
+    let stamp_opts = {
+        let wm = fixture
+            .watermark
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|text| WatermarkOptions {
+                text: text.clone(),
+                angle_deg: fixture.watermark_angle.unwrap_or(45.0),
+                opacity: fixture.watermark_opacity.unwrap_or(0.15),
+                color: fixture
+                    .watermark_color
+                    .clone()
+                    .unwrap_or_else(|| "#dc2626".to_string()),
+                font_size_pt: None,
+                underlay: false,
+            });
+        let bates = if fixture.bates_prefix.is_some() || fixture.bates_start.is_some() {
+            let pos = fixture
+                .bates_position
+                .as_deref()
+                .and_then(BatesPosition::parse)
+                .unwrap_or(BatesPosition::BottomRight);
+            Some(BatesOptions {
+                prefix: fixture.bates_prefix.clone().unwrap_or_default(),
+                start: fixture.bates_start.unwrap_or(1),
+                digits: fixture.bates_digits.unwrap_or(6),
+                position: pos,
+                ..BatesOptions::default()
+            })
+        } else {
+            None
+        };
+        if wm.is_some() || bates.is_some() {
+            Some(PdfStampOptions {
+                watermark: wm,
+                bates,
+                pages: None,
+            })
+        } else {
+            None
+        }
+    };
     let mut opts = RenderOptions {
         pdfa3: fixture.pdfa3 || facturx.is_some(),
         interactive_forms: fixture.interactive_forms,
@@ -645,6 +705,7 @@ fn eval_fixture(
         facturx,
         pdfua: fixture.pdfua,
         seal: seal_opts,
+        stamp: stamp_opts,
         ..RenderOptions::default()
     };
     for att in &fixture.attachments {

@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use html_css_pdf_core::{
     apply_gotenberg_markdown_template, encrypt_pdf_document, markdown_to_html,
-    merge_pdfs_with_encryption, render_html_to_pdf_with_cache, split_pdf_with_encryption,
-    wrap_markdown_html_document, FacturXConfig, FacturXProfile, FileAccess, FontCache,
-    PdfEncryption, PdfSealOptions, RenderOptions,
+    merge_and_stamp_pdfs, merge_pdfs_with_encryption, render_html_to_pdf_with_cache,
+    split_pdf_with_encryption, wrap_markdown_html_document, BatesOptions, BatesPosition,
+    FacturXConfig, FacturXProfile, FileAccess, FontCache, PdfEncryption, PdfSealOptions,
+    PdfStampOptions, RenderOptions, WatermarkOptions,
 };
 
 /// Maximum accepted HTTP request body size (64 MiB).
@@ -327,6 +328,7 @@ fn handle_connection(mut stream: TcpStream, cache: &FontCache) -> io::Result<()>
         ("POST", "/forms/pdfengines/merge") => handle_gotenberg_merge(&mut stream, &req),
         ("POST", "/forms/pdfengines/split") => handle_gotenberg_split(&mut stream, &req),
         ("POST", "/forms/pdfengines/encrypt") => handle_gotenberg_encrypt(&mut stream, &req),
+        ("POST", "/forms/pdfengines/stamp") => handle_gotenberg_stamp(&mut stream, &req, cache),
         _ => write_json_error(&mut stream, "404 Not Found", "route not found"),
     }
 }
@@ -775,6 +777,217 @@ fn handle_gotenberg_encrypt(stream: &mut TcpStream, req: &HttpRequest) -> io::Re
                     (
                         "Content-Disposition",
                         "inline; filename=\"encrypted.pdf\"".to_string(),
+                    ),
+                    ("X-Render-Time-Ms", ms),
+                    ("X-Page-Count", art.page_count.to_string()),
+                ],
+                &art.bytes,
+            )
+        }
+        Err(e) => write_json_error(stream, "400 Bad Request", &e.to_string()),
+    }
+}
+
+fn handle_gotenberg_stamp(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    cache: &FontCache,
+) -> io::Result<()> {
+    let ct = req
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let Some(boundary) = extract_boundary(ct) else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "expected multipart/form-data Content-Type with boundary",
+        );
+    };
+
+    let parts = match parse_multipart(&req.body, &boundary) {
+        Ok(p) => p,
+        Err(msg) => return write_json_error(stream, "400 Bad Request", msg),
+    };
+
+    let mut pdf_parts: Vec<(String, usize, Vec<u8>)> = Vec::new();
+    let mut watermark_text: Option<String> = None;
+    let mut angle_deg: f64 = 45.0;
+    let mut opacity: f64 = 0.15;
+    let mut color = "#dc2626".to_string();
+    let mut watermark_size: Option<f64> = None;
+    let mut underlay = false;
+
+    let mut bates_prefix: Option<String> = None;
+    let mut bates_suffix = String::new();
+    let mut bates_start: Option<u64> = None;
+    let mut bates_digits: usize = 6;
+    let mut bates_position = BatesPosition::BottomRight;
+    let mut bates_size: f64 = 9.5;
+    let mut bates_margin: f64 = 18.0;
+    let mut bates_color = "#111827".to_string();
+    let mut bates_opacity: f64 = 1.0;
+    let mut pages: Option<String> = None;
+
+    for (idx, part) in parts.into_iter().enumerate() {
+        let is_file_part = part.filename.is_some() || part.name == "files";
+        if is_file_part {
+            if !part.body.is_empty() {
+                let sort_key = part
+                    .filename
+                    .as_deref()
+                    .and_then(sanitize_asset_filename)
+                    .unwrap_or_else(|| format!("file_{idx:04}.pdf"));
+                pdf_parts.push((sort_key, idx, part.body));
+            }
+            continue;
+        }
+        let val = String::from_utf8_lossy(&part.body).trim().to_string();
+        match part.name.as_str() {
+            "watermark" | "watermarkText" if !val.is_empty() => watermark_text = Some(val),
+            "angle" | "watermarkAngle" => {
+                if let Ok(a) = val.parse::<f64>() {
+                    if a.is_finite() {
+                        angle_deg = a;
+                    }
+                }
+            }
+            "opacity" | "watermarkOpacity" => {
+                if let Ok(o) = val.parse::<f64>() {
+                    if o.is_finite() {
+                        opacity = o.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "color" | "watermarkColor" if !val.is_empty() => color = val,
+            "watermarkSize" | "fontSize" => {
+                if let Ok(sz) = val.parse::<f64>() {
+                    if sz.is_finite() && sz > 0.5 {
+                        watermark_size = Some(sz);
+                    }
+                }
+            }
+            "underlay" => underlay = parse_gotenberg_bool(&val),
+            "batesPrefix" | "bates_prefix" => bates_prefix = Some(val),
+            "batesSuffix" | "bates_suffix" => bates_suffix = val,
+            "batesStart" | "bates_start" => match val.parse::<u64>() {
+                Ok(n) => bates_start = Some(n),
+                Err(_) => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "batesStart must be a non-negative integer",
+                    );
+                }
+            },
+            "batesDigits" | "bates_digits" => match val.parse::<usize>() {
+                Ok(d) if (1..=16).contains(&d) => bates_digits = d,
+                _ => {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "batesDigits must be an integer between 1 and 16",
+                    );
+                }
+            },
+            "position" | "batesPosition" | "bates_position" if !val.is_empty() => {
+                let Some(pos) = BatesPosition::parse(&val) else {
+                    return write_json_error(
+                        stream,
+                        "400 Bad Request",
+                        "invalid position (expected bottom-right, bottom-left, bottom-center, top-right, top-left, or top-center)",
+                    );
+                };
+                bates_position = pos;
+            }
+            "batesSize" | "bates_size" => {
+                if let Ok(sz) = val.parse::<f64>() {
+                    if sz.is_finite() && sz > 0.5 {
+                        bates_size = sz;
+                    }
+                }
+            }
+            "batesMargin" | "bates_margin" => {
+                if let Ok(m) = val.parse::<f64>() {
+                    if m.is_finite() && m >= 0.0 {
+                        bates_margin = m;
+                    }
+                }
+            }
+            "batesColor" | "bates_color" if !val.is_empty() => bates_color = val,
+            "batesOpacity" | "bates_opacity" => {
+                if let Ok(o) = val.parse::<f64>() {
+                    if o.is_finite() {
+                        bates_opacity = o.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "pages" if !val.is_empty() => pages = Some(val),
+            _ => {}
+        }
+    }
+
+    if pdf_parts.is_empty() {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "multipart payload missing PDF file(s) to stamp",
+        );
+    }
+
+    let wm_opt = watermark_text.map(|text| WatermarkOptions {
+        text,
+        angle_deg,
+        opacity,
+        color,
+        font_size_pt: watermark_size,
+        underlay,
+    });
+    let enable_bates = bates_prefix.is_some() || !bates_suffix.is_empty() || bates_start.is_some();
+    let bates_opt = if enable_bates {
+        Some(BatesOptions {
+            prefix: bates_prefix.unwrap_or_default(),
+            suffix: bates_suffix,
+            start: bates_start.unwrap_or(1),
+            digits: bates_digits,
+            position: bates_position,
+            font_size_pt: bates_size,
+            margin_pt: bates_margin,
+            color: bates_color,
+            opacity: bates_opacity,
+        })
+    } else {
+        None
+    };
+    let stamp_opts = PdfStampOptions {
+        watermark: wm_opt,
+        bates: bates_opt,
+        pages,
+    };
+    if stamp_opts.is_empty() {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "stamp requires at least watermark or batesPrefix/batesStart",
+        );
+    }
+
+    pdf_parts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let slices: Vec<&[u8]> = pdf_parts.iter().map(|p| p.2.as_slice()).collect();
+
+    let t0 = Instant::now();
+    match merge_and_stamp_pdfs(&slices, &stamp_opts, Some(cache)) {
+        Ok(art) => {
+            let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
+            write_response(
+                stream,
+                "200 OK",
+                "application/pdf",
+                &[
+                    (
+                        "Content-Disposition",
+                        "inline; filename=\"stamped.pdf\"".to_string(),
                     ),
                     ("X-Render-Time-Ms", ms),
                     ("X-Page-Count", art.page_count.to_string()),
@@ -1839,6 +2052,144 @@ mod tests {
             let _ = std::fs::remove_file(&tmp_split);
             let _ = std::fs::remove_file(&tmp_enc);
             let _ = std::fs::remove_file(&tmp_md);
+        }
+
+        handle.stop();
+    }
+
+    #[test]
+    fn gotenberg_stamp_watermark_and_bates_bundle_verified_by_poppler() {
+        let cache = Arc::new(FontCache::new());
+        let handle = start_server("127.0.0.1:0", cache).expect("bind");
+        let addr = handle.local_addr();
+
+        let doc_a = html_css_pdf_core::render_html_to_pdf(
+            "<!doctype html><html><body><h1>Discovery Part A</h1><p>Contract Clause 1</p><div style='page-break-before:always'><h2>Clause 2</h2><p>Schedule Page 2</p></div></body></html>",
+            &RenderOptions::default(),
+        )
+        .expect("render doc_a");
+        let doc_b = html_css_pdf_core::render_html_to_pdf(
+            "<!doctype html><html><body><h1>Discovery Part B</h1><p>Ledger Page 3</p><div style='page-break-before:always'><p>Audit Page 4</p></div><div style='page-break-before:always'><p>Sign-Off Page 5</p></div></body></html>",
+            &RenderOptions::default(),
+        )
+        .expect("render doc_b");
+
+        let boundary = "----StampBoundaryP16";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"01_part_a.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&doc_a.bytes);
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"02_part_b.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&doc_b.bytes);
+        for (k, v) in [
+            ("watermark", "CONFIDENTIAL"),
+            ("angle", "45"),
+            ("opacity", "0.15"),
+            ("color", "#dc2626"),
+            ("batesPrefix", "EXH-"),
+            ("batesStart", "1"),
+            ("batesDigits", "6"),
+            ("position", "bottom-right"),
+        ] {
+            body.extend_from_slice(
+                format!(
+                    "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let mut req = format!(
+            "POST /forms/pdfengines/stamp HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&body);
+
+        let (st, head, stamped_pdf) = send_raw_http(addr, &req);
+        assert_eq!(st, 200, "stamp endpoint failed: {head}");
+        assert!(head.contains("X-Page-Count: 5"));
+        let info = inspect_pdf(&stamped_pdf).expect("inspect stamped");
+        assert_eq!(info.page_count, 5);
+        assert!(info.extgstate_count >= 1);
+        let lossy = String::from_utf8_lossy(&stamped_pdf);
+        assert!(lossy.contains("/Type /ExtGState"));
+        assert!(lossy.contains("/ca 0.15"));
+        assert!(lossy.contains("/CA 0.15"));
+
+        // Invalid request missing watermark & bates must return 400.
+        let mut bad_body = Vec::new();
+        bad_body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        bad_body.extend_from_slice(&doc_a.bytes);
+        bad_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut bad_req = format!(
+            "POST /forms/pdfengines/stamp HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bad_body.len()
+        )
+        .into_bytes();
+        bad_req.extend_from_slice(&bad_body);
+        let (bad_st, _, _) = send_raw_http(addr, &bad_req);
+        assert_eq!(bad_st, 400);
+
+        // Live Poppler zero-stderr & pdftotext verification of EXH-000001..EXH-000005.
+        if std::process::Command::new("which")
+            .arg("pdftotext")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let pid = std::process::id();
+            let tmp_pdf = std::env::temp_dir().join(format!("hcp-stamp-{pid}.pdf"));
+            std::fs::write(&tmp_pdf, &stamped_pdf).expect("write stamped");
+
+            let out_info = std::process::Command::new("pdfinfo")
+                .arg(&tmp_pdf)
+                .output()
+                .expect("pdfinfo stamped");
+            assert!(out_info.status.success());
+            assert!(
+                out_info.stderr.is_empty(),
+                "pdfinfo stderr: {}",
+                String::from_utf8_lossy(&out_info.stderr)
+            );
+
+            let out_txt = std::process::Command::new("pdftotext")
+                .arg(&tmp_pdf)
+                .arg("-")
+                .output()
+                .expect("pdftotext stamped");
+            assert!(out_txt.status.success());
+            assert!(
+                out_txt.stderr.is_empty(),
+                "pdftotext stderr: {}",
+                String::from_utf8_lossy(&out_txt.stderr)
+            );
+            let txt = String::from_utf8_lossy(&out_txt.stdout);
+            for n in 1..=5 {
+                let bates = format!("EXH-{n:06}");
+                assert!(
+                    txt.contains(&bates),
+                    "pdftotext missing Bates {bates} in:\n{txt}"
+                );
+            }
+            assert!(txt.contains("Discovery Part A"));
+            assert!(txt.contains("Sign-Off Page 5"));
+
+            let _ = std::fs::remove_file(&tmp_pdf);
         }
 
         handle.stop();

@@ -473,6 +473,7 @@ pub struct Deco {
     pub x: f64,
     pub w: f64,
     pub bg: Option<Color>,
+    pub bg_alpha: f64,
     pub bg_gradient: Option<CssGradient>,
     pub bg_image: Option<BgImageSpec>,
     pub box_shadows: Vec<BoxShadow>,
@@ -928,6 +929,36 @@ fn push_background(out: &mut Vec<Item>, x: f64, y: f64, w: f64, h: f64, r: f64, 
             h,
             color: c,
         });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_background_alpha(
+    out: &mut Vec<Item>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    c: Color,
+    alpha: f64,
+) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 1e-4 {
+        return;
+    }
+    if a < 1.0 - 1e-4 {
+        out.push(Item::PushState {
+            opacity: a,
+            transform: None,
+        });
+        push_background(out, x, y, w, h, r, c);
+        out.push(Item::PopState);
+    } else {
+        push_background(out, x, y, w, h, r, c);
     }
 }
 
@@ -1737,7 +1768,16 @@ impl<'a> Pager<'a> {
             }
 
             if let Some(bg) = deco.bg {
-                push_background(&mut start_items, deco.x, top, deco.w, h, r, bg);
+                push_background_alpha(
+                    &mut start_items,
+                    deco.x,
+                    top,
+                    deco.w,
+                    h,
+                    r,
+                    bg,
+                    deco.bg_alpha,
+                );
             }
             if let Some(ref grad) = deco.bg_gradient {
                 push_css_gradient(&mut start_items, deco.x, top, deco.w, h, r, grad);
@@ -2462,6 +2502,8 @@ impl RunStyle {
 #[derive(Debug, Clone, PartialEq)]
 struct InlineBox {
     bg: Option<Color>,
+    bg_alpha: f64,
+    opacity: f64,
     widths: [f64; 4],
     colors: [Color; 4],
     styles: [BorderStyle; 4],
@@ -2939,6 +2981,13 @@ struct SubgridContext {
     row_gap: f64,
 }
 
+struct CachedSvgImg {
+    doc: Document,
+    svg_root: NodeId,
+    intr_w: f64,
+    intr_h: f64,
+}
+
 pub struct LayoutEngine<'a> {
     doc: &'a Document,
     styles: &'a [ComputedStyle],
@@ -2951,6 +3000,7 @@ pub struct LayoutEngine<'a> {
     pub fixed_overlays: Vec<FixedOverlay>,
     pub images: Vec<DecodedImage>,
     image_cache: BTreeMap<String, Option<usize>>,
+    svg_img_cache: BTreeMap<String, Option<CachedSvgImg>>,
     next_table: usize,
     intrinsic_cache: BTreeMap<NodeId, (f64, f64)>,
     marker: Option<Marker>,
@@ -3038,6 +3088,7 @@ impl<'a> LayoutEngine<'a> {
             fixed_overlays: Vec::new(),
             images: Vec::new(),
             image_cache: BTreeMap::new(),
+            svg_img_cache: BTreeMap::new(),
             next_table: 0,
             intrinsic_cache: BTreeMap::new(),
             marker: None,
@@ -3479,6 +3530,36 @@ impl<'a> LayoutEngine<'a> {
         self.load_image_by_src(&src)
     }
 
+    fn load_svg_image_by_src(&mut self, src: &str) -> Option<(f64, f64)> {
+        let src = src.trim();
+        if src.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.svg_img_cache.get(src) {
+            return cached.as_ref().map(|c| (c.intr_w, c.intr_h));
+        }
+        let parsed = images::load_svg_image_src(src, &self.resources).and_then(|markup| {
+            let doc = crate::dom::parse(&markup);
+            let svg_root =
+                (0..doc.nodes.len()).find(|&nid| doc.element_name(nid) == Some("svg"))?;
+            let (intr_w, intr_h) = svg::svg_intrinsic_size(&doc, svg_root);
+            Some(CachedSvgImg {
+                doc,
+                svg_root,
+                intr_w,
+                intr_h,
+            })
+        });
+        let dims = parsed.as_ref().map(|c| (c.intr_w, c.intr_h));
+        self.svg_img_cache.insert(src.to_string(), parsed);
+        dims
+    }
+
+    fn load_svg_image(&mut self, node: NodeId) -> Option<(f64, f64)> {
+        let src = self.doc.attr(node, "src")?.trim().to_string();
+        self.load_svg_image_by_src(&src)
+    }
+
     fn parse_html_dim_pt(&self, node: NodeId, attr: &str) -> Option<f64> {
         let raw = self.doc.attr(node, attr)?.trim();
         if raw.is_empty() {
@@ -3508,6 +3589,8 @@ impl<'a> LayoutEngine<'a> {
             self.form_control_intrinsic_size(node, cs)
         } else if let Some((_, iw, ih)) = self.load_image(node) {
             (f64::from(iw) * PX, f64::from(ih) * PX)
+        } else if let Some((sw, sh)) = self.load_svg_image(node) {
+            (sw, sh)
         } else {
             (0.0, 0.0)
         };
@@ -3652,6 +3735,7 @@ impl<'a> LayoutEngine<'a> {
                 svg::render_svg(self.doc, node, x, y, w, h, self.fonts, cs.color, cs.family);
             out.extend(svg_items);
         } else if name == "img" {
+            let img_r = cs.resolved_border_radius(w, h);
             if let Some((mut image_id, iw, ih)) = self.load_image(node) {
                 if cs.filter_grayscale > 1e-4 {
                     if let Some(orig) = self.images.get(image_id).cloned() {
@@ -3660,8 +3744,15 @@ impl<'a> LayoutEngine<'a> {
                         self.images.push(gray_img);
                     }
                 }
-                let (dx, dy, dw, dh) = cs.object_fit.fit_rect(x, y, w, h, iw, ih);
-                let img_r = cs.resolved_border_radius(w, h);
+                let (dx, dy, dw, dh) = cs.object_fit.fit_rect_pt_pos(
+                    x,
+                    y,
+                    w,
+                    h,
+                    f64::from(iw) * PX,
+                    f64::from(ih) * PX,
+                    cs.object_position,
+                );
                 if img_r > 0.0 {
                     out.push(Item::PushClip {
                         x,
@@ -3680,11 +3771,11 @@ impl<'a> LayoutEngine<'a> {
                     });
                     out.push(Item::PopState);
                 } else {
-                    let needs_clip = matches!(
-                        cs.object_fit,
-                        images::ObjectFit::Cover | images::ObjectFit::None
-                    ) && (dw > w + EPS || dh > h + EPS);
-                    let clip = if needs_clip { Some([x, y, w, h]) } else { None };
+                    let overflows = dx < x - EPS
+                        || dy < y - EPS
+                        || dx + dw > x + w + EPS
+                        || dy + dh > y + h + EPS;
+                    let clip = if overflows { Some([x, y, w, h]) } else { None };
                     out.push(Item::Image {
                         x: dx,
                         y: dy,
@@ -3693,6 +3784,43 @@ impl<'a> LayoutEngine<'a> {
                         image_id,
                         clip,
                     });
+                }
+            } else if let Some(src) = self.doc.attr(node, "src").map(|s| s.trim().to_string()) {
+                if let Some((sw, sh)) = self.load_svg_image_by_src(&src) {
+                    let (dx, dy, dw, dh) =
+                        cs.object_fit
+                            .fit_rect_pt_pos(x, y, w, h, sw, sh, cs.object_position);
+                    let overflows = dx < x - EPS
+                        || dy < y - EPS
+                        || dx + dw > x + w + EPS
+                        || dy + dh > y + h + EPS;
+                    let needs_clip = img_r > 0.0 || overflows;
+                    if let Some(Some(cached)) = self.svg_img_cache.get(&src) {
+                        if needs_clip {
+                            out.push(Item::PushClip {
+                                x,
+                                y,
+                                w,
+                                h,
+                                r: img_r,
+                            });
+                        }
+                        let svg_items = svg::render_svg(
+                            &cached.doc,
+                            cached.svg_root,
+                            dx,
+                            dy,
+                            dw,
+                            dh,
+                            self.fonts,
+                            cs.color,
+                            cs.family,
+                        );
+                        out.extend(svg_items);
+                        if needs_clip {
+                            out.push(Item::PopState);
+                        }
+                    }
                 }
             }
         } else if self.is_form_control(node) {
@@ -4370,6 +4498,7 @@ impl<'a> LayoutEngine<'a> {
             x,
             w,
             bg: eff_bg,
+            bg_alpha: s.background_alpha,
             bg_gradient: eff_grad,
             bg_image,
             box_shadows: if visible {
@@ -4682,7 +4811,8 @@ impl<'a> LayoutEngine<'a> {
             || st.border_width.iter().any(|w| *w > 0.0)
             || pad.iter().any(|p| *p > 0.0)
             || margin_l != 0.0
-            || margin_r != 0.0;
+            || margin_r != 0.0
+            || st.opacity < 1.0 - 1e-4;
         let box_id = if decorated {
             inl.boxes.push(InlineBox {
                 bg: if st.visibility_hidden || !self.print_background {
@@ -4690,6 +4820,8 @@ impl<'a> LayoutEngine<'a> {
                 } else {
                     st.background.map(|c| c.apply_grayscale(st.own_grayscale))
                 },
+                bg_alpha: st.background_alpha,
+                opacity: st.opacity,
                 widths: st.border_width,
                 colors: st.border_color.map(|c| c.apply_grayscale(st.own_grayscale)),
                 styles: st.border_style,
@@ -5745,7 +5877,16 @@ impl<'a> LayoutEngine<'a> {
             }
             if self.print_background {
                 if let Some(bg) = s.background {
-                    push_background(&mut items, bx, 0.0, box_w, box_h, eff_r, bg);
+                    push_background_alpha(
+                        &mut items,
+                        bx,
+                        0.0,
+                        box_w,
+                        box_h,
+                        eff_r,
+                        bg,
+                        s.background_alpha,
+                    );
                 }
             }
             push_borders(
@@ -5983,7 +6124,8 @@ impl<'a> LayoutEngine<'a> {
                     || cs.border_width.iter().any(|w| *w > 0.0)
                     || pad.iter().any(|p| *p > 0.0)
                     || margin_l != 0.0
-                    || margin_r != 0.0;
+                    || margin_r != 0.0
+                    || cs.opacity < 1.0 - 1e-4;
                 let box_id = if decorated {
                     inl.boxes.push(InlineBox {
                         bg: if cs.visibility_hidden || !self.print_background {
@@ -5991,6 +6133,8 @@ impl<'a> LayoutEngine<'a> {
                         } else {
                             cs.background.map(|c| c.apply_grayscale(cs.own_grayscale))
                         },
+                        bg_alpha: cs.background_alpha,
+                        opacity: cs.opacity,
                         widths: cs.border_width,
                         colors: cs.border_color.map(|c| c.apply_grayscale(cs.own_grayscale)),
                         styles: cs.border_style,
@@ -6108,7 +6252,16 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
             if let Some(bg) = cs.background {
-                push_background(&mut items, ml, mt, box_w, box_h, eff_r, bg);
+                push_background_alpha(
+                    &mut items,
+                    ml,
+                    mt,
+                    box_w,
+                    box_h,
+                    eff_r,
+                    bg,
+                    cs.background_alpha,
+                );
             }
             if self.print_background {
                 if let Some(ref grad) = cs.background_gradient {
@@ -6673,7 +6826,7 @@ impl<'a> LayoutEngine<'a> {
                             let mut pos = 0usize;
                             let measure = |lo: usize, hi: usize| -> f64 {
                                 let seg: String = chars.get(lo..hi).unwrap_or(&[]).iter().collect();
-                                self.fonts.text_width(rs.font, &seg, rs.size)
+                                self.fonts.text_width_stack(rs.font_stack(), &seg, rs.size)
                                     + ((hi - lo) as f64) * rs.letter_spacing
                             };
                             while pos < chars.len() {
@@ -6876,10 +7029,16 @@ impl<'a> LayoutEngine<'a> {
             };
             let mut bg_items: Vec<Item> = Vec::new();
             let mut fg_items: Vec<Item> = Vec::new();
+            let mut op_frames: Vec<(usize, f64, Vec<Item>, Vec<Item>)> = Vec::new();
             let mut box_start: BTreeMap<usize, (f64, bool)> = BTreeMap::new();
             if bidi_next_open_boxes.is_none() {
                 for b in &open_boxes {
                     box_start.insert(*b, (cx, false));
+                    if let Some(bx) = inl.boxes.get(*b) {
+                        if bx.opacity < 1.0 - 1e-4 {
+                            op_frames.push((*b, bx.opacity, Vec::new(), Vec::new()));
+                        }
+                    }
                 }
             }
             // Current text run being merged: (st, start_x, text)
@@ -6971,7 +7130,9 @@ impl<'a> LayoutEngine<'a> {
                                 *tw += pw;
                             }
                             _ => {
-                                flush_run(&mut cur, &mut fg_items, &inl);
+                                let dst_fg =
+                                    op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                                flush_run(&mut cur, dst_fg, &inl);
                                 cur = Some((*st, cx, text.clone(), *pw));
                             }
                         }
@@ -6993,13 +7154,15 @@ impl<'a> LayoutEngine<'a> {
                                 *tw += pw;
                             }
                             _ => {
-                                flush_run(&mut cur, &mut fg_items, &inl);
+                                let dst_fg =
+                                    op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                                flush_run(&mut cur, dst_fg, &inl);
                                 if let Some(rs) = rs_opt {
                                     if rs.visible && sp_total > 0.0 {
                                         let th = (rs.size * 0.073).max(0.5);
                                         let dec_col = rs.decoration_color.unwrap_or(rs.color);
                                         if rs.underline {
-                                            fg_items.push(Item::Rect {
+                                            dst_fg.push(Item::Rect {
                                                 x: cx,
                                                 y: baseline + rs.shift + rs.size * 0.106 - th / 2.0,
                                                 w: sp_total,
@@ -7009,7 +7172,7 @@ impl<'a> LayoutEngine<'a> {
                                         }
                                         if rs.line_through {
                                             let lm = fonts_ref.line_metrics(rs.font, rs.size);
-                                            fg_items.push(Item::Rect {
+                                            dst_fg.push(Item::Rect {
                                                 x: cx,
                                                 y: baseline + rs.shift
                                                     - lm.ascent * 0.34
@@ -7021,7 +7184,7 @@ impl<'a> LayoutEngine<'a> {
                                         }
                                         if rs.overline {
                                             let lm = fonts_ref.line_metrics(rs.font, rs.size);
-                                            fg_items.push(Item::Rect {
+                                            dst_fg.push(Item::Rect {
                                                 x: cx,
                                                 y: baseline + rs.shift - lm.ascent,
                                                 w: sp_total,
@@ -7037,21 +7200,29 @@ impl<'a> LayoutEngine<'a> {
                     }
                     Piece::Opportunity | Piece::Break => {}
                     Piece::Open(b) => {
-                        flush_run(&mut cur, &mut fg_items, &inl);
+                        let dst_fg = op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                        flush_run(&mut cur, dst_fg, &inl);
+                        if let Some(bx) = inl.boxes.get(*b) {
+                            if bx.opacity < 1.0 - 1e-4 {
+                                op_frames.push((*b, bx.opacity, Vec::new(), Vec::new()));
+                            }
+                        }
                         let ml = inl.boxes.get(*b).map_or(0.0, |x| x.margin_l);
                         box_start.insert(*b, (cx + ml, true));
                         cx += inl.piece_width(p);
                         open_boxes.push(*b);
                     }
                     Piece::Close(b) => {
-                        flush_run(&mut cur, &mut fg_items, &inl);
+                        let dst_fg = op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                        flush_run(&mut cur, dst_fg, &inl);
                         let mr = inl.boxes.get(*b).map_or(0.0, |x| x.margin_r);
                         cx += inl.piece_width(p);
                         if let (Some((sx, first)), Some(bx)) =
                             (box_start.remove(b), inl.boxes.get(*b))
                         {
+                            let dst_bg = op_frames.last_mut().map_or(&mut bg_items, |f| &mut f.2);
                             paint_inline_box(
-                                &mut bg_items,
+                                dst_bg,
                                 bx,
                                 sx,
                                 cx - mr,
@@ -7061,6 +7232,19 @@ impl<'a> LayoutEngine<'a> {
                                 self.fonts,
                             );
                         }
+                        if op_frames.last().is_some_and(|f| f.0 == *b) {
+                            if let Some((_, op, sub_bg, sub_fg)) = op_frames.pop() {
+                                let parent_fg =
+                                    op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                                parent_fg.push(Item::PushState {
+                                    opacity: op,
+                                    transform: None,
+                                });
+                                parent_fg.extend(sub_bg);
+                                parent_fg.extend(sub_fg);
+                                parent_fg.push(Item::PopState);
+                            }
+                        }
                         open_boxes.retain(|o| o != b);
                     }
                     Piece::Atomic {
@@ -7069,31 +7253,44 @@ impl<'a> LayoutEngine<'a> {
                         baseline: ab,
                         ..
                     } => {
-                        flush_run(&mut cur, &mut fg_items, &inl);
+                        let dst_fg = op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                        flush_run(&mut cur, dst_fg, &inl);
                         for it in items {
                             let mut it = it.clone();
                             it.translate(cx, baseline - ab);
-                            fg_items.push(it);
+                            dst_fg.push(it);
                         }
                         cx += aw;
                     }
                 }
             }
-            flush_run(&mut cur, &mut fg_items, &inl);
+            {
+                let dst_fg = op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                flush_run(&mut cur, dst_fg, &inl);
+            }
             // Boxes continuing on the next line.
             for b in &open_boxes {
                 if let (Some((sx, first)), Some(bx)) = (box_start.get(b), inl.boxes.get(*b)) {
-                    paint_inline_box(
-                        &mut bg_items,
-                        bx,
-                        *sx,
-                        cx,
-                        baseline,
-                        *first,
-                        false,
-                        self.fonts,
-                    );
+                    let frame_idx = op_frames
+                        .iter()
+                        .rposition(|f| f.0 == *b)
+                        .or_else(|| op_frames.len().checked_sub(1));
+                    let dst_bg = match frame_idx.and_then(|fi| op_frames.get_mut(fi)) {
+                        Some(f) => &mut f.2,
+                        None => &mut bg_items,
+                    };
+                    paint_inline_box(dst_bg, bx, *sx, cx, baseline, *first, false, self.fonts);
                 }
+            }
+            while let Some((_, op, sub_bg, sub_fg)) = op_frames.pop() {
+                let parent_fg = op_frames.last_mut().map_or(&mut fg_items, |f| &mut f.3);
+                parent_fg.push(Item::PushState {
+                    opacity: op,
+                    transform: None,
+                });
+                parent_fg.extend(sub_bg);
+                parent_fg.extend(sub_fg);
+                parent_fg.push(Item::PopState);
             }
             if let Some(next_open) = bidi_next_open_boxes {
                 open_boxes = next_open;
@@ -10519,18 +10716,21 @@ impl<'a> LayoutEngine<'a> {
             if let Some(bg) = rs.background {
                 if collapse {
                     if let (Some(first), Some(last)) = (laid.first(), laid.last()) {
-                        out.push(Item::Rect {
-                            x: first.x,
-                            y: 0.0,
-                            w: last.x + last.w - first.x,
-                            h: row_h,
-                            color: bg,
-                        });
+                        push_background_alpha(
+                            &mut out,
+                            first.x,
+                            0.0,
+                            last.x + last.w - first.x,
+                            row_h,
+                            0.0,
+                            bg,
+                            rs.background_alpha,
+                        );
                     }
                 } else {
                     for l in &laid {
                         if !l.style.visibility_hidden {
-                            push_background(
+                            push_background_alpha(
                                 &mut out,
                                 l.x,
                                 0.0,
@@ -10538,6 +10738,7 @@ impl<'a> LayoutEngine<'a> {
                                 row_h,
                                 l.style.border_radius,
                                 bg,
+                                rs.background_alpha,
                             );
                         }
                     }
@@ -10573,12 +10774,21 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
             for l in &laid {
-                if l.style.visibility_hidden {
+                if l.style.visibility_hidden || l.style.opacity < 1.0 - 1e-4 {
                     continue;
                 }
                 let rad = if collapse { 0.0 } else { l.style.border_radius };
                 if let Some(bg) = l.style.background {
-                    push_background(&mut out, l.x, 0.0, l.w, row_h, rad, bg);
+                    push_background_alpha(
+                        &mut out,
+                        l.x,
+                        0.0,
+                        l.w,
+                        row_h,
+                        rad,
+                        bg,
+                        l.style.background_alpha,
+                    );
                 }
                 if let Some(ref grad) = l.style.background_gradient {
                     push_css_gradient(&mut out, l.x, 0.0, l.w, row_h, rad, grad);
@@ -10591,6 +10801,44 @@ impl<'a> LayoutEngine<'a> {
                 VAlign::Bottom => (row_h - l.content_h).max(0.0),
                 _ => 0.0,
             };
+            let cell_tf = if !l.style.transform.is_empty() {
+                resolve_css_transform(
+                    &l.style.transform,
+                    l.style.transform_origin,
+                    l.x,
+                    0.0,
+                    l.w,
+                    row_h,
+                )
+            } else {
+                None
+            };
+            let cell_opaque_wrap = l.style.opacity < 1.0 - 1e-4;
+            let cell_state = cell_opaque_wrap || cell_tf.is_some();
+            if cell_opaque_wrap {
+                out.push(Item::PushState {
+                    opacity: l.style.opacity,
+                    transform: cell_tf,
+                });
+                if self.print_background && !l.style.visibility_hidden {
+                    let rad = if collapse { 0.0 } else { l.style.border_radius };
+                    if let Some(bg) = l.style.background {
+                        push_background_alpha(
+                            &mut out,
+                            l.x,
+                            0.0,
+                            l.w,
+                            row_h,
+                            rad,
+                            bg,
+                            l.style.background_alpha,
+                        );
+                    }
+                    if let Some(ref grad) = l.style.background_gradient {
+                        push_css_gradient(&mut out, l.x, 0.0, l.w, row_h, rad, grad);
+                    }
+                }
+            }
             // Borders.
             if collapse {
                 let mut b = Vec::new();
@@ -10653,20 +10901,7 @@ impl<'a> LayoutEngine<'a> {
                     [true; 4],
                 );
             }
-            let cell_tf = if !l.style.transform.is_empty() {
-                resolve_css_transform(
-                    &l.style.transform,
-                    l.style.transform_origin,
-                    l.x,
-                    0.0,
-                    l.w,
-                    row_h,
-                )
-            } else {
-                None
-            };
-            let cell_state = l.style.opacity < 1.0 - 1e-4 || cell_tf.is_some();
-            if cell_state {
+            if cell_state && !cell_opaque_wrap {
                 out.push(Item::PushState {
                     opacity: l.style.opacity,
                     transform: cell_tf,
@@ -10679,6 +10914,16 @@ impl<'a> LayoutEngine<'a> {
             if cell_state {
                 out.push(Item::PopState);
             }
+        }
+        if rs.opacity < 1.0 - 1e-4 && !out.is_empty() {
+            let mut wrapped = Vec::with_capacity(out.len() + 2);
+            wrapped.push(Item::PushState {
+                opacity: rs.opacity,
+                transform: None,
+            });
+            wrapped.extend(out);
+            wrapped.push(Item::PopState);
+            out = wrapped;
         }
         (row_h, out)
     }
@@ -10922,13 +11167,16 @@ impl<'a> LayoutEngine<'a> {
                 if let Some(bg) = rs.background {
                     if collapse {
                         if table_inner_w > 0.0 {
-                            out.push(Item::Rect {
-                                x: table_x0,
-                                y: ry,
-                                w: table_inner_w,
-                                h: rh,
-                                color: bg,
-                            });
+                            push_background_alpha(
+                                &mut out,
+                                table_x0,
+                                ry,
+                                table_inner_w,
+                                rh,
+                                0.0,
+                                bg,
+                                rs.background_alpha,
+                            );
                         }
                     } else {
                         for l in laid
@@ -10936,7 +11184,16 @@ impl<'a> LayoutEngine<'a> {
                             .filter(|l| l.r0 == k && !l.style.visibility_hidden)
                         {
                             let ch = span_height(l.r0, l.rowspan);
-                            push_background(&mut out, l.x, ry, l.w, ch, l.style.border_radius, bg);
+                            push_background_alpha(
+                                &mut out,
+                                l.x,
+                                ry,
+                                l.w,
+                                ch,
+                                l.style.border_radius,
+                                bg,
+                                rs.background_alpha,
+                            );
                         }
                     }
                 }
@@ -10976,7 +11233,16 @@ impl<'a> LayoutEngine<'a> {
                 let ch = span_height(l.r0, l.rowspan);
                 let rad = if collapse { 0.0 } else { l.style.border_radius };
                 if let Some(bg) = l.style.background {
-                    push_background(&mut out, l.x, cy, l.w, ch, rad, bg);
+                    push_background_alpha(
+                        &mut out,
+                        l.x,
+                        cy,
+                        l.w,
+                        ch,
+                        rad,
+                        bg,
+                        l.style.background_alpha,
+                    );
                 }
                 if let Some(ref grad) = l.style.background_gradient {
                     push_css_gradient(&mut out, l.x, cy, l.w, ch, rad, grad);
@@ -11371,9 +11637,12 @@ impl<'a> LayoutEngine<'a> {
                     if let Some(rs) = inl.runs.get(*st).filter(|r| r.min_break_chars) {
                         mn = mn.max(word);
                         word = 0.0;
+                        let stack = rs.font_stack();
+                        let mut ch_buf = [0u8; 4];
                         for ch in text.chars() {
+                            let s = ch.encode_utf8(&mut ch_buf);
                             let cw =
-                                self.fonts.char_width(rs.font, ch, rs.size) + rs.letter_spacing;
+                                self.fonts.text_width_stack(stack, s, rs.size) + rs.letter_spacing;
                             mn = mn.max(cw);
                         }
                     } else {
@@ -11413,7 +11682,7 @@ fn paint_inline_box(
     let w = (x1 - x0).max(0.0);
     let h = (bottom - top).max(0.0);
     if let Some(bg) = bx.bg {
-        push_background(out, x0, top, w, h, bx.radius, bg);
+        push_background_alpha(out, x0, top, w, h, bx.radius, bg, bx.bg_alpha);
     }
     push_borders(
         out,

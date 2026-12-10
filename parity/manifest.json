@@ -1382,6 +1382,146 @@
       "id": "276_pass15_flagship_outlines_goto_uri_mixed_pages_pdfua_facturx",
       "description": "Pass 15 flagship showcase uniting mixed portrait/landscape named @page (P, L, P), 3-level hierarchical /Outlines, bi-directional /GoTo & safe /URI links (rejecting javascript/vbscript/data/file), PDF/UA-1 tagged accessibility, Factur-X EN 16931 PDF/A-3b, and SHA-256 /ByteRange integrity seal",
       "fixture": "fixtures/276_pass15_flagship_outlines_goto_uri_mixed_pages_pdfua_facturx.json"
+    },
+    {
+      "id": "277_opacity_transparency_groups_stacked_overlay_cards",
+      "description": "Isolated ISO 32000 PDF /ExtGState Transparency Group Form XObjects for stacked translucent overlay cards, dimmed dark cards with white text, and rgba glass panels",
+      "fixture": "fixtures/277_opacity_transparency_groups_stacked_overlay_cards.json"
+    },
+    {
+      "id": "278_inline_opacity_dimmed_badges_and_status_pills",
+      "description": "Inline span opacity badges, dimmed inline text spans, translucent table rows, and dimmed status cells via /ExtGState transparency groups",
+      "fixture": "fixtures/278_inline_opacity_dimmed_badges_and_status_pills.json"
+    },
+    {
+      "id": "279_nested_opacity_layers_dashboard_cards",
+      "description": "Nested opacity transparency groups (outer 0.85 panel containing inner 0.65 cards, KPI strips, and SVG gauges)",
+      "fixture": "fixtures/279_nested_opacity_layers_dashboard_cards.json"
+    },
+    {
+      "id": "280_rgba_translucent_overlays_and_watermark_layers",
+      "description": "Real PDF /ExtGState rgba() translucent background layers over colored surfaces, shaded cards, and translucent callout strips",
+      "fixture": "fixtures/280_rgba_translucent_overlays_and_watermark_layers.json"
+    },
+    {
+      "id": "281_object_fit_cover_contain_fill_svg_data_uri_gallery",
+      "description": "Vector <img src='data:image/svg+xml;base64,...'> rendered as native PDF paths across object-fit: cover, contain, fill, none, and scale-down with rounded clipping",
+      "fixture": "fixtures/281_object_fit_cover_contain_fill_svg_data_uri_gallery.json"
+    },
+    {
+      "id": "282_object_fit_cover_contain_photo_product_cards",
+      "description": "Raster PNG and JPEG product cards comparing object-fit: cover, contain, fill, and object-position anchors inside fixed-height frames",
+      "fixture": "fixtures/282_object_fit_cover_contain_photo_product_cards.json"
+    },
+    {
+      "id": "283_object_fit_diagram_spec_sheet_mixed_aspects",
+      "description": "Hardware architecture specification sheet combining SVG data-URI schematics and PNG thumbnails across 16:9, 4:3, and 1:1 frames",
+      "fixture": "fixtures/283_object_fit_diagram_spec_sheet_mixed_aspects.json"
+    },
+    {
+      "id": "284_object_position_focal_crop_portrait_cards",
+      "description": "Executive team directory cards demonstrating object-fit: cover with object-position focal crops and circular border-radius: 50% avatar clipping",
+      "fixture": "fixtures/284_object_position_focal_crop_portrait_cards.json"
+    },
+    {
+      "id": "285_overflow_wrap_anywhere_sha256_jwt_audit_table",
+      "description": "Cryptographic supply-chain audit table using overflow-wrap: anywhere for 64-char SHA-256 digests, RS256 JWTs, and long signed URLs",
+      "fixture": "fixtures/285_overflow_wrap_anywhere_sha256_jwt_audit_table.json"
+    },
+    {
+      "id": "286_overflow_wrap_anywhere_api_endpoints_and_uuids",
+      "description": "Webhook delivery and distributed trace table with long query-string URLs, W3C traceparent IDs, and HMAC signatures under overflow-wrap: anywhere",
+      "fixture": "fixtures/286_overflow_wrap_anywhere_api_endpoints_and_uuids.json"
+    },
+    {
+      "id": "287_overflow_wrap_anywhere_vs_break_word_flex_grid",
+      "description": "Narrow 3-column CSS Grid & Flexbox cards validating overflow-wrap: anywhere intrinsic min-content sizing and multi-line code wrapping",
+      "fixture": "fixtures/287_overflow_wrap_anywhere_vs_break_word_flex_grid.json"
+    },
+    {
+      "id": "288_legal_discovery_exhibit_5page_bates_watermark",
+      "description": "Five-page legal discovery production bundle stamped via native stamp.rs with diagonal CONFIDENTIAL watermark (/ExtGState /ca 0.15 /CA 0.15) and sequential Bates EXH-000001..EXH-000005",
+      "fixture": "fixtures/288_legal_discovery_exhibit_5page_bates_watermark.json"
+    },
+    {
+      "id": "289_litigation_privilege_log_bates_top_right_mixed",
+      "description": "Three-page mixed portrait/landscape litigation privilege log stamped via stamp.rs with top-right Bates PRIV-000101..PRIV-000103 and diagonal PRIVILEGED watermark",
+      "fixture": "fixtures/289_litigation_privilege_log_bates_top_right_mixed.json"
+    },
+    {
+      "id": "290_board_confidential_memorandum_bates_bottom_left",
+      "description": "Two-page M&A board memorandum stamped via stamp.rs with bottom-left Bates MA-000001..MA-000002 and diagonal DO NOT DISTRIBUTE watermark",
+      "fixture": "fixtures/290_board_confidential_memorandum_bates_bottom_left.json"
+    },
+    {
+      "id": "291_regulatory_filing_exhibit_bates_sealed_pdfa3",
+      "description": "Two-page ISO 19005-3 PDF/A-3b regulatory filing stamped with Bates REG-000501..REG-000502, diagonal FILED COPY watermark, and tamper-evident SHA-256 /ByteRange seal",
+      "fixture": "fixtures/291_regulatory_filing_exhibit_bates_sealed_pdfa3.json"
+    },
+    {
+      "id": "292_saas_enterprise_dpa_contract",
+      "description": "Three-page SaaS Enterprise Data Processing Addendum (GDPR Art. 28) with sub-processor matrix, TOMs security schedule, clickable /Outlines + /GoTo TOC, and execution block",
+      "fixture": "fixtures/292_saas_enterprise_dpa_contract.json"
+    },
+    {
+      "id": "293_patent_specification_numbered_paragraphs_svg_figures",
+      "description": "Two-page patent specification with CSS counter-numbered paragraphs [0001]..[0008], independent/dependent claims, and vector SVG technical drawings FIG. 1 & FIG. 2",
+      "fixture": "fixtures/293_patent_specification_numbered_paragraphs_svg_figures.json"
+    },
+    {
+      "id": "294_clinical_trial_protocol_phase3_schedule",
+      "description": "Two-page Phase III Clinical Trial Protocol mixing A4 portrait study synopsis with A4 landscape Schedule of Assessments visit matrix",
+      "fixture": "fixtures/294_clinical_trial_protocol_phase3_schedule.json"
+    },
+    {
+      "id": "295_iso9001_quality_audit_checklist",
+      "description": "ISO 9001:2015 Quality Management System internal audit checklist with clauses 4–10 conformance badges, NCR findings, and corrective action log",
+      "fixture": "fixtures/295_iso9001_quality_audit_checklist.json"
+    },
+    {
+      "id": "296_quarterly_board_financial_pack",
+      "description": "Two-page Quarterly Board Financial Pack combining A4 portrait executive KPI & SVG ARR chart with A4 landscape consolidated P&L variance schedule",
+      "fixture": "fixtures/296_quarterly_board_financial_pack.json"
+    },
+    {
+      "id": "297_supply_chain_bill_of_materials",
+      "description": "Two-page multi-level Supply-Chain Bill of Materials with repeating <thead>, RoHS3 badges, assembly hierarchy, and landed cost summary",
+      "fixture": "fixtures/297_supply_chain_bill_of_materials.json"
+    },
+    {
+      "id": "298_university_official_transcript_with_seal",
+      "description": "Official University Academic Transcript with semester GPA tables, cumulative honors summary, SVG embossed seal, and translucent background crest",
+      "fixture": "fixtures/298_university_official_transcript_with_seal.json"
+    },
+    {
+      "id": "299_multilingual_eu_warranty_booklet",
+      "description": "Multilingual EU Product Warranty Booklet (EN, FR, DE, ES, PL, CS, EL) in 2-column CSS multi-column print layout with CE/WEEE vector SVG markings",
+      "fixture": "fixtures/299_multilingual_eu_warranty_booklet.json"
+    },
+    {
+      "id": "300_architectural_electrical_legend_and_panel_schedule",
+      "description": "Architectural Electrical Symbol Legend & 3-Phase Distribution Panel Schedule featuring native inline SVG IEC/ANSI electrical schematics",
+      "fixture": "fixtures/300_architectural_electrical_legend_and_panel_schedule.json"
+    },
+    {
+      "id": "301_cybersecurity_penetration_test_executive_report",
+      "description": "Two-page Cybersecurity Penetration Test Report combining severity badges, overflow-wrap: anywhere payload hashes, clickable /Outlines + /GoTo links",
+      "fixture": "fixtures/301_cybersecurity_penetration_test_executive_report.json"
+    },
+    {
+      "id": "302_international_freight_packing_list_and_manifest",
+      "description": "International Ocean/Air Freight Packing List with carton dimensions, HS tariff codes, gross/net weight rollups, and native SVG shipping barcode",
+      "fixture": "fixtures/302_international_freight_packing_list_and_manifest.json"
+    },
+    {
+      "id": "303_pharmaceutical_gmp_batch_release_dossier",
+      "description": "Pharmaceutical EU GMP Annex 16 Batch Release Certificate combining PDF/A-3b archival compliance, PDF/UA-1 tagged accessibility, SVG stability curve, and SHA-256 /ByteRange seal",
+      "fixture": "fixtures/303_pharmaceutical_gmp_batch_release_dossier.json"
+    },
+    {
+      "id": "304_pass16_flagship_pdfua_facturx_outlines_watermarked_bates_seal",
+      "description": "Pass 16 flagship 304-fixture milestone specimen uniting PDF/UA-1, Factur-X EN 16931 PDF/A-3b, clickable /Outlines + /GoTo + /URI, mixed portrait/landscape named @page, opacity, object-fit SVG, overflow-wrap: anywhere, diagonal /ExtGState watermark, sequential Bates P16-000001..P16-000003, and SHA-256 /ByteRange seal",
+      "fixture": "fixtures/304_pass16_flagship_pdfua_facturx_outlines_watermarked_bates_seal.json"
     }
   ]
 }

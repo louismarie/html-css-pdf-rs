@@ -1343,3 +1343,211 @@ fn cli_pdfua_validate_seal_verify_and_gotenberg_pdfua_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_stamp_and_gotenberg_pdfengines_stamp_watermark_bates_poppler_live() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let tmp = std::env::temp_dir().join(format!("hcp-cli-stamp-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+
+    let html_a = tmp.join("exhibit_a.html");
+    let html_b = tmp.join("exhibit_b.html");
+    let pdf_a = tmp.join("exhibit_a.pdf");
+    let pdf_b = tmp.join("exhibit_b.pdf");
+    let stamped_cli = tmp.join("bundle_stamped_cli.pdf");
+
+    std::fs::write(
+        &html_a,
+        "<!doctype html><html><body><h1>Exhibit A — Production Agreement</h1><p>Page 1 discovery text.</p><div style='page-break-before:always'><h2>Schedule 1</h2><p>Page 2 schedule text.</p></div></body></html>",
+    )
+    .expect("write html_a");
+    std::fs::write(
+        &html_b,
+        "<!doctype html><html><body><h1>Exhibit B — Wire Ledger</h1><p>Page 3 ledger.</p><div style='page-break-before:always'><p>Page 4 reconciliation.</p></div><div style='page-break-before:always'><p>Page 5 attestation.</p></div></body></html>",
+    )
+    .expect("write html_b");
+
+    // 1. Render both source PDFs via CLI
+    for (src, dst) in [(&html_a, &pdf_a), (&html_b, &pdf_b)] {
+        let out = Command::new(bin)
+            .args(["render", src.to_str().unwrap(), "-o", dst.to_str().unwrap()])
+            .output()
+            .expect("cli render");
+        assert!(
+            out.status.success(),
+            "render failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. CLI `html-css-pdf-rs stamp` merging & stamping EXH-000001..EXH-000005 + diagonal CONFIDENTIAL watermark
+    let stamp_out = Command::new(bin)
+        .args([
+            "stamp",
+            pdf_a.to_str().unwrap(),
+            pdf_b.to_str().unwrap(),
+            "-o",
+            stamped_cli.to_str().unwrap(),
+            "--watermark",
+            "CONFIDENTIAL",
+            "--angle",
+            "45",
+            "--opacity",
+            "0.15",
+            "--color",
+            "#dc2626",
+            "--bates-prefix",
+            "EXH-",
+            "--bates-start",
+            "1",
+            "--bates-digits",
+            "6",
+            "--position",
+            "bottom-right",
+        ])
+        .output()
+        .expect("cli stamp");
+    assert!(
+        stamp_out.status.success(),
+        "cli stamp failed: {}",
+        String::from_utf8_lossy(&stamp_out.stderr)
+    );
+    let cli_bytes = std::fs::read(&stamped_cli).expect("read cli stamped");
+    let cli_info = html_css_pdf_core::inspect_pdf(&cli_bytes).expect("inspect cli stamped");
+    assert_eq!(cli_info.page_count, 5);
+    assert!(cli_info.extgstate_count >= 1);
+    let cli_lossy = String::from_utf8_lossy(&cli_bytes);
+    assert!(cli_lossy.contains("/ca 0.15"));
+    assert!(cli_lossy.contains("/CA 0.15"));
+
+    // 3. Boot `serve` and exercise Gotenberg `POST /forms/pdfengines/stamp`
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let mut child = Command::new(bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+
+    let mut ready = false;
+    for _ in 0..200 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = Vec::new();
+            if s.read_to_end(&mut buf).is_ok()
+                && String::from_utf8_lossy(&buf).contains(r#"{"status":"up"}"#)
+            {
+                ready = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "serve failed to boot for stamp endpoint test");
+
+    let bytes_a = std::fs::read(&pdf_a).expect("read pdf_a");
+    let bytes_b = std::fs::read(&pdf_b).expect("read pdf_b");
+    let boundary = "----Pass16StampGotenbergBoundary";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"01_exhibit_a.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    mp.extend_from_slice(&bytes_a);
+    mp.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"02_exhibit_b.pdf\"\r\nContent-Type: application/pdf\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    mp.extend_from_slice(&bytes_b);
+    for (k, v) in [
+        ("watermark", "CONFIDENTIAL"),
+        ("angle", "45"),
+        ("opacity", "0.15"),
+        ("color", "#dc2626"),
+        ("batesPrefix", "EXH-"),
+        ("batesStart", "1"),
+        ("batesDigits", "6"),
+        ("position", "bottom-right"),
+    ] {
+        mp.extend_from_slice(
+            format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}")
+                .as_bytes(),
+        );
+    }
+    mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let req = format!(
+        "POST /forms/pdfengines/stamp HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        mp.len()
+    );
+    conn.write_all(req.as_bytes()).expect("write head");
+    conn.write_all(&mp).expect("write body");
+    let mut resp = Vec::new();
+    conn.read_to_end(&mut resp).expect("read resp");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let sep = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("http sep");
+    let head = String::from_utf8_lossy(&resp[..sep]);
+    assert!(head.contains("200 OK"), "unexpected stamp response: {head}");
+    assert!(head.contains("X-Page-Count: 5"));
+    let http_bytes = &resp[sep + 4..];
+    let http_pdf = tmp.join("bundle_stamped_http.pdf");
+    std::fs::write(&http_pdf, http_bytes).expect("write http pdf");
+
+    // 4. Live Poppler verification on BOTH CLI and Gotenberg stamped PDFs (zero stderr + EXH-000001..EXH-000005)
+    if Command::new("which")
+        .arg("pdftotext")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        for path in [&stamped_cli, &http_pdf] {
+            let pinfo = Command::new("pdfinfo").arg(path).output().expect("pdfinfo");
+            assert!(pinfo.status.success());
+            assert!(
+                pinfo.stderr.is_empty(),
+                "pdfinfo stderr on {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&pinfo.stderr)
+            );
+            let ptxt = Command::new("pdftotext")
+                .arg(path)
+                .arg("-")
+                .output()
+                .expect("pdftotext");
+            assert!(ptxt.status.success());
+            assert!(
+                ptxt.stderr.is_empty(),
+                "pdftotext stderr on {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&ptxt.stderr)
+            );
+            let txt = String::from_utf8_lossy(&ptxt.stdout);
+            for n in 1..=5 {
+                let bates = format!("EXH-{n:06}");
+                assert!(
+                    txt.contains(&bates),
+                    "missing {bates} in {} pdftotext:\n{txt}",
+                    path.display()
+                );
+            }
+            assert!(txt.contains("Exhibit A"));
+            assert!(txt.contains("Page 5 attestation"));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -601,13 +601,17 @@ fn extract_embedded_file_with_dict(
         .ok_or_else(|| {
             RenderError::InvalidInput(format!("embedded file '{filename}' not found in PDF"))
         })?;
+    let obj_start = lossy
+        .get(..fs_pos)
+        .and_then(|before| before.rfind(" obj"))
+        .unwrap_or(0);
     let fs_rest = lossy.get(fs_pos..).unwrap_or("");
     let fs_end = fs_rest.find("endobj").unwrap_or(fs_rest.len());
-    let fs_tail = fs_rest.get(..fs_end).unwrap_or("");
-    let ef_pos = fs_tail.find("/EF").ok_or_else(|| {
+    let fs_obj = lossy.get(obj_start..fs_pos + fs_end).unwrap_or("");
+    let ef_pos = fs_obj.find("/EF").ok_or_else(|| {
         RenderError::InvalidInput(format!("Filespec for '{filename}' missing /EF dictionary"))
     })?;
-    let ef_tail = fs_tail.get(ef_pos + 3..).unwrap_or("");
+    let ef_tail = fs_obj.get(ef_pos + 3..).unwrap_or("");
     let stream_obj_id = parse_first_obj_ref(ef_tail).ok_or_else(|| {
         RenderError::InvalidInput(format!(
             "Filespec /EF for '{filename}' missing indirect stream reference"
