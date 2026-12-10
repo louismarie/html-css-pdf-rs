@@ -86,6 +86,8 @@ struct Fixture {
     skip_oracle_margin_box_text: bool,
     #[serde(default)]
     pdfa3: bool,
+    #[serde(default)]
+    interactive_forms: bool,
     html: String,
     #[serde(default)]
     expected_text_snippets: Vec<String>,
@@ -483,6 +485,7 @@ fn eval_fixture(
 ) -> Result<CaseReport, Box<dyn std::error::Error>> {
     let mut opts = RenderOptions {
         pdfa3: fixture.pdfa3,
+        interactive_forms: fixture.interactive_forms,
         ..RenderOptions::default()
     };
     for att in &fixture.attachments {

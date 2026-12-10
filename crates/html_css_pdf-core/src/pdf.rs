@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fonts::{self, Family, FontKey};
 use crate::images::{DecodedImage, ImageEncoding};
-use crate::layout::{Item, LinkTarget, PathOp};
+use crate::layout::{FormFieldKind, Item, LinkTarget, PathOp};
 use crate::style::{BoxShadow, GradientStop};
 use crate::ttf::{self, FontRegistry, PdfFontRef, ShapedPayload};
 use crate::values::Color;
@@ -122,6 +122,10 @@ pub struct PdfInfo {
     pub has_outlines: bool,
     #[serde(default)]
     pub outline_count: usize,
+    #[serde(default)]
+    pub has_acroform: bool,
+    #[serde(default)]
+    pub form_field_count: usize,
 }
 
 /// Largest magnitude emitted for any PDF number operand. Anything beyond ±10^7 pt (≈3.5 km)
@@ -1429,8 +1433,11 @@ fn render_item(
             alpha_stack.pop();
             stream.push_str("Q\n");
         }
-        Item::Link { .. } | Item::Anchor { .. } | Item::Bookmark { .. } => {
-            // Non-painting interactive annotation, destination, or outline marker.
+        Item::Link { .. }
+        | Item::Anchor { .. }
+        | Item::Bookmark { .. }
+        | Item::FormField { .. } => {
+            // Non-painting interactive annotation, destination, outline, or AcroForm field marker.
         }
     }
 }
@@ -1517,12 +1524,13 @@ pub fn write_pdf_full(
         pdfa3,
         emit_bookmarks,
         1.0,
+        false,
     )
 }
 
 /// Serialize laid-out pages with per-page [`PageGeometry`] (for named `@page` rules,
-/// `@page :first`/`:left`/`:right`, and mixed portrait/landscape documents) and optional
-/// uniform content `scale`.
+/// `@page :first`/`:left`/`:right`, and mixed portrait/landscape documents), optional
+/// uniform content `scale`, and optional interactive PDF `/AcroForm` fillable fields.
 #[allow(clippy::too_many_arguments)]
 pub fn write_pdf_per_page(
     pages: &[Vec<Item>],
@@ -1535,6 +1543,7 @@ pub fn write_pdf_per_page(
     pdfa3: bool,
     emit_bookmarks: bool,
     scale: f64,
+    interactive_forms: bool,
 ) -> Result<WrittenPdf, RenderError> {
     let fallback_geom = page_geoms.first().copied().unwrap_or(PageGeometry {
         width_pt: 595.28,
@@ -1988,6 +1997,250 @@ pub fn write_pdf_per_page(
         (Some(root_id), root_children, nodes)
     };
 
+    // Build optional ISO 32000-1 `/AcroForm` fillable field & widget annotation structures.
+    struct StandaloneFieldObj {
+        obj_id: usize,
+        page_idx: usize,
+        rect: [f64; 4],
+        name: String,
+        read_only: bool,
+        required: bool,
+        kind: FormFieldKind,
+    }
+    struct RadioWidgetObj {
+        obj_id: usize,
+        page_idx: usize,
+        rect: [f64; 4],
+        on_name: String,
+        checked: bool,
+    }
+    struct RadioGroupObj {
+        parent_id: usize,
+        name: String,
+        read_only: bool,
+        required: bool,
+        selected_on_name: Option<String>,
+        widgets: Vec<RadioWidgetObj>,
+    }
+
+    let sanitize_pdf_name = |raw: &str, fallback: &str| -> String {
+        let mut out = String::new();
+        for ch in raw.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                out.push(ch);
+            } else if ch.is_whitespace() {
+                out.push('_');
+            }
+        }
+        if out.is_empty() || out.eq_ignore_ascii_case("Off") {
+            fallback.to_string()
+        } else {
+            out
+        }
+    };
+
+    let mut page_form_annots: Vec<Vec<usize>> = vec![Vec::new(); page_count];
+    let mut acroform_id: Option<usize> = None;
+    let mut acro_helv_obj: Option<usize> = None;
+    let mut acro_helv_ref_id: usize = 0;
+    let mut acro_ap_id: Option<usize> = None;
+    let mut radio_groups: Vec<RadioGroupObj> = Vec::new();
+    let mut standalone_fields: Vec<StandaloneFieldObj> = Vec::new();
+    let mut acro_root_field_ids: Vec<usize> = Vec::new();
+
+    struct RawRadioEntry {
+        page_idx: usize,
+        rect: [f64; 4],
+        option_value: String,
+        checked: bool,
+        read_only: bool,
+        required: bool,
+    }
+    struct RawStandaloneEntry {
+        page_idx: usize,
+        rect: [f64; 4],
+        name: String,
+        read_only: bool,
+        required: bool,
+        kind: FormFieldKind,
+    }
+
+    if interactive_forms {
+        let mut raw_standalone: Vec<RawStandaloneEntry> = Vec::new();
+        let mut raw_radio_order: Vec<String> = Vec::new();
+        let mut raw_radios: BTreeMap<String, Vec<RawRadioEntry>> = BTreeMap::new();
+        let mut used_names: BTreeMap<String, usize> = BTreeMap::new();
+        let mut anon_counter = 0usize;
+
+        for i in 0..page_count {
+            let pg = geom_at(i);
+            let origin_x = pg.origin_x_pt();
+            let origin_y_top = pg.origin_y_top_pt();
+            if let Some(items) = pages.get(i) {
+                for item in items {
+                    if let Item::FormField {
+                        x,
+                        y,
+                        w,
+                        h,
+                        name,
+                        read_only,
+                        required,
+                        kind,
+                    } = item
+                    {
+                        if *w <= 0.0 || *h <= 0.0 {
+                            continue;
+                        }
+                        let x0 = origin_x + *x * eff_scale;
+                        let y0 = origin_y_top - (*y + *h) * eff_scale;
+                        let x1 = origin_x + (*x + *w) * eff_scale;
+                        let y1 = origin_y_top - *y * eff_scale;
+                        let rect = [x0, y0, x1, y1];
+                        match kind {
+                            FormFieldKind::Radio {
+                                group,
+                                option_value,
+                                checked,
+                            } => {
+                                if !raw_radios.contains_key(group) {
+                                    raw_radio_order.push(group.clone());
+                                }
+                                raw_radios
+                                    .entry(group.clone())
+                                    .or_default()
+                                    .push(RawRadioEntry {
+                                        page_idx: i,
+                                        rect,
+                                        option_value: option_value.clone(),
+                                        checked: *checked,
+                                        read_only: *read_only,
+                                        required: *required,
+                                    });
+                            }
+                            _ => {
+                                let base = if name.trim().is_empty() {
+                                    anon_counter += 1;
+                                    format!("field_{anon_counter}")
+                                } else {
+                                    name.trim().to_string()
+                                };
+                                let count = used_names.entry(base.clone()).or_insert(0);
+                                *count += 1;
+                                let unique = if *count == 1 {
+                                    base
+                                } else {
+                                    format!("{base}_{count}")
+                                };
+                                raw_standalone.push(RawStandaloneEntry {
+                                    page_idx: i,
+                                    rect,
+                                    name: unique,
+                                    read_only: *read_only,
+                                    required: *required,
+                                    kind: kind.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !raw_standalone.is_empty() || !raw_radio_order.is_empty() {
+            let af_id = next_id;
+            next_id += 1;
+            acroform_id = Some(af_id);
+
+            if pdfa3 {
+                if let Some(first_font) = font_objs.first() {
+                    acro_helv_ref_id = first_font.top_id;
+                } else {
+                    let hid = next_id;
+                    next_id += 1;
+                    acro_helv_obj = Some(hid);
+                    acro_helv_ref_id = hid;
+                }
+            } else {
+                let hid = next_id;
+                next_id += 1;
+                acro_helv_obj = Some(hid);
+                acro_helv_ref_id = hid;
+            }
+
+            let ap_id = next_id;
+            next_id += 1;
+            acro_ap_id = Some(ap_id);
+
+            for group_name in raw_radio_order {
+                if let Some(entries) = raw_radios.remove(&group_name) {
+                    let parent_id = next_id;
+                    next_id += 1;
+                    acro_root_field_ids.push(parent_id);
+                    let mut widgets = Vec::with_capacity(entries.len());
+                    let mut selected_on_name: Option<String> = None;
+                    let mut group_ro = false;
+                    let mut group_req = false;
+                    let mut used_opt_names: BTreeMap<String, usize> = BTreeMap::new();
+                    for (idx, entry) in entries.into_iter().enumerate() {
+                        let wid = next_id;
+                        next_id += 1;
+                        if let Some(slot) = page_form_annots.get_mut(entry.page_idx) {
+                            slot.push(wid);
+                        }
+                        let base_on =
+                            sanitize_pdf_name(&entry.option_value, &format!("Opt{}", idx + 1));
+                        let cnt = used_opt_names.entry(base_on.clone()).or_insert(0);
+                        *cnt += 1;
+                        let on_name = if *cnt == 1 {
+                            base_on
+                        } else {
+                            format!("{base_on}_{cnt}")
+                        };
+                        if entry.checked {
+                            selected_on_name = Some(on_name.clone());
+                        }
+                        group_ro |= entry.read_only;
+                        group_req |= entry.required;
+                        widgets.push(RadioWidgetObj {
+                            obj_id: wid,
+                            page_idx: entry.page_idx,
+                            rect: entry.rect,
+                            on_name,
+                            checked: entry.checked,
+                        });
+                    }
+                    radio_groups.push(RadioGroupObj {
+                        parent_id,
+                        name: group_name,
+                        read_only: group_ro,
+                        required: group_req,
+                        selected_on_name,
+                        widgets,
+                    });
+                }
+            }
+
+            for entry in raw_standalone {
+                let wid = next_id;
+                next_id += 1;
+                acro_root_field_ids.push(wid);
+                if let Some(slot) = page_form_annots.get_mut(entry.page_idx) {
+                    slot.push(wid);
+                }
+                standalone_fields.push(StandaloneFieldObj {
+                    obj_id: wid,
+                    page_idx: entry.page_idx,
+                    rect: entry.rect,
+                    name: entry.name,
+                    read_only: entry.read_only,
+                    required: entry.required,
+                    kind: entry.kind,
+                });
+            }
+        }
+    }
+
     // 3. Build shared Resource dictionaries.
     let mut font_resources = String::new();
     for (idx, fo) in font_objs.iter().enumerate() {
@@ -2077,6 +2330,9 @@ pub fn write_pdf_per_page(
     }
     if let Some(oid) = outlines_root_id {
         let _ = write!(catalog_dict, " /Outlines {oid} 0 R /PageMode /UseOutlines");
+    }
+    if let Some(af_id) = acroform_id {
+        let _ = write!(catalog_dict, " /AcroForm {af_id} 0 R");
     }
     catalog_dict.push_str(" >>");
     write_obj(1, catalog_dict.as_bytes());
@@ -2333,11 +2589,12 @@ pub fn write_pdf_per_page(
             }
         }
 
-        let annots_entry = if po.annot_ids.is_empty() {
+        let form_annots = page_form_annots.get(i).map_or(&[][..], Vec::as_slice);
+        let annots_entry = if po.annot_ids.is_empty() && form_annots.is_empty() {
             String::new()
         } else {
             let mut refs = String::new();
-            for (idx, aid) in po.annot_ids.iter().enumerate() {
+            for (idx, aid) in po.annot_ids.iter().chain(form_annots.iter()).enumerate() {
                 if idx > 0 {
                     refs.push(' ');
                 }
@@ -2575,6 +2832,175 @@ pub fn write_pdf_per_page(
         }
     }
 
+    // Interactive `/AcroForm` dictionary, `/DR` font, shared empty normal `/AP`, and widgets
+    if let (Some(af_id), Some(ap_id)) = (acroform_id, acro_ap_id) {
+        let mut fields_refs = String::new();
+        for (idx, fid) in acro_root_field_ids.iter().enumerate() {
+            if idx > 0 {
+                fields_refs.push(' ');
+            }
+            let _ = write!(fields_refs, "{fid} 0 R");
+        }
+        let af_dict = format!(
+            "<< /Fields [ {fields_refs} ] /DA (/Helv 9 Tf 0 0 0 rg) /DR << /Font << /Helv {acro_helv_ref_id} 0 R >> >> >>"
+        );
+        write_obj(af_id, af_dict.as_bytes());
+
+        if let Some(hid) = acro_helv_obj {
+            write_obj(
+                hid,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            );
+        }
+
+        write_obj(
+            ap_id,
+            b"<< /Type /XObject /Subtype /Form /BBox [ 0 0 1 1 ] /Resources << >> /Length 0 >>\nstream\n\nendstream",
+        );
+
+        for rg in &radio_groups {
+            let mut kids_refs = String::new();
+            for (idx, w) in rg.widgets.iter().enumerate() {
+                if idx > 0 {
+                    kids_refs.push(' ');
+                }
+                let _ = write!(kids_refs, "{} 0 R", w.obj_id);
+            }
+            // Radio (bit 16 = 32768) | NoToggleToOff (bit 15 = 16384) = 49152
+            let mut ff: u32 = 49152;
+            if rg.read_only {
+                ff |= 1;
+            }
+            if rg.required {
+                ff |= 2;
+            }
+            let val_part = match rg.selected_on_name.as_deref() {
+                Some(on) => format!(" /V /{on} /DV /{on}"),
+                None => " /V /Off /DV /Off".to_string(),
+            };
+            let parent_dict = format!(
+                "<< /FT /Btn /Ff {ff} /T {}{val_part} /Kids [ {kids_refs} ] >>",
+                format_pdf_text_string(&rg.name)
+            );
+            write_obj(rg.parent_id, parent_dict.as_bytes());
+
+            for w in &rg.widgets {
+                let page_id = page_objs
+                    .get(w.page_idx)
+                    .or_else(|| page_objs.first())
+                    .map_or(2, |p| p.page_id);
+                let as_state = if w.checked { w.on_name.as_str() } else { "Off" };
+                let wdict = format!(
+                    "<< /Type /Annot /Subtype /Widget /Parent {} 0 R /P {page_id} 0 R /F 4 /Border [ 0 0 0 ] /Rect [ {} {} {} {} ] /AS /{as_state} /AP << /N << /{} {ap_id} 0 R /Off {ap_id} 0 R >> >> >>",
+                    rg.parent_id,
+                    fmt_num(w.rect[0]),
+                    fmt_num(w.rect[1]),
+                    fmt_num(w.rect[2]),
+                    fmt_num(w.rect[3]),
+                    w.on_name
+                );
+                write_obj(w.obj_id, wdict.as_bytes());
+            }
+        }
+
+        for sf in &standalone_fields {
+            let page_id = page_objs
+                .get(sf.page_idx)
+                .or_else(|| page_objs.first())
+                .map_or(2, |p| p.page_id);
+            let rect_s = format!(
+                "[ {} {} {} {} ]",
+                fmt_num(sf.rect[0]),
+                fmt_num(sf.rect[1]),
+                fmt_num(sf.rect[2]),
+                fmt_num(sf.rect[3])
+            );
+            let t_str = format_pdf_text_string(&sf.name);
+            let mut base_ff: u32 = 0;
+            if sf.read_only {
+                base_ff |= 1;
+            }
+            if sf.required {
+                base_ff |= 2;
+            }
+            let dict = match &sf.kind {
+                FormFieldKind::Text {
+                    value,
+                    multiline,
+                    password,
+                    font_size,
+                    color,
+                } => {
+                    let mut ff = base_ff;
+                    if *multiline {
+                        ff |= 4096;
+                    }
+                    if *password {
+                        ff |= 8192;
+                    }
+                    let v_str = format_pdf_text_string(value);
+                    let da = format!(
+                        "/Helv {} Tf {} {} {} rg",
+                        fmt_num(font_size.clamp(4.0, 48.0)),
+                        fmt_num(color.r),
+                        fmt_num(color.g),
+                        fmt_num(color.b)
+                    );
+                    let ff_part = if ff != 0 {
+                        format!(" /Ff {ff}")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "<< /Type /Annot /Subtype /Widget /FT /Tx /T {t_str} /V {v_str} /DV {v_str} /DA ({da}){ff_part} /P {page_id} 0 R /F 4 /Border [ 0 0 0 ] /Rect {rect_s} /AP << /N {ap_id} 0 R >> >>"
+                    )
+                }
+                FormFieldKind::Checkbox { checked } => {
+                    let st = if *checked { "Yes" } else { "Off" };
+                    let ff_part = if base_ff != 0 {
+                        format!(" /Ff {base_ff}")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "<< /Type /Annot /Subtype /Widget /FT /Btn /T {t_str} /V /{st} /DV /{st} /AS /{st}{ff_part} /P {page_id} 0 R /F 4 /Border [ 0 0 0 ] /Rect {rect_s} /AP << /N << /Yes {ap_id} 0 R /Off {ap_id} 0 R >> >> >>"
+                    )
+                }
+                FormFieldKind::Select {
+                    options,
+                    selected,
+                    font_size,
+                    color,
+                } => {
+                    // Combo flag (bit 18 = 131072)
+                    let ff = base_ff | 131072;
+                    let mut opt_arr = String::new();
+                    for (idx, opt) in options.iter().enumerate() {
+                        if idx > 0 {
+                            opt_arr.push(' ');
+                        }
+                        opt_arr.push_str(&format_pdf_text_string(opt));
+                    }
+                    let v_str = format_pdf_text_string(selected);
+                    let da = format!(
+                        "/Helv {} Tf {} {} {} rg",
+                        fmt_num(font_size.clamp(4.0, 48.0)),
+                        fmt_num(color.r),
+                        fmt_num(color.g),
+                        fmt_num(color.b)
+                    );
+                    format!(
+                        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff {ff} /T {t_str} /Opt [ {opt_arr} ] /V {v_str} /DV {v_str} /DA ({da}) /P {page_id} 0 R /F 4 /Border [ 0 0 0 ] /Rect {rect_s} /AP << /N {ap_id} 0 R >> >>"
+                    )
+                }
+                FormFieldKind::Radio { .. } => String::new(),
+            };
+            if !dict.is_empty() {
+                write_obj(sf.obj_id, dict.as_bytes());
+            }
+        }
+    }
+
     // Cross-reference table
     let xref_pos = pdf.len();
     let size = offsets.len() + 1;
@@ -2750,6 +3176,10 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         }
     }
     let has_outlines = lossy.contains("/Type /Outlines") || lossy.contains("/Type/Outlines");
+    let has_acroform = lossy.contains("/AcroForm ") || lossy.contains("/AcroForm<");
+    let form_field_count = lossy.matches("/FT /Tx").count()
+        + lossy.matches("/FT /Btn").count()
+        + lossy.matches("/FT /Ch").count();
     let attachment_count =
         lossy.matches("/Type /EmbeddedFile").count() + lossy.matches("/Type/EmbeddedFile").count();
     let has_xmp_metadata = lossy.contains("/Type /Metadata") && lossy.contains("pdfaid:part>3<");
@@ -2781,6 +3211,8 @@ pub fn inspect_pdf(bytes: &[u8]) -> Result<PdfInfo, RenderError> {
         extgstate_count,
         has_outlines,
         outline_count,
+        has_acroform,
+        form_field_count,
     })
 }
 

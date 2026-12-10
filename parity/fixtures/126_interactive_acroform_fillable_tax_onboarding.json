@@ -1,0 +1,25 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "interactive_forms": true,
+  "expected_pdf_strings": [
+    "/AcroForm",
+    "/Fields [",
+    "/FT /Tx",
+    "/FT /Btn",
+    "/FT /Ch",
+    "/Ff 4096",
+    "/Ff 49152",
+    "/Ff 131072"
+  ],
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Interactive Fillable Vendor Onboarding Form</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 8.8pt; color: #0f172a; margin: 0; }\n.hdr { display: flex; justify-content: space-between; border-bottom: 2pt solid #1e3a8a; padding-bottom: 6pt; margin-bottom: 10pt; align-items: flex-end; }\n.hdr h1 { margin: 0; font-size: 14pt; color: #1e3a8a; }\n.box { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; margin-bottom: 8pt; background: #ffffff; }\n.box h2 { margin: 0 0 6pt 0; font-size: 9pt; text-transform: uppercase; color: #1e3a8a; }\n.g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8pt; margin-bottom: 6pt; }\nlabel.lbl { display: block; font-size: 7.4pt; font-weight: bold; color: #475569; margin-bottom: 2pt; }\ninput[type=\"text\"], input[type=\"email\"], input[type=\"date\"], select, textarea {\n  width: 100%; font-family: Helvetica, Arial, sans-serif; font-size: 8.8pt; padding: 4pt 6pt;\n  border: 1px solid #94a3b8; border-radius: 2.5pt; background: #ffffff; color: #0f172a;\n}\n.row-inline { display: flex; gap: 14pt; align-items: center; margin: 4pt 0; }\n</style></head><body>\n<div class=\"hdr\">\n  <div><h1>INTERACTIVE VENDOR TAX &amp; REMITTANCE FORM</h1><div style=\"font-size:8pt;color:#475569;\">ISO 32000-1 Fillable /AcroForm Edition · Form VN-2026</div></div>\n  <div style=\"text-align:right;font-size:8pt;\"><strong>Status: Fillable PDF</strong><br>Rev. Dec 2026</div>\n</div>\n<div class=\"box\">\n  <h2>1. Legal Entity Identification</h2>\n  <div class=\"g2\">\n    <div><label class=\"lbl\">Registered Legal Name</label><input type=\"text\" name=\"legal_name\" value=\"Helios Photonics Corporation\" required></div>\n    <div><label class=\"lbl\">Tax Identification Number (EIN / VAT)</label><input type=\"text\" name=\"tax_id\" value=\"US-92-4810293\" required></div>\n  </div>\n  <div class=\"g2\">\n    <div><label class=\"lbl\">Accounts Receivable Email</label><input type=\"email\" name=\"ar_email\" value=\"remittance@helios-photonics.example\"></div>\n    <div><label class=\"lbl\">Incorporation Jurisdiction</label>\n      <select name=\"jurisdiction\">\n        <option>California (US-CA)</option>\n        <option selected>Delaware (US-DE)</option>\n        <option>Ireland (IE)</option>\n        <option>Germany (DE)</option>\n      </select>\n    </div>\n  </div>\n  <label class=\"lbl\">Entity Classification</label>\n  <div class=\"row-inline\">\n    <span><input type=\"radio\" name=\"entity_type\" value=\"c_corp\" checked> C Corporation</span>\n    <span><input type=\"radio\" name=\"entity_type\" value=\"llc\"> Limited Liability Company</span>\n    <span><input type=\"radio\" name=\"entity_type\" value=\"partnership\"> Partnership</span>\n  </div>\n</div>\n<div class=\"box\">\n  <h2>2. Settlement &amp; Compliance Declarations</h2>\n  <div class=\"g2\">\n    <div><label class=\"lbl\">Settlement Currency</label>\n      <select name=\"currency\">\n        <option selected>USD ($)</option>\n        <option>EUR (€)</option>\n        <option>GBP (£)</option>\n      </select>\n    </div>\n    <div><label class=\"lbl\">Effective Certification Date</label><input type=\"date\" name=\"cert_date\" value=\"2026-12-10\"></div>\n  </div>\n  <div class=\"row-inline\">\n    <span><input type=\"checkbox\" name=\"cert_w9\" checked> W-9 / W-8BEN-E Attached</span>\n    <span><input type=\"checkbox\" name=\"cert_sanctions\" checked> Sanctions Screening Cleared</span>\n    <span><input type=\"checkbox\" name=\"cert_backup\"> Subject to Backup Withholding</span>\n  </div>\n  <div style=\"margin-top:6pt;\">\n    <label class=\"lbl\">Wire Routing &amp; Special Remittance Instructions</label>\n    <textarea name=\"wire_notes\" rows=\"3\">ACH / Fedwire settlement via First Republic Commercial Treasury. Include invoice number and PO reference in ISO 20022 remittance field.</textarea>\n  </div>\n</div>\n<div class=\"box\">\n  <h2>3. Authorized Signatory</h2>\n  <div class=\"g2\">\n    <div><label class=\"lbl\">Officer Name &amp; Title</label><input type=\"text\" name=\"officer\" value=\"Hannah Lindqvist, Corporate Controller\"></div>\n    <div><label class=\"lbl\">Signature Date</label><input type=\"date\" name=\"sig_date\" value=\"2026-12-10\"></div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "INTERACTIVE VENDOR TAX",
+    "Helios Photonics Corporation",
+    "Delaware (US-DE)",
+    "Hannah Lindqvist"
+  ]
+}

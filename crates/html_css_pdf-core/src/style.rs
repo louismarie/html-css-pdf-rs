@@ -154,6 +154,20 @@ impl GridLinePlacement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WritingMode {
+    #[default]
+    HorizontalTb,
+    VerticalRl,
+    VerticalLr,
+}
+
+impl WritingMode {
+    pub fn is_vertical(self) -> bool {
+        !matches!(self, WritingMode::HorizontalTb)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundRepeat {
     #[default]
     Repeat,
@@ -422,6 +436,9 @@ pub struct ComputedStyle {
     pub break_after: bool,
     pub break_after_avoid: bool,
     pub break_inside_avoid: bool,
+    pub orphans: usize,
+    pub widows: usize,
+    pub writing_mode: WritingMode,
     pub page_name: Option<String>,
     pub string_set: Vec<(String, String)>,
     pub float: Float,
@@ -535,6 +552,9 @@ impl Default for ComputedStyle {
             break_after: false,
             break_after_avoid: false,
             break_inside_avoid: false,
+            orphans: 2,
+            widows: 2,
+            writing_mode: WritingMode::HorizontalTb,
             page_name: None,
             string_set: Vec::new(),
             float: Float::None,
@@ -674,10 +694,11 @@ mark { background-color: yellow; color: black }
 input[type="hidden"] { display: none }
 input, select, textarea, progress, meter { display: inline-block }
 select, progress, meter, input[type="checkbox"], input[type="radio"], input[type="submit"], input[type="button"], input[type="reset"] { box-sizing: border-box }
-input, select, textarea { font-family: sans-serif; font-size: 13.333px; color: #000000; background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; padding: 1px 2px }
-select { padding: 1px 4px }
+input, select, textarea { font-family: sans-serif; font-size: 13.333px; line-height: normal; color: #000000; background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; padding: 1px 2px }
+select { background-color: #efefef; padding: 1px 4px }
 textarea { font-family: monospace; padding: 2px }
 input[type="checkbox"], input[type="radio"] { border: none; background-color: transparent; padding: 0; margin: 3px 3px 3px 4px; border-radius: 0 }
+input[type="radio"] { margin: 3px 3px 0px 5px }
 input[type="submit"], input[type="button"], input[type="reset"] { background-color: #efefef; padding: 1px 6px; text-align: center }
 "#;
 
@@ -724,6 +745,9 @@ const INHERITED: &[&str] = &[
     "caption-side",
     "page",
     "accent-color",
+    "orphans",
+    "widows",
+    "writing-mode",
 ];
 
 /// Expand a shorthand declaration into longhands (unknown properties pass
@@ -2617,6 +2641,9 @@ fn compute(
         visibility_hidden: parent.visibility_hidden,
         page_name: parent.page_name.clone(),
         accent_color: parent.accent_color,
+        orphans: parent.orphans,
+        widows: parent.widows,
+        writing_mode: parent.writing_mode,
         ..initial.clone()
     };
     if sp.is_empty() {
@@ -3351,6 +3378,40 @@ fn compute(
     }
     if let Some(v) = get("break-inside") {
         cs.break_inside_avoid = v.to_ascii_lowercase().starts_with("avoid");
+    }
+    if let Some(v) = get("orphans") {
+        let low = v.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.orphans = parent.orphans;
+        } else if low == "initial" {
+            cs.orphans = 2;
+        } else if let Ok(n) = low.parse::<usize>() {
+            if n >= 1 {
+                cs.orphans = n.min(64);
+            }
+        }
+    }
+    if let Some(v) = get("widows") {
+        let low = v.to_ascii_lowercase();
+        if low == "inherit" {
+            cs.widows = parent.widows;
+        } else if low == "initial" {
+            cs.widows = 2;
+        } else if let Ok(n) = low.parse::<usize>() {
+            if n >= 1 {
+                cs.widows = n.min(64);
+            }
+        }
+    }
+    if let Some(v) = get("writing-mode") {
+        let low = v.to_ascii_lowercase();
+        match low.as_str() {
+            "inherit" => cs.writing_mode = parent.writing_mode,
+            "initial" | "horizontal-tb" => cs.writing_mode = WritingMode::HorizontalTb,
+            "vertical-rl" | "sideways-rl" => cs.writing_mode = WritingMode::VerticalRl,
+            "vertical-lr" | "sideways-lr" => cs.writing_mode = WritingMode::VerticalLr,
+            _ => {}
+        }
     }
     if let Some(v) = get("page") {
         let low = v.to_ascii_lowercase();

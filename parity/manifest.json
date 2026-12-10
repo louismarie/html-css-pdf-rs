@@ -612,6 +612,76 @@
       "id": "122_comprehensive_pass8_kitchen_sink",
       "description": "Comprehensive Pass 8 combined packet exercising grid-template-areas, repeat(auto-fit, minmax()), flex order/align-self, all HTML form controls, SVG defs/symbol/use/clipPath/dashoffset/preserveAspectRatio, background-size/repeat, and outline-offset",
       "fixture": "fixtures/122_comprehensive_pass8_kitchen_sink.json"
+    },
+    {
+      "id": "123_nested_counters_legal_specification",
+      "description": "Multi-page hierarchical legal & technical specification using nested CSS counters(section, '.', decimal) producing 1, 1.1, 1.1.1, 1.2, 2, 2.1 numbering",
+      "fixture": "fixtures/123_nested_counters_legal_specification.json"
+    },
+    {
+      "id": "124_multicolumn_newsletter_column_span_orphans_widows",
+      "description": "Multi-column editorial newsletter with column-span: all masthead and pull-quote banners plus orphans: 3 / widows: 3 pagination rules",
+      "fixture": "fixtures/124_multicolumn_newsletter_column_span_orphans_widows.json"
+    },
+    {
+      "id": "125_writing_mode_vertical_rl_sidebar_and_table",
+      "description": "Vertical sidebar spine and rotated table header matrix using CSS writing-mode: vertical-rl",
+      "fixture": "fixtures/125_writing_mode_vertical_rl_sidebar_and_table.json"
+    },
+    {
+      "id": "126_interactive_acroform_fillable_tax_onboarding",
+      "description": "Interactive PDF /AcroForm fillable vendor onboarding & tax compliance form emitting /FT /Tx, /FT /Btn (checkbox + radio group), and /FT /Ch widgets with Poppler zero-stderr",
+      "fixture": "fixtures/126_interactive_acroform_fillable_tax_onboarding.json"
+    },
+    {
+      "id": "127_interactive_acroform_pdfa3_compliance_form",
+      "description": "Combined ISO 19005-3 PDF/A-3b archival output with interactive /AcroForm widgets and zero unembedded Type1 fonts",
+      "fixture": "fixtures/127_interactive_acroform_pdfa3_compliance_form.json"
+    },
+    {
+      "id": "128_multicurrency_saas_billing_ledger",
+      "description": "Multi-page multi-currency SaaS billing ledger (EUR/USD/GBP/CHF) with repeating thead/tfoot, FX summary KPI grid, and @page running headers",
+      "fixture": "fixtures/128_multicurrency_saas_billing_ledger.json"
+    },
+    {
+      "id": "129_pharma_lab_coa_specifications",
+      "description": "Pharmaceutical analytical laboratory Certificate of Analysis (COA) with chemical sub/sup formulas, analytical spec table, pass badges, and QA sign-off",
+      "fixture": "fixtures/129_pharma_lab_coa_specifications.json"
+    },
+    {
+      "id": "130_airline_eticket_itinerary_receipt",
+      "description": "International multi-segment airline e-ticket itinerary receipt with flight segment cards, SVG barcode, baggage grid, and fare breakdown table",
+      "fixture": "fixtures/130_airline_eticket_itinerary_receipt.json"
+    },
+    {
+      "id": "131_engineering_datasheet_electrical_specs",
+      "description": "Semiconductor hardware engineering datasheet with 2-column feature overview, SVG IC pinout diagram, and absolute maximum ratings table",
+      "fixture": "fixtures/131_engineering_datasheet_electrical_specs.json"
+    },
+    {
+      "id": "132_architecture_blueprint_title_block",
+      "description": "A4 landscape architectural blueprint sheet with ISO technical border frame, SVG structural floorplan schematic, revision table, and title block",
+      "fixture": "fixtures/132_architecture_blueprint_title_block.json"
+    },
+    {
+      "id": "133_dark_mode_executive_pitch_deck",
+      "description": "3-slide landscape dark-mode executive pitch deck with linear/radial gradients, KPI grid, SVG revenue bar chart, and break-before: page slide transitions",
+      "fixture": "fixtures/133_dark_mode_executive_pitch_deck.json"
+    },
+    {
+      "id": "134_academic_thesis_nested_counters_orphans",
+      "description": "Multi-page academic thesis chapters combining nested counters(chap, '.') section numbering, orphans: 3 / widows: 3 guards, and break-before: page chapter starts",
+      "fixture": "fixtures/134_academic_thesis_nested_counters_orphans.json"
+    },
+    {
+      "id": "135_vertical_rl_magazine_feature_spread",
+      "description": "Editorial magazine spread combining a writing-mode: vertical-rl side spine, 2-column article flow, and column-span: all headline and pull-quote",
+      "fixture": "fixtures/135_vertical_rl_magazine_feature_spread.json"
+    },
+    {
+      "id": "136_comprehensive_pass9_enterprise_packet",
+      "description": "Comprehensive Pass 9 enterprise packet combining interactive /AcroForm widgets, nested counters(section, '.'), writing-mode: vertical-rl sidebar, column-span: all multi-column summary, orphans/widows, and break-before: page",
+      "fixture": "fixtures/136_comprehensive_pass9_enterprise_packet.json"
     }
   ]
 }

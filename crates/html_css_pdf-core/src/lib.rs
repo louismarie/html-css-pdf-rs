@@ -135,6 +135,10 @@ pub struct RenderOptions {
     /// Optional Gotenberg `footer.html` template rendered into the bottom margin area of every page.
     #[serde(default)]
     pub footer_html: Option<String>,
+    /// Emit interactive ISO 32000-1 PDF `/AcroForm` fillable widget annotations (`/FT /Tx`,
+    /// `/FT /Btn`, `/FT /Ch`) aligned to laid-out HTML form controls (`<input>`, `<select>`, `<textarea>`).
+    #[serde(default)]
+    pub interactive_forms: bool,
 }
 
 fn default_bookmarks() -> bool {
@@ -173,6 +177,7 @@ impl Default for RenderOptions {
             scale: 1.0,
             header_html: None,
             footer_html: None,
+            interactive_forms: false,
         }
     }
 }
@@ -1387,6 +1392,7 @@ pub fn render_html_to_pdf_with_cache(
         opts.pdfa3,
         opts.bookmarks,
         eff_scale,
+        opts.interactive_forms,
     )?;
 
     Ok(PdfArtifact {
@@ -3337,6 +3343,238 @@ body {{ font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; margin: 0; 
             if let Ok(art) = res {
                 let info = inspect_pdf(&art.bytes);
                 prop_assert!(info.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn emits_interactive_acroform_fields_tx_btn_radio_ch_and_pdfa3_compat() {
+        let html = r#"<!doctype html><html><head><style>
+        @page { size: A4; margin: 14mm; }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9pt; }
+        input[type="text"], input[type="date"], input[type="password"], select, textarea { width: 180pt; padding: 3pt 5pt; }
+        </style></head><body>
+        <h1>Vendor Tax Form</h1>
+        <input type="text" name="legal_name" value="Northwind Labs (US)" required>
+        <input type="date" name="eff_date" value="2026-12-10" readonly>
+        <input type="password" name="pin" value="secret">
+        <textarea name="notes" rows="3">Line one
+Line two</textarea>
+        <input type="checkbox" name="w9_ok" checked>
+        <input type="checkbox" name="exempt">
+        <input type="radio" name="entity" value="llc" checked>
+        <input type="radio" name="entity" value="corp">
+        <select name="jurisdiction">
+          <option>California</option>
+          <option selected>Delaware</option>
+          <option>New York</option>
+        </select>
+        </body></html>"#;
+
+        // Default off: no /AcroForm
+        let static_art = render_html_to_pdf(html, &RenderOptions::default()).expect("static form");
+        let static_info = inspect_pdf(&static_art.bytes).expect("inspect static");
+        assert!(!static_info.has_acroform);
+        assert_eq!(static_info.form_field_count, 0);
+
+        // Interactive AcroForm enabled
+        let opts = RenderOptions {
+            interactive_forms: true,
+            ..RenderOptions::default()
+        };
+        let art1 = render_html_to_pdf(html, &opts).expect("interactive form 1");
+        let art2 = render_html_to_pdf(html, &opts).expect("interactive form 2");
+        assert_eq!(
+            art1.bytes, art2.bytes,
+            "AcroForm output must be deterministic"
+        );
+
+        let info = inspect_pdf(&art1.bytes).expect("inspect acroform");
+        assert!(info.has_acroform);
+        assert!(info.has_xref && info.has_eof);
+        // 4 Tx (text, date, password, textarea) + 2 Checkbox + 1 Radio parent + 1 Select = 8 fields
+        assert_eq!(info.form_field_count, 8);
+
+        let lossy = String::from_utf8_lossy(&art1.bytes);
+        assert!(lossy.contains("/AcroForm "));
+        assert!(lossy.contains("/Fields ["));
+        assert!(lossy.contains("/FT /Tx"));
+        assert!(lossy.contains("/FT /Btn"));
+        assert!(lossy.contains("/FT /Ch"));
+        assert!(
+            lossy.contains("/Ff 4096"),
+            "textarea must set Multiline flag"
+        );
+        assert!(
+            lossy.contains("/Ff 8192"),
+            "password must set Password flag"
+        );
+        assert!(
+            lossy.contains("/Ff 49152"),
+            "radio group must set Radio|NoToggleToOff"
+        );
+        assert!(lossy.contains("/Ff 131072"), "select must set Combo flag");
+        assert!(lossy.contains("/Opt ["));
+        assert!(
+            lossy.contains("/V (12/10/2026)"),
+            "date input uses formatted display value"
+        );
+        assert!(lossy.contains("/V /Yes"));
+        assert!(lossy.contains("/V /llc"));
+        assert!(lossy.contains("/V (Delaware)"));
+
+        // Combined PDF/A-3b + AcroForm must keep zero unembedded Type1 fonts
+        let pdfa_opts = RenderOptions {
+            interactive_forms: true,
+            pdfa3: true,
+            ..RenderOptions::default()
+        };
+        let pdfa_art = render_html_to_pdf(html, &pdfa_opts).expect("pdfa3 acroform");
+        let pdfa_info = inspect_pdf(&pdfa_art.bytes).expect("inspect pdfa3 acroform");
+        assert!(pdfa_info.has_acroform);
+        assert_eq!(pdfa_info.form_field_count, 8);
+        assert_eq!(pdfa_info.unembedded_font_count, 0);
+    }
+
+    #[test]
+    fn nested_counters_column_span_orphans_widows_and_writing_mode() {
+        let html = r#"<!doctype html><html><head><style>
+        @page { size: A4; margin: 15mm; }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 9.5pt; }
+        ol.legal { counter-reset: sec; list-style-type: none; padding-left: 14pt; }
+        ol.legal > li::before { counter-increment: sec; content: counters(sec, ".", decimal) " "; font-weight: bold; }
+        .cols { column-count: 2; column-gap: 14pt; }
+        .span-all { column-span: all; font-weight: bold; margin: 6pt 0; }
+        .wrap { display: flex; gap: 8pt; }
+        .vside { writing-mode: vertical-rl; padding: 6pt; background: #1e293b; color: #fff; }
+        .vlr { writing-mode: vertical-lr; padding: 6pt; }
+        th.vh { writing-mode: vertical-rl; height: 70pt; }
+        p.strict-flow { orphans: 4; widows: 4; }
+        </style></head><body>
+        <ol class="legal">
+          <li>Definitions
+            <ol class="legal">
+              <li>Scope
+                <ol class="legal"><li>Subsidiaries</li></ol>
+              </li>
+              <li>Exclusions</li>
+            </ol>
+          </li>
+          <li>Governance
+            <ol class="legal"><li>Audit Rights</li></ol>
+          </li>
+        </ol>
+        <div class="cols">
+          <div class="span-all">FULL WIDTH BANNER</div>
+          <p class="strict-flow">Column paragraph alpha with enough content to flow smoothly across balanced multi-column tracks.</p>
+          <p class="strict-flow">Column paragraph beta validating column-span and orphans/widows rules cleanly.</p>
+        </div>
+        <div class="wrap">
+          <div class="vside">VERTICAL SIDEBAR</div>
+          <div class="vlr">LEFT TO RIGHT</div>
+          <table><thead><tr><th>Item</th><th class="vh">Latency</th></tr></thead>
+          <tbody><tr><td>Core</td><td>2ms</td></tr></tbody></table>
+        </div>
+        </body></html>"#;
+
+        let art = render_html_to_pdf(html, &RenderOptions::default()).expect("render pass9 css");
+        let info = inspect_pdf(&art.bytes).expect("inspect pass9 css");
+        assert_eq!(info.page_count, 1);
+        for expected in [
+            "1",
+            "1.1",
+            "1.1.1",
+            "1.2",
+            "2",
+            "2.1",
+            "FULL WIDTH BANNER",
+            "VERTICAL SIDEBAR",
+            "Latency",
+        ] {
+            assert!(
+                art.extracted_text.contains(expected),
+                "missing expected text '{expected}' in: {}",
+                art.extracted_text
+            );
+        }
+        // Verify rotated cm transform was emitted for vertical-rl / vertical-lr
+        let lossy = String::from_utf8_lossy(&art.bytes);
+        assert!(
+            lossy.contains("0 -1 1 0 "),
+            "expected 90deg CW PDF cm transform for vertical-rl"
+        );
+
+        // Verify orphans/widows pagination behavior directly
+        let make_orphan_doc = |orphans: usize, widows: usize| {
+            format!(
+                r#"<!doctype html><html><head><style>
+                @page {{ size: 200pt 120pt; margin: 10pt; }}
+                body {{ margin: 0; font-family: Helvetica, Arial, sans-serif; font-size: 10pt; line-height: 15pt; }}
+                .spacer {{ height: 68pt; }}
+                p {{ margin: 0; orphans: {orphans}; widows: {widows}; }}
+                </style></head><body>
+                <div class="spacer">Top block</div>
+                <p>Line one text here. Line two text here. Line three text here. Line four text here. Line five text here. Line six text here.</p>
+                </body></html>"#
+            )
+        };
+        let split_ok = render_html_to_pdf(&make_orphan_doc(1, 1), &RenderOptions::default())
+            .expect("orphans 1");
+        let keep_together = render_html_to_pdf(&make_orphan_doc(4, 4), &RenderOptions::default())
+            .expect("orphans 4");
+        assert_eq!(split_ok.page_count, 2);
+        assert_eq!(keep_together.page_count, 2);
+        // With orphans: 4, none of the paragraph lines fit with 4-line orphan guard below 68pt spacer,
+        // so the PDF streams differ as the entire paragraph moves cleanly to page 2.
+        assert_ne!(split_ok.bytes, keep_together.bytes);
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_pass9_acroform_counters_writing_mode_orphans_widows_never_panic(
+            interactive in proptest::bool::ANY,
+            pdfa3 in proptest::bool::ANY,
+            orphans in 0usize..12usize,
+            widows in 0usize..12usize,
+            wm in prop_oneof!["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "bogus"],
+            cspan in prop_oneof!["none", "all", "invalid"],
+            fname in "[a-zA-Z0-9_()\\\\ -]{0,24}",
+            fval in "[a-zA-Z0-9_()\\\\ €é-]{0,32}",
+            checked in proptest::bool::ANY,
+        ) {
+            let chk = if checked { "checked" } else { "" };
+            let html = format!(
+                r#"<!doctype html><html><head><style>
+                ol {{ counter-reset: s; list-style: none; }}
+                li::before {{ counter-increment: s; content: counters(s, ".") " "; }}
+                .mc {{ column-count: 2; orphans: {orphans}; widows: {widows}; }}
+                .sp {{ column-span: {cspan}; }}
+                .vm {{ writing-mode: {wm}; padding: 4pt; }}
+                </style></head><body>
+                <ol><li>A<ol><li>B</li></ol></li></ol>
+                <div class="mc"><div class="sp">Banner</div><p>Para one with words.</p></div>
+                <div class="vm">Vertical text</div>
+                <input type="text" name="{fname}" value="{fval}">
+                <input type="checkbox" name="{fname}" {chk}>
+                <input type="radio" name="{fname}" value="a" {chk}>
+                <input type="radio" name="{fname}" value="b">
+                <select name="{fname}"><option selected>{fval}</option><option>Alt</option></select>
+                <textarea name="{fname}" rows="2">{fval}</textarea>
+                </body></html>"#
+            );
+            let opts = RenderOptions {
+                interactive_forms: interactive,
+                pdfa3,
+                ..RenderOptions::default()
+            };
+            let res = render_html_to_pdf(&html, &opts);
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                let info = inspect_pdf(&art.bytes);
+                prop_assert!(info.is_ok());
+                if let Ok(i) = info {
+                    prop_assert_eq!(i.has_acroform, interactive);
+                }
             }
         }
     }

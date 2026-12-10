@@ -646,6 +646,9 @@ fn handle_gotenberg_html(
             "pdfa" => {
                 opts.pdfa3 = val.to_ascii_lowercase().contains("3b");
             }
+            "interactiveforms" => {
+                opts.interactive_forms = parse_gotenberg_bool(&val);
+            }
             _ => {}
         }
     }

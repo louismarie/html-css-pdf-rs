@@ -24,7 +24,7 @@ use crate::style::{
     ComputedStyle, CssGradient, Display, Float, GradientStop, GridLinePlacement, GridTrack,
     Justify, LineHeight, LinearDirection, ListStyle, OverflowWrap, Position, PseudoStyles,
     RadialShape, RadialSize, TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign,
-    WhiteSpace, WordBreak,
+    WhiteSpace, WordBreak, WritingMode,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -91,6 +91,34 @@ impl LinkTarget {
             LinkTarget::Uri(href.to_string())
         }
     }
+}
+
+/// Interactive PDF `/AcroForm` field semantics attached to a laid-out HTML form control.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormFieldKind {
+    /// Single-line or multi-line text field (`/FT /Tx`).
+    Text {
+        value: String,
+        multiline: bool,
+        password: bool,
+        font_size: f64,
+        color: Color,
+    },
+    /// Independent checkbox (`/FT /Btn`).
+    Checkbox { checked: bool },
+    /// Radio button belonging to a named mutually-exclusive group (`/FT /Btn`, `/Ff 49152`).
+    Radio {
+        group: String,
+        option_value: String,
+        checked: bool,
+    },
+    /// Drop-down combo box (`/FT /Ch`, `/Ff 131072`).
+    Select {
+        options: Vec<String>,
+        selected: String,
+        font_size: f64,
+        color: Color,
+    },
 }
 
 /// A positioned paint primitive. Coordinates are in pt relative to the
@@ -202,6 +230,17 @@ pub enum Item {
         h: f64,
         target: LinkTarget,
     },
+    /// Interactive PDF `/AcroForm` widget annotation marker (y downwards, pt).
+    FormField {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        name: String,
+        read_only: bool,
+        required: bool,
+        kind: FormFieldKind,
+    },
     /// Non-painting anchor destination marker for internal `#id` links.
     Anchor { id: String, x: f64, y: f64 },
     /// Non-painting heading bookmark marker for PDF `/Outlines` (`level`: 1..=3).
@@ -236,7 +275,8 @@ impl Item {
             | Item::BoxShadow { x, y, .. }
             | Item::PushClip { x, y, .. }
             | Item::Text { x, y, .. }
-            | Item::Link { x, y, .. } => {
+            | Item::Link { x, y, .. }
+            | Item::FormField { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -2359,6 +2399,8 @@ pub struct LayoutEngine<'a> {
     uncleared_float_r: f64,
     /// Definite content height (pt) of the immediate parent block (for percentage `height: 100%` children).
     parent_content_h: Option<f64>,
+    /// `true` while laying out children inside a `writing-mode: vertical-*` local coordinate frame.
+    in_vertical: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -2426,6 +2468,7 @@ impl<'a> LayoutEngine<'a> {
             uncleared_float_l: 0.0,
             uncleared_float_r: 0.0,
             parent_content_h: None,
+            in_vertical: false,
         }
     }
 
@@ -2506,6 +2549,146 @@ impl<'a> LayoutEngine<'a> {
         selected_opt.or(first_opt).unwrap_or_default()
     }
 
+    fn select_option_texts(&self, select_node: NodeId) -> Vec<String> {
+        let mut opts = Vec::new();
+        for &c in self.doc.children(select_node) {
+            match self.doc.element_name(c) {
+                Some("option") => {
+                    let mut txt = String::new();
+                    self.collect_plain_text(c, &mut txt, 0);
+                    let txt = txt.trim().to_string();
+                    if !txt.is_empty() {
+                        opts.push(txt);
+                    }
+                }
+                Some("optgroup") => {
+                    for &gc in self.doc.children(c) {
+                        if self.doc.element_name(gc) == Some("option") {
+                            let mut txt = String::new();
+                            self.collect_plain_text(gc, &mut txt, 0);
+                            let txt = txt.trim().to_string();
+                            if !txt.is_empty() {
+                                opts.push(txt);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        opts
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_form_field_item(
+        &self,
+        node: NodeId,
+        cs: &ComputedStyle,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        out: &mut Vec<Item>,
+    ) {
+        if cs.visibility_hidden || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let Some(tag) = self.doc.element_name(node) else {
+            return;
+        };
+        let raw_name = self
+            .doc
+            .attr(node, "name")
+            .or_else(|| self.doc.attr(node, "id"))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let read_only =
+            self.doc.attr(node, "readonly").is_some() || self.doc.attr(node, "disabled").is_some();
+        let required = self.doc.attr(node, "required").is_some();
+        let kind = match tag {
+            "input" => {
+                let itype = self
+                    .doc
+                    .attr(node, "type")
+                    .map(str::trim)
+                    .unwrap_or("text")
+                    .to_ascii_lowercase();
+                match itype.as_str() {
+                    "hidden" | "submit" | "button" | "reset" | "image" => return,
+                    "checkbox" => FormFieldKind::Checkbox {
+                        checked: self.doc.attr(node, "checked").is_some(),
+                    },
+                    "radio" => {
+                        let group = if raw_name.is_empty() {
+                            "radio_group".to_string()
+                        } else {
+                            raw_name.clone()
+                        };
+                        let option_value = self
+                            .doc
+                            .attr(node, "value")
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or("on")
+                            .to_string();
+                        FormFieldKind::Radio {
+                            group,
+                            option_value,
+                            checked: self.doc.attr(node, "checked").is_some(),
+                        }
+                    }
+                    _ => {
+                        let raw_val = self.doc.attr(node, "value").unwrap_or("");
+                        let value = if itype == "date" && !raw_val.is_empty() {
+                            Self::format_date_display(raw_val)
+                        } else {
+                            raw_val.to_string()
+                        };
+                        FormFieldKind::Text {
+                            value,
+                            multiline: false,
+                            password: itype == "password",
+                            font_size: cs.font_size,
+                            color: cs.color,
+                        }
+                    }
+                }
+            }
+            "textarea" => {
+                let mut raw = String::new();
+                self.collect_plain_text(node, &mut raw, 0);
+                if raw.starts_with('\n') {
+                    raw.remove(0);
+                }
+                FormFieldKind::Text {
+                    value: raw,
+                    multiline: true,
+                    password: false,
+                    font_size: cs.font_size,
+                    color: cs.color,
+                }
+            }
+            "select" => FormFieldKind::Select {
+                options: self.select_option_texts(node),
+                selected: self.selected_option_text(node),
+                font_size: cs.font_size,
+                color: cs.color,
+            },
+            _ => return,
+        };
+        out.push(Item::FormField {
+            x,
+            y,
+            w,
+            h,
+            name: raw_name,
+            read_only,
+            required,
+            kind,
+        });
+    }
+
     fn select_max_option_width(&self, select_node: NodeId, font: FontKey, size: f64) -> f64 {
         let mut max_w = 0.0f64;
         let mut stack: Vec<NodeId> = self
@@ -2534,6 +2717,31 @@ impl<'a> LayoutEngine<'a> {
         max_w
     }
 
+    /// Format an HTML `<input type="date">` ISO value (`YYYY-MM-DD`) as `MM/DD/YYYY`
+    /// matching Chromium's default en-US print display; non-ISO values pass through unchanged.
+    fn format_date_display(raw: &str) -> String {
+        let s = raw.trim();
+        let bytes = s.as_bytes();
+        if bytes.len() == 10
+            && bytes.get(4) == Some(&b'-')
+            && bytes.get(7) == Some(&b'-')
+            && bytes
+                .get(0..4)
+                .is_some_and(|y| y.iter().all(u8::is_ascii_digit))
+            && bytes
+                .get(5..7)
+                .is_some_and(|m| m.iter().all(u8::is_ascii_digit))
+            && bytes
+                .get(8..10)
+                .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        {
+            if let (Some(y), Some(m), Some(d)) = (s.get(0..4), s.get(5..7), s.get(8..10)) {
+                return format!("{m}/{d}/{y}");
+            }
+        }
+        raw.to_string()
+    }
+
     fn collect_plain_text(&self, node: NodeId, out: &mut String, depth: usize) {
         if depth > 16 {
             return;
@@ -2556,7 +2764,7 @@ impl<'a> LayoutEngine<'a> {
             LineHeight::Factor(f) => f * cs.font_size,
             LineHeight::Pt(p) => p,
         }
-        .max(cs.font_size * 1.15);
+        .max(cs.font_size);
         match name {
             "input" => {
                 let itype = self
@@ -2597,14 +2805,19 @@ impl<'a> LayoutEngine<'a> {
                             .unwrap_or(default_chars)
                             .min(120);
                         let ch_w = self.fonts.char_width(font, '0', cs.font_size).max(4.0);
-                        ((chars as f64 * ch_w * 1.05).max(40.0 * PX), lh)
+                        let h = if itype == "date" {
+                            lh.max(cs.font_size * 1.32)
+                        } else {
+                            lh
+                        };
+                        ((chars as f64 * ch_w * 1.05).max(40.0 * PX), h)
                     }
                 }
             }
             "select" => {
                 let chev_w = (cs.font_size * 1.25).clamp(11.0, 18.0);
                 let text_w = self.select_max_option_width(node, font, cs.font_size);
-                ((text_w + chev_w + 4.0).max(48.0 * PX), lh + 1.25 * PX)
+                ((text_w + chev_w + 4.0).max(48.0 * PX), lh + 2.0 * PX)
             }
             "textarea" => {
                 let cols = self
@@ -2623,10 +2836,11 @@ impl<'a> LayoutEngine<'a> {
                     .min(100);
                 let ch_w = self.fonts.char_width(font, '0', cs.font_size).max(4.0);
                 let row_h = match cs.line_height {
-                    LineHeight::Normal => cs.font_size * 1.18,
+                    LineHeight::Normal => lm.normal_line_height,
                     LineHeight::Factor(f) => f * cs.font_size,
                     LineHeight::Pt(p) => p,
-                };
+                }
+                .max(cs.font_size);
                 (
                     (cols as f64 * ch_w).max(40.0 * PX),
                     (rows as f64 * row_h).max(row_h),
@@ -3047,6 +3261,8 @@ impl<'a> LayoutEngine<'a> {
                         let (display_txt, txt_color) = if !raw_val.is_empty() {
                             if itype == "password" {
                                 ("•".repeat(raw_val.chars().count()), cs.color)
+                            } else if itype == "date" {
+                                (Self::format_date_display(raw_val), cs.color)
                             } else {
                                 (raw_val.to_string(), cs.color)
                             }
@@ -3062,12 +3278,12 @@ impl<'a> LayoutEngine<'a> {
                         };
                         out.push(Item::PushClip { x, y, w, h, r: 0.0 });
                         if !display_txt.is_empty() {
-                            let avail_txt_w = (w - icon_reserve - 2.0).max(0.0);
+                            let avail_txt_w = (w - icon_reserve).max(0.0);
                             let tw = self.fonts.text_width(font, &display_txt, cs.font_size);
                             let tx = match cs.text_align {
-                                TextAlign::Center => x + 1.0 + ((avail_txt_w - tw) * 0.5).max(0.0),
-                                TextAlign::Right => x + 1.0 + (avail_txt_w - tw).max(0.0),
-                                _ => x + 1.5,
+                                TextAlign::Center => x + ((avail_txt_w - tw) * 0.5).max(0.0),
+                                TextAlign::Right => x + (avail_txt_w - tw).max(0.0),
+                                _ => x,
                             };
                             let ty = y + (h + lm.ascent - lm.descent) * 0.5;
                             out.push(Item::Text {
@@ -3084,7 +3300,12 @@ impl<'a> LayoutEngine<'a> {
                             let sz = (cs.font_size * 0.85).clamp(7.0, 10.5);
                             let ix = x + w - sz - 2.0;
                             let iy = y + (h - sz) * 0.5;
-                            let sw = 0.65;
+                            let sw = 0.75;
+                            let icon_col = Color {
+                                r: 0.063,
+                                g: 0.063,
+                                b: 0.063,
+                            };
                             out.push(Item::RoundStroke {
                                 x: ix,
                                 y: iy + sz * 0.12,
@@ -3092,7 +3313,7 @@ impl<'a> LayoutEngine<'a> {
                                 h: sz * 0.88,
                                 r: 1.0,
                                 width: sw,
-                                color: border_gray,
+                                color: icon_col,
                                 dash: None,
                             });
                             out.push(Item::Line {
@@ -3101,7 +3322,7 @@ impl<'a> LayoutEngine<'a> {
                                 x2: ix + sz,
                                 y2: iy + sz * 0.38,
                                 width: sw,
-                                color: border_gray,
+                                color: icon_col,
                                 dash: None,
                             });
                             out.push(Item::Line {
@@ -3110,7 +3331,7 @@ impl<'a> LayoutEngine<'a> {
                                 x2: ix + sz * 0.28,
                                 y2: iy + sz * 0.22,
                                 width: sw,
-                                color: border_gray,
+                                color: icon_col,
                                 dash: None,
                             });
                             out.push(Item::Line {
@@ -3119,7 +3340,7 @@ impl<'a> LayoutEngine<'a> {
                                 x2: ix + sz * 0.72,
                                 y2: iy + sz * 0.22,
                                 width: sw,
-                                color: border_gray,
+                                color: icon_col,
                                 dash: None,
                             });
                         }
@@ -3134,7 +3355,7 @@ impl<'a> LayoutEngine<'a> {
                 if !txt.is_empty() {
                     let ty = y + (h + lm.ascent - lm.descent) * 0.5;
                     out.push(Item::Text {
-                        x: x + 1.5,
+                        x,
                         y: ty,
                         font,
                         size: cs.font_size,
@@ -3191,8 +3412,8 @@ impl<'a> LayoutEngine<'a> {
                         LineHeight::Factor(f) => f * cs.font_size,
                         LineHeight::Pt(p) => p,
                     }
-                    .max(cs.font_size * 1.15);
-                    let max_lw = (w - 3.0).max(1.0);
+                    .max(cs.font_size);
+                    let max_lw = w.max(1.0);
                     let mut lines: Vec<String> = Vec::new();
                     for para in content.split('\n') {
                         if para.is_empty() {
@@ -3223,7 +3444,7 @@ impl<'a> LayoutEngine<'a> {
                         }
                         if !line.is_empty() {
                             out.push(Item::Text {
-                                x: x + 1.5,
+                                x,
                                 y: ly,
                                 font,
                                 size: cs.font_size,
@@ -3251,7 +3472,7 @@ impl<'a> LayoutEngine<'a> {
                     .filter(|v| v.is_finite())
                     .map(|v| (v / max_v).clamp(0.0, 1.0))
                     .unwrap_or(0.35);
-                let track_h = (h * 0.50).clamp(3.5, 8.0).min(h);
+                let track_h = (h * 0.48).clamp(3.5, 5.25).min(h);
                 let track_y = y + (h - track_h) * 0.5;
                 let r = (track_h * 0.5).min(w * 0.5);
                 let track_bg = Color {
@@ -3357,29 +3578,25 @@ impl<'a> LayoutEngine<'a> {
                 };
                 let bar_color = match (region(opt) - region(val)).abs() {
                     0 => Color {
-                        r: 0.169,
-                        g: 0.761,
-                        b: 0.325,
+                        r: 16.0 / 255.0,
+                        g: 124.0 / 255.0,
+                        b: 16.0 / 255.0,
                     },
                     1 => Color {
-                        r: 0.961,
-                        g: 0.620,
-                        b: 0.043,
+                        r: 1.0,
+                        g: 185.0 / 255.0,
+                        b: 0.0,
                     },
                     _ => Color {
-                        r: 0.863,
-                        g: 0.149,
-                        b: 0.149,
+                        r: 216.0 / 255.0,
+                        g: 59.0 / 255.0,
+                        b: 1.0 / 255.0,
                     },
                 };
                 let frac = ((val - min_v) / (max_v - min_v)).clamp(0.0, 1.0);
-                let track_h = if h > 10.0 {
-                    (h * 0.65).clamp(6.0, h)
-                } else {
-                    h
-                };
+                let track_h = (h * 0.48).clamp(3.5, 5.25).min(h);
                 let track_y = y + (h - track_h) * 0.5;
-                let r = (track_h * 0.25).min(w * 0.5);
+                let r = (track_h * 0.5).min(w * 0.5);
                 out.push(Item::RoundRect {
                     x,
                     y: track_y,
@@ -3419,9 +3636,9 @@ impl<'a> LayoutEngine<'a> {
                     r: (r - sw * 0.5).max(0.0),
                     width: sw,
                     color: Color {
-                        r: 0.698,
-                        g: 0.698,
-                        b: 0.698,
+                        r: 202.0 / 255.0,
+                        g: 202.0 / 255.0,
+                        b: 202.0 / 255.0,
                     },
                     dash: None,
                 });
@@ -4580,7 +4797,9 @@ impl<'a> LayoutEngine<'a> {
         };
         let saved_parent_ch =
             std::mem::replace(&mut self.parent_content_h, explicit_h.or(ar_definite_h));
-        if s.display == Display::Flex {
+        if !self.in_vertical && s.writing_mode.is_vertical() {
+            self.layout_vertical_content(node, &s, content_x, content_w, explicit_h, false, flow);
+        } else if s.display == Display::Flex {
             self.layout_flex(node, &s, content_x, content_w, flow);
         } else if s.display == Display::Grid {
             self.layout_grid(node, &s, content_x, content_w, flow);
@@ -4766,6 +4985,7 @@ impl<'a> LayoutEngine<'a> {
                 [true; 4],
             );
             self.paint_replaced_content(node, s, bx + bl + pl, bt + pt, cw, ch, &mut items);
+            self.emit_form_field_item(node, s, bx, 0.0, box_w, box_h, &mut items);
             if s.outline_width > 0.0
                 && !matches!(s.outline_style, BorderStyle::None | BorderStyle::Hidden)
                 && box_w > 0.0
@@ -5091,6 +5311,7 @@ impl<'a> LayoutEngine<'a> {
                 [true; 4],
             );
             self.paint_replaced_content(node, cs, ml + bl + pl, mt + bt + pt, cw, ch, &mut items);
+            self.emit_form_field_item(node, cs, ml, mt, box_w, box_h, &mut items);
             if cs.outline_width > 0.0
                 && !matches!(cs.outline_style, BorderStyle::None | BorderStyle::Hidden)
                 && box_w > 0.0
@@ -5255,21 +5476,95 @@ impl<'a> LayoutEngine<'a> {
         if n == 0 {
             return;
         }
-        let keep_all = (2..=3).contains(&n);
+        let ps = self.style(parent);
+        let orphans = ps.orphans.max(1);
+        let widows = ps.widows.max(1);
+        let keep_all = n > 1 && n < orphans.saturating_add(widows);
+        let orphan_end = orphans.saturating_sub(1);
+        let widow_start = n.saturating_sub(widows);
         for (i, (h, items)) in lines.into_iter().enumerate() {
             if keep_all && i == 0 {
                 flow.flush();
                 flow.slices.push(Slice::KeepStart);
             }
-            if !keep_all && n >= 4 && (i == 0 || i == n - 2) {
+            if !keep_all && ((orphans >= 2 && i == 0) || (widows >= 2 && i == widow_start)) {
                 flow.flush();
                 flow.slices.push(Slice::KeepStart);
             }
             flow.content(h, items, None);
-            if (keep_all && i == n - 1) || (!keep_all && n >= 4 && (i == 1 || i == n - 1)) {
+            if (keep_all && i == n - 1)
+                || (!keep_all && ((orphans >= 2 && i == orphan_end) || (widows >= 2 && i == n - 1)))
+            {
                 flow.slices.push(Slice::KeepEnd);
             }
         }
+    }
+
+    /// Lay out a `writing-mode: vertical-rl` or `vertical-lr` container by flowing its children
+    /// in a local rotated frame (inline axis = vertical, block axis = horizontal) and emitting a
+    /// translation-invariant 90° clockwise CSS affine `PushState`.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_vertical_content(
+        &mut self,
+        node: NodeId,
+        s: &ComputedStyle,
+        content_x: f64,
+        content_w: f64,
+        explicit_h: Option<f64>,
+        is_table_cell: bool,
+        flow: &mut Flow,
+    ) {
+        let saved_vert = self.in_vertical;
+        self.in_vertical = true;
+        let (_, nat_inline) = self.contents_intrinsic(node);
+        let frame_v = s.padding_side(0, 0.0) + s.padding_side(2, 0.0) + s.bw(0) + s.bw(2);
+        let inline_len = if let Some(eh) = explicit_h {
+            if eh > 0.0 {
+                eh
+            } else {
+                nat_inline.max(1.0)
+            }
+        } else if let Len::Pt(mh) = s.max_height {
+            let cap = if s.border_box {
+                (mh - frame_v).max(1.0)
+            } else {
+                mh.max(1.0)
+            };
+            nat_inline.min(cap).max(1.0)
+        } else {
+            nat_inline.max(1.0)
+        };
+        let mut sub = Flow::default();
+        let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
+        self.layout_children(node, 0.0, inline_len, &mut sub);
+        self.rel_dy = saved_rel_dy;
+        self.in_vertical = saved_vert;
+        let (sub_items, block_depth) = self.flatten(sub);
+        let e = match s.writing_mode {
+            WritingMode::VerticalLr => {
+                if is_table_cell && content_w > block_depth {
+                    content_x + (content_w - block_depth) * 0.5 + block_depth
+                } else {
+                    content_x + block_depth
+                }
+            }
+            _ => {
+                if is_table_cell && content_w > block_depth {
+                    content_x + content_w - (content_w - block_depth) * 0.5
+                } else {
+                    content_x + content_w
+                }
+            }
+        };
+        let mat = [0.0, 1.0, -1.0, 0.0, e, 0.0];
+        let mut out_items = Vec::with_capacity(sub_items.len() + 2);
+        out_items.push(Item::PushState {
+            opacity: 1.0,
+            transform: Some(mat),
+        });
+        out_items.extend(sub_items);
+        out_items.push(Item::PopState);
+        flow.content(inline_len, out_items, None);
     }
 
     /// Truncate an overflowing single line in-place and append `"…"` for `text-overflow: ellipsis`.
@@ -6019,7 +6314,6 @@ impl<'a> LayoutEngine<'a> {
                     self.layout_multicolumn_segment(node, &seg, s, x, col_w, gap, ncols, flow);
                 }
                 self.layout_block(c, x, w, flow, Forced::default());
-                flow.flush();
             } else {
                 segment.push(c);
             }
@@ -7500,13 +7794,17 @@ impl<'a> LayoutEngine<'a> {
         } else {
             lines.push(0..fis.len());
         }
-        let container_h = match s.height {
-            Len::Pt(h) if !s.flex_wrap => Some(if s.border_box {
-                (h - s.bw(0) - s.bw(2) - s.padding_side(0, w) - s.padding_side(2, w)).max(0.0)
-            } else {
-                h
-            }),
-            _ => None,
+        let container_h = if s.flex_wrap {
+            None
+        } else {
+            match s.height {
+                Len::Pt(h) => Some(if s.border_box {
+                    (h - s.bw(0) - s.bw(2) - s.padding_side(0, w) - s.padding_side(2, w)).max(0.0)
+                } else {
+                    h
+                }),
+                _ => self.parent_content_h,
+            }
         };
         let mut first_line = true;
         for range in lines {
@@ -7672,12 +7970,43 @@ impl<'a> LayoutEngine<'a> {
                 let (items, h) = self.layout_flex_item(node, f.el, &f.texts, ix, f.size, None);
                 placed.push((ix, items, h));
             }
+            let first_text_baseline = |its: &[Item], fallback_h: f64| -> f64 {
+                for it in its {
+                    if let Item::Text { y, .. } = it {
+                        return *y;
+                    }
+                }
+                fallback_h
+            };
+            let mut max_baseline = 0.0f64;
+            let mut item_baselines: Vec<f64> = Vec::with_capacity(line.len());
+            for (k, f) in line.iter().enumerate() {
+                let h = placed.get(k).map_or(0.0, |p| p.2);
+                let b = if f.align == Align::Baseline {
+                    let b = placed.get(k).map_or(h, |p| first_text_baseline(&p.1, p.2));
+                    max_baseline = max_baseline.max(b);
+                    b
+                } else {
+                    0.0
+                };
+                item_baselines.push(b);
+            }
             let natural_cross = line
                 .iter()
-                .zip(&placed)
-                .map(|(f, (_, _, h))| if f.el.is_some() { *h } else { *h + f.mt + f.mb })
+                .enumerate()
+                .map(|(k, f)| {
+                    let h = placed.get(k).map_or(0.0, |p| p.2);
+                    if f.align == Align::Baseline {
+                        let b = item_baselines.get(k).copied().unwrap_or(h);
+                        (max_baseline - b).max(0.0) + h
+                    } else if f.el.is_some() {
+                        h
+                    } else {
+                        h + f.mt + f.mb
+                    }
+                })
                 .fold(0.0f64, f64::max);
-            let cross = container_h.unwrap_or(natural_cross);
+            let cross = container_h.map_or(natural_cross, |ch| ch.max(natural_cross));
             let mut line_items: Vec<Item> = Vec::new();
             for (k, f) in line.iter().enumerate() {
                 let Some((ix, items, h)) = placed.get(k).cloned() else {
@@ -7697,6 +8026,10 @@ impl<'a> LayoutEngine<'a> {
                 let dy = match f.align {
                     Align::Center => (cross - h) / 2.0,
                     Align::End => cross - h,
+                    Align::Baseline => {
+                        let b = item_baselines.get(k).copied().unwrap_or(h);
+                        (max_baseline - b).max(0.0)
+                    }
                     _ => 0.0,
                 };
                 for mut it in items {
@@ -8599,7 +8932,24 @@ impl<'a> LayoutEngine<'a> {
             let mut sub = Flow::default();
             let saved = self.marker.take();
             let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
-            self.layout_children(cell.node, content_x, content_w, &mut sub);
+            if !self.in_vertical && cs.writing_mode.is_vertical() {
+                let cell_eh = match cs.height {
+                    Len::Pt(sh) => {
+                        let c = if cs.border_box {
+                            sh - pad[0] - pad[2] - inset[0] - inset[2]
+                        } else {
+                            sh
+                        };
+                        Some(c.max(1.0))
+                    }
+                    _ => None,
+                };
+                self.layout_vertical_content(
+                    cell.node, &cs, content_x, content_w, cell_eh, true, &mut sub,
+                );
+            } else {
+                self.layout_children(cell.node, content_x, content_w, &mut sub);
+            }
             self.rel_dy = saved_rel_dy;
             self.marker = saved;
             let (items, ch) = self.flatten(sub);
@@ -8900,7 +9250,17 @@ impl<'a> LayoutEngine<'a> {
                 let mut sub = Flow::default();
                 let saved = self.marker.take();
                 let saved_rel_dy = std::mem::replace(&mut self.rel_dy, 0.0);
-                self.layout_children(cell.node, content_x, content_w, &mut sub);
+                if !self.in_vertical && cs.writing_mode.is_vertical() {
+                    let cell_eh = match cs.height {
+                        Len::Pt(sh) => Some((sh - pad[0] - pad[2] - inset[0] - inset[2]).max(1.0)),
+                        _ => None,
+                    };
+                    self.layout_vertical_content(
+                        cell.node, &cs, content_x, content_w, cell_eh, true, &mut sub,
+                    );
+                } else {
+                    self.layout_children(cell.node, content_x, content_w, &mut sub);
+                }
                 self.rel_dy = saved_rel_dy;
                 self.marker = saved;
                 let (mut items, ch) = self.flatten(sub);
@@ -9195,6 +9555,56 @@ impl<'a> LayoutEngine<'a> {
             let (cw, _) = self.replaced_content_size(node, &s, 0.0);
             let bb = cw + frame;
             return (bb, bb);
+        }
+        if !self.in_vertical && s.writing_mode.is_vertical() {
+            let saved_vert = self.in_vertical;
+            self.in_vertical = true;
+            let (_, max_inline) = self.contents_intrinsic(node);
+            self.in_vertical = saved_vert;
+            let frame_v = s.padding_side(0, 0.0) + s.padding_side(2, 0.0) + s.bw(0) + s.bw(2);
+            let cap_h = match (s.height, s.max_height) {
+                (Len::Pt(h), _) => Some(if s.border_box {
+                    (h - frame_v).max(1.0)
+                } else {
+                    h.max(1.0)
+                }),
+                (_, Len::Pt(mh)) => Some(if s.border_box {
+                    (mh - frame_v).max(1.0)
+                } else {
+                    mh.max(1.0)
+                }),
+                _ => None,
+            };
+            let n_lines = match cap_h {
+                Some(ch) if max_inline > ch + EPS => (max_inline / ch).ceil().clamp(1.0, 32.0),
+                _ => 1.0,
+            };
+            let block_depth = (n_lines * s.line_height_pt()).max(s.font_size);
+            let to_bb = |v: f64| {
+                if s.border_box {
+                    v.max(frame)
+                } else {
+                    v + frame
+                }
+            };
+            let mut mn = block_depth + frame;
+            let mut mx = mn;
+            if let Len::Pt(w) = s.width {
+                let w = to_bb(w);
+                mn = w;
+                mx = w;
+            }
+            if let Len::Pt(m) = s.max_width {
+                let m = to_bb(m);
+                mn = mn.min(m);
+                mx = mx.min(m);
+            }
+            if let Len::Pt(m) = s.min_width {
+                let m = to_bb(m);
+                mn = mn.max(m);
+                mx = mx.max(m);
+            }
+            return (mn, mx);
         }
         let (cmin, cmax) = if s.display == Display::Flex && !s.flex_column {
             let items = self.flex_items(node, false);

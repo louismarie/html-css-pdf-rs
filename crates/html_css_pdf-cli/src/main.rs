@@ -84,6 +84,10 @@ enum Command {
         /// Local filesystem access policy for external resources: unrestricted, base-dir, or deny
         #[arg(long = "file-access")]
         file_access: Option<String>,
+
+        /// Emit interactive ISO 32000-1 PDF /AcroForm fillable fields for HTML form controls
+        #[arg(long = "interactive-forms")]
+        interactive_forms: bool,
     },
 
     /// Start a Gotenberg-compatible HTTP PDF microservice reusing an in-memory FontCache
@@ -166,6 +170,7 @@ fn build_options(
     pdfa3: bool,
     bookmarks: bool,
     file_access: Option<&str>,
+    interactive_forms: bool,
 ) -> Result<RenderOptions, String> {
     let mut opts = RenderOptions::default();
 
@@ -202,6 +207,7 @@ fn build_options(
     opts.attachments = attachments;
     opts.pdfa3 = pdfa3;
     opts.bookmarks = bookmarks;
+    opts.interactive_forms = interactive_forms;
 
     Ok(opts)
 }
@@ -229,6 +235,7 @@ fn run(cli: Cli) -> Result<(), String> {
             bookmarks,
             no_bookmarks,
             file_access,
+            interactive_forms,
         }) => {
             let (html, base_dir) = if input.as_os_str() == "-" {
                 let mut buf = String::new();
@@ -257,6 +264,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 pdfa3,
                 bookmarks && !no_bookmarks,
                 file_access.as_deref(),
+                interactive_forms,
             )?;
             let art = render_html_to_pdf(&html, &opts).map_err(|e| e.to_string())?;
 
@@ -327,6 +335,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     "Outlines:   {} (present={})",
                     info.outline_count, info.has_outlines
                 );
+                println!(
+                    "AcroForm:   {} field(s) (present={})",
+                    info.form_field_count, info.has_acroform
+                );
                 println!("Attached:   {}", info.attachment_count);
                 println!(
                     "PDF/A-3b:   xmp={} icc={} id={} unembedded_fonts={}",
@@ -387,6 +399,7 @@ mod tests {
             true,
             false,
             Some("base-dir"),
+            true,
         );
         assert!(opts.is_ok());
         if let Ok(o) = opts {
@@ -397,6 +410,7 @@ mod tests {
             assert!(o.override_margins);
             assert!(o.pdfa3);
             assert!(!o.bookmarks);
+            assert!(o.interactive_forms);
             assert_eq!(o.file_access, FileAccess::BaseDirOnly);
             assert!((o.margin_pt[0] - 42.5197).abs() < 0.05);
         }
@@ -414,6 +428,7 @@ mod tests {
             false,
             true,
             None,
+            false,
         )
         .is_err());
         assert!(build_options(
@@ -426,6 +441,7 @@ mod tests {
             false,
             true,
             None,
+            false,
         )
         .is_err());
         assert!(build_options(
@@ -438,6 +454,7 @@ mod tests {
             false,
             true,
             Some("bogus"),
+            false,
         )
         .is_err());
     }
