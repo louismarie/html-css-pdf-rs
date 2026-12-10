@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Monospace Box Drawing &amp; Fallback Reference</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 9.2pt; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 6pt 0; font-size: 14pt; color: #0f172a; }\npre.term {\n  font-family: \"Liberation Mono\", \"DejaVu Sans Mono\", \"DejaVu Sans\", monospace;\n  font-size: 8.6pt; line-height: 1.4;\n  background: #0f172a; color: #e2e8f0;\n  padding: 10pt 12pt; border-radius: 4pt; margin: 8pt 0 12pt 0;\n}\n.g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10pt; }\n.card { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 8pt 10pt; background: #f8fafc; }\n.card h2 { margin: 0 0 5pt 0; font-size: 9.8pt; color: #1e3a8a; }\n.mono { font-family: \"Liberation Mono\", \"DejaVu Sans\", monospace; font-size: 8.5pt; }\n</style></head><body>\n<h1>Pure-Rust PDF Pipeline — Terminal &amp; Symbol Fallback Sheet</h1>\n<pre class=\"term\">┌────────────────────┐      ┌─────────────────────┐      ┌────────────────────┐\n│  HTML5 / CSS3 DOM  │ ───► │  Layout + BiDi UAX9 │ ───► │  PDF 1.7 / Merger  │\n└────────────────────┘      └─────────────────────┘      └────────────────────┘\n        │                              │                            │\n        ├── ✓ Zero unsafe code         ├── ✓ Per-glyph fallback     ├── ✓ Zero Poppler stderr\n        ├── ✓ Deterministic xref       ├── ✓ Logical margin-inline  └── ✓ Gotenberg HTTP API\n        └── ✗ Zero Chromium binary     └── ✓ Complexity ≤ O(N log N)</pre>\n\n<div class=\"g2\">\n  <div class=\"card\">\n    <h2>CLI Subcommands</h2>\n    <div class=\"mono\">• html-css-pdf-rs render in.html -o out.pdf</div>\n    <div class=\"mono\">• html-css-pdf-rs merge a.pdf b.pdf -o all.pdf</div>\n    <div class=\"mono\">• html-css-pdf-rs serve --port 3000</div>\n    <div class=\"mono\">• html-css-pdf-rs inspect all.pdf --json</div>\n  </div>\n  <div class=\"card\">\n    <h2>Runtime Budget Targets</h2>\n    <div class=\"mono\">Latency (1p):  ≈ 2.0 ms  (≤ 5 ms SLA)   ✓</div>\n    <div class=\"mono\">Throughput:    ≥ 400 PDFs/s per core    ✓</div>\n    <div class=\"mono\">Memory RSS:    ≈ 12 MB   (≤ 32 MB cap)  ✓</div>\n    <div class=\"mono\">Unsafe blocks: ∑ = 0     (forbid)       ✓</div>\n  </div>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Pure-Rust PDF Pipeline",
+    "HTML5 / CSS3 DOM",
+    "html-css-pdf-rs merge",
+    "Zero unsafe code",
+    "400 PDFs/s"
+  ]
+}

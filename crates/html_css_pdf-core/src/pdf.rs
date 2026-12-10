@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fonts::{self, Family, FontKey};
+use crate::fonts::{self, Family, FontKey, FontStack};
 use crate::images::{DecodedImage, ImageEncoding};
 use crate::layout::{FormFieldKind, Item, LinkTarget, PathOp};
 use crate::style::{BoxShadow, GradientStop};
@@ -1149,6 +1149,7 @@ fn render_item(
             x,
             y,
             font,
+            fallbacks,
             size,
             color,
             text,
@@ -1159,7 +1160,7 @@ fn render_item(
             }
             // Match Blink/Skia integer CSS-pixel baseline snapping (`0.23999999 * 3.125` scale).
             let snapped_y = (*y / crate::values::PX).round() * crate::values::PX - 0.002;
-            let runs = fonts.shape_runs(*font, text, *size);
+            let runs = fonts.shape_runs_stack(FontStack::new(*font, *fallbacks), text, *size);
             let has_ls = letter_spacing.abs() > 1e-4;
             let (tc_set, tc_reset) = if has_ls {
                 (format!("{} Tc ", fmt_num(*letter_spacing)), " 0 Tc")
@@ -1595,9 +1596,15 @@ pub fn write_pdf_per_page(
                 let cur_alpha = alpha_stack.last().copied().unwrap_or(1.0);
                 match item {
                     Item::Text {
-                        font, size, text, ..
+                        font,
+                        fallbacks,
+                        size,
+                        text,
+                        ..
                     } if !text.is_empty() && *size > 0.0 => {
-                        for run in fonts.shape_runs(*font, text, *size) {
+                        for run in
+                            fonts.shape_runs_stack(FontStack::new(*font, *fallbacks), text, *size)
+                        {
                             used_fonts.insert(run.font_ref);
                             if let ShapedPayload::Glyphs(gids) = run.payload {
                                 let entry = used_gids.entry(run.font_ref).or_default();
@@ -3258,6 +3265,7 @@ mod tests {
                 size: 12.0,
                 color: Color::BLACK,
                 text: "Total: 120,00 €".to_string(),
+                fallbacks: [None; 3],
                 letter_spacing: 0.0,
             },
         ]];

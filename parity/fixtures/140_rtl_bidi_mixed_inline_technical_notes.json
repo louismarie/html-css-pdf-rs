@@ -1,0 +1,16 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Unicode BiDi Mixed Inline Technical Notes</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9.6pt; line-height: 1.5; color: #0f172a; margin: 0; }\nh1 { margin: 0 0 8pt 0; font-size: 14.5pt; color: #1e3a8a; border-bottom: 1.5pt solid #1e3a8a; padding-bottom: 5pt; }\n.box { border: 1px solid #cbd5e1; border-radius: 4pt; padding: 9pt 11pt; margin-bottom: 10pt; background: #f8fafc; }\n.box h2 { margin: 0 0 5pt 0; font-size: 10.5pt; color: #0f172a; }\n.rtl-box { direction: rtl; border-inline-start: 4pt solid #0284c7; background: #f0f9ff; }\n.ltr-box { direction: ltr; border-inline-start: 4pt solid #16a34a; background: #f0fdf4; }\n.tag { display: inline-block; background: #e2e8f0; padding: 1pt 5pt; border-radius: 2pt; font-size: 8.4pt; }\n</style></head><body>\n<h1>Unicode Bidirectional (UAX #9) Mixed-Script Layout Verification</h1>\n\n<div class=\"box ltr-box\">\n  <h2>1. LTR Base Paragraph with Embedded RTL Words</h2>\n  <p style=\"margin:0 0 5pt 0;\">Customer greeting in Hebrew: שלום עולם (Tel Aviv) processed invoice amount 1,250.00 EUR successfully.</p>\n  <p style=\"margin:0;\">Customer greeting in Arabic: مرحبا بكم (Dubai) confirmed settlement batch REF-2026-910 at 14:30 UTC.</p>\n</div>\n\n<div class=\"box rtl-box\" dir=\"rtl\">\n  <h2>2. פסקת RTL עברית עם מספרים וקודי מטבע</h2>\n  <p style=\"margin:0 0 5pt 0;\">הזמנה מספר 2026-0042 אושרה עבור סכום כולל של 1,250.00 EUR כולל מע״מ (18%) ותוקף עד 2026-12-31.</p>\n  <p style=\"margin:0;\">קוד מערכת: <span class=\"tag\">PDF-ENGINE-v1</span> — סטטוס: מאושר.</p>\n</div>\n\n<div class=\"box rtl-box\" dir=\"rtl\">\n  <h2>3. فقرة عربية من اليمين إلى اليسار مع أرقام ورموز لاتينية</h2>\n  <p style=\"margin:0 0 5pt 0;\">تم إصدار الفاتورة رقم 2026-0881 بمبلغ إجمالي قدره 1,250.00 EUR مع ضريبة القيمة المضافة (15%) بنجاح.</p>\n  <p style=\"margin:0;\">الرمز المرجعي: <span class=\"tag\">ISO-32000-1</span> — الحالة: مكتمل.</p>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "Unicode Bidirectional",
+    "1,250.00",
+    "EUR",
+    "REF-2026-910",
+    "PDF-ENGINE-v1",
+    "ISO-32000-1"
+  ]
+}

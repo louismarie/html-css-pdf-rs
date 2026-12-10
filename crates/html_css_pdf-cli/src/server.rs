@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use html_css_pdf_core::{render_html_to_pdf_with_cache, FileAccess, FontCache, RenderOptions};
+use html_css_pdf_core::{
+    merge_pdfs, render_html_to_pdf_with_cache, FileAccess, FontCache, RenderOptions,
+};
 
 /// Maximum accepted HTTP request body size (64 MiB).
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -316,6 +318,7 @@ fn handle_connection(mut stream: TcpStream, cache: &FontCache) -> io::Result<()>
             }
         }
         ("POST", "/forms/chromium/convert/html") => handle_gotenberg_html(&mut stream, &req, cache),
+        ("POST", "/forms/pdfengines/merge") => handle_gotenberg_merge(&mut stream, &req),
         _ => write_json_error(&mut stream, "404 Not Found", "route not found"),
     }
 }
@@ -480,6 +483,71 @@ fn parse_gotenberg_length_pt(raw: &str, min_pt: f64) -> Option<f64> {
 
 fn parse_gotenberg_bool(val: &str) -> bool {
     val.eq_ignore_ascii_case("true") || val == "1"
+}
+
+fn handle_gotenberg_merge(stream: &mut TcpStream, req: &HttpRequest) -> io::Result<()> {
+    let ct = req
+        .headers
+        .get("content-type")
+        .map(String::as_str)
+        .unwrap_or("");
+    let Some(boundary) = extract_boundary(ct) else {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "expected multipart/form-data Content-Type with boundary",
+        );
+    };
+
+    let parts = match parse_multipart(&req.body, &boundary) {
+        Ok(p) => p,
+        Err(msg) => return write_json_error(stream, "400 Bad Request", msg),
+    };
+
+    // Gotenberg `/forms/pdfengines/merge` merges uploaded PDF files sorted lexicographically
+    // by filename (preserving upload order on ties). Never accesses local filesystem.
+    let mut pdf_parts: Vec<(String, usize, Vec<u8>)> = Vec::new();
+    for (idx, part) in parts.into_iter().enumerate() {
+        let is_file_part = part.filename.is_some() || part.name == "files";
+        if !is_file_part || part.body.is_empty() {
+            continue;
+        }
+        let sort_key = part
+            .filename
+            .as_deref()
+            .and_then(sanitize_asset_filename)
+            .unwrap_or_else(|| format!("file_{idx:04}.pdf"));
+        pdf_parts.push((sort_key, idx, part.body));
+    }
+
+    if pdf_parts.is_empty() {
+        return write_json_error(
+            stream,
+            "400 Bad Request",
+            "multipart payload missing PDF files to merge",
+        );
+    }
+
+    pdf_parts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let slices: Vec<&[u8]> = pdf_parts.iter().map(|p| p.2.as_slice()).collect();
+
+    let t0 = Instant::now();
+    match merge_pdfs(&slices) {
+        Ok(art) => {
+            let ms = format!("{:.3}", t0.elapsed().as_secs_f64() * 1000.0);
+            write_response(
+                stream,
+                "200 OK",
+                "application/pdf",
+                &[
+                    ("X-Render-Time-Ms", ms),
+                    ("X-Page-Count", art.page_count.to_string()),
+                ],
+                &art.bytes,
+            )
+        }
+        Err(e) => write_json_error(stream, "400 Bad Request", &e.to_string()),
+    }
 }
 
 fn handle_gotenberg_html(

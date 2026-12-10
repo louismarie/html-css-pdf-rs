@@ -21,7 +21,7 @@ use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 use ttf_parser::opentype_layout::{ClassDefinition, Coverage};
 use ttf_parser::{Face, GlyphId, Tag};
 
-use crate::fonts::{self, Family, FontKey, LineMetrics};
+use crate::fonts::{self, Family, FontKey, FontStack, LineMetrics};
 use crate::metrics_data::VMetrics;
 
 /// Identifies a font resource inside a PDF document: either one of the 12
@@ -537,6 +537,9 @@ impl LazyTtf {
     }
 }
 
+/// Number of broad-coverage system fallback families indexed by `Family::System(0..6)`.
+const NUM_SYSTEM_FAMILIES: usize = 6;
+
 /// Loaded TrueType font registry for a render pass. Cheap to clone: all system
 /// face slots share the same parsed `Arc<TtfFont>` instances via [`FontCache`].
 #[derive(Debug, Clone)]
@@ -544,6 +547,9 @@ pub struct FontRegistry {
     faces: [LazyTtf; 12],
     fallback_regular: LazyTtf,
     fallback_bold: LazyTtf,
+    /// Broad-coverage system families (`[regular, bold, italic, bold_italic]`):
+    /// 0=DejaVuSans, 1=DejaVuSerif, 2=FreeSans, 3=FreeSerif, 4=FreeMono, 5=DroidSansFallback.
+    system_families: [[LazyTtf; 4]; NUM_SYSTEM_FAMILIES],
     /// Per-custom-family `[regular, bold, italic, bold_italic]` faces loaded from `@font-face`.
     custom_families: Vec<[Option<Arc<TtfFont>>; 4]>,
 }
@@ -555,10 +561,13 @@ impl Default for FontRegistry {
             let name = keys.get(i).map_or("Helvetica", |k| k.base_font());
             LazyTtf::empty(name)
         });
+        let system_families =
+            std::array::from_fn(|_| std::array::from_fn(|_| LazyTtf::empty("SystemFallback")));
         Self {
             faces,
             fallback_regular: LazyTtf::empty("UnicodeFallback"),
             fallback_bold: LazyTtf::empty("UnicodeFallback-Bold"),
+            system_families,
             custom_families: Vec::new(),
         }
     }
@@ -717,10 +726,13 @@ impl FontRegistry {
             let name = keys.get(i).map_or("EmbeddedFont", |k| k.base_font());
             LazyTtf::from_loaded(Arc::clone(&font), name)
         });
+        let system_families =
+            std::array::from_fn(|_| std::array::from_fn(|_| LazyTtf::empty("SystemFallback")));
         Some(Arc::new(Self {
             faces,
             fallback_regular: LazyTtf::from_loaded(Arc::clone(&font), "EmbeddedFont"),
             fallback_bold: LazyTtf::from_loaded(font, "EmbeddedFont"),
+            system_families,
             custom_families: Vec::new(),
         }))
     }
@@ -877,10 +889,87 @@ impl FontRegistry {
             None => LazyTtf::empty("UnicodeFallback-Bold"),
         };
 
+        // 5. Discover broad-coverage multi-tier system Unicode fallback families
+        //    (DejaVu Sans, DejaVu Serif, FreeSans, FreeSerif, FreeMono, Droid Sans Fallback)
+        //    for per-glyph multi-font fallback chains with zero `.notdef` tofu boxes.
+        const SYS_SPECS: [(&str, [&[&str]; 4]); NUM_SYSTEM_FAMILIES] = [
+            (
+                "DejaVuSans",
+                [
+                    &["DejaVuSans.ttf", "NotoSans-Regular.ttf"],
+                    &["DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf"],
+                    &["DejaVuSans-Oblique.ttf", "DejaVuSans.ttf"],
+                    &["DejaVuSans-BoldOblique.ttf", "DejaVuSans-Bold.ttf"],
+                ],
+            ),
+            (
+                "DejaVuSerif",
+                [
+                    &["DejaVuSerif.ttf", "NotoSerif-Regular.ttf"],
+                    &["DejaVuSerif-Bold.ttf", "NotoSerif-Bold.ttf"],
+                    &["DejaVuSerif-Italic.ttf", "DejaVuSerif.ttf"],
+                    &["DejaVuSerif-BoldItalic.ttf", "DejaVuSerif-Bold.ttf"],
+                ],
+            ),
+            (
+                "FreeSans",
+                [
+                    &["FreeSans.ttf"],
+                    &["FreeSansBold.ttf"],
+                    &["FreeSansOblique.ttf"],
+                    &["FreeSansBoldOblique.ttf"],
+                ],
+            ),
+            (
+                "FreeSerif",
+                [
+                    &["FreeSerif.ttf"],
+                    &["FreeSerifBold.ttf"],
+                    &["FreeSerifItalic.ttf"],
+                    &["FreeSerifBoldItalic.ttf"],
+                ],
+            ),
+            (
+                "FreeMono",
+                [
+                    &["FreeMono.ttf"],
+                    &["FreeMonoBold.ttf"],
+                    &["FreeMonoOblique.ttf"],
+                    &["FreeMonoBoldOblique.ttf"],
+                ],
+            ),
+            (
+                "DroidSansFallback",
+                [
+                    &["DroidSansFallbackFull.ttf"],
+                    &["DroidSansFallbackFull.ttf"],
+                    &["DroidSansFallbackFull.ttf"],
+                    &["DroidSansFallbackFull.ttf"],
+                ],
+            ),
+        ];
+        let system_families: [[LazyTtf; 4]; NUM_SYSTEM_FAMILIES] = std::array::from_fn(|fam_idx| {
+            let Some(&(ps_name, slot_cands)) = SYS_SPECS.get(fam_idx) else {
+                return std::array::from_fn(|_| LazyTtf::empty("SystemFallback"));
+            };
+            let reg_path = slot_cands.first().and_then(|c| find_fb(c));
+            std::array::from_fn(|slot| {
+                let p = slot_cands
+                    .get(slot)
+                    .and_then(|c| find_fb(c))
+                    .or_else(|| reg_path.clone());
+                match p {
+                    Some(path) => LazyTtf::from_path(path, ps_name),
+                    None => LazyTtf::empty(ps_name),
+                }
+            })
+        });
+
         Self {
             faces,
             fallback_regular,
             fallback_bold,
+            system_families,
             custom_families: Vec::new(),
         }
     }
@@ -912,6 +1001,13 @@ impl FontRegistry {
                         .or_else(|| fam.first().and_then(Option::as_deref))
                         .or_else(|| fam.iter().find_map(Option::as_deref))
                 }
+                Family::System(id) => {
+                    let fam = self.system_families.get(usize::from(id))?;
+                    let slot = usize::from(key.bold) + 2 * usize::from(key.italic);
+                    fam.get(slot)
+                        .and_then(LazyTtf::get)
+                        .or_else(|| fam.first().and_then(LazyTtf::get))
+                }
                 _ => self.faces.get(key.index()).and_then(LazyTtf::get),
             },
             PdfFontRef::Fallback { bold: true } => self
@@ -920,6 +1016,85 @@ impl FontRegistry {
                 .or_else(|| self.fallback_regular.get()),
             PdfFontRef::Fallback { bold: false } => self.fallback_regular.get(),
         }
+    }
+
+    /// Resolve a single Unicode glyph across the ordered CSS `FontStack` and then
+    /// the multi-tier system Unicode fallback chain (DejaVu Sans/Serif, FreeSans/Serif/Mono,
+    /// Droid Sans Fallback). Returns the first face providing a non-zero GID.
+    fn resolve_glyph_in_stack(
+        &self,
+        stack: FontStack,
+        glyph_ch: char,
+    ) -> Option<(PdfFontRef, &TtfFont, u16)> {
+        let primary_ref = PdfFontRef::Primary(stack.primary);
+        if let Some(tf) = self.get(primary_ref) {
+            if let Some(gid) = tf.glyph_id(glyph_ch) {
+                return Some((primary_ref, tf, gid));
+            }
+        }
+        // Walk explicit CSS `font-family` fallback entries in declaration order.
+        for fam in stack.fallbacks.into_iter().flatten() {
+            let fk = FontKey {
+                family: fam,
+                bold: stack.primary.bold,
+                italic: stack.primary.italic,
+            };
+            let fref = PdfFontRef::Primary(fk);
+            if let Some(tf) = self.get(fref) {
+                if let Some(gid) = tf.glyph_id(glyph_ch) {
+                    return Some((fref, tf, gid));
+                }
+            }
+        }
+        // Walk multi-tier system Unicode fallback families matched to generic style.
+        let tiers: &[u8] = match stack.primary.family {
+            Family::Serif | Family::System(1 | 3) => &[1, 3, 0, 2, 5],
+            Family::Mono | Family::System(4) => &[4, 0, 2, 3, 5],
+            _ => &[0, 2, 3, 5],
+        };
+        for &tier in tiers {
+            let fk = FontKey {
+                family: Family::System(tier),
+                bold: stack.primary.bold,
+                italic: stack.primary.italic,
+            };
+            let fref = PdfFontRef::Primary(fk);
+            if let Some(tf) = self.get(fref) {
+                if let Some(gid) = tf.glyph_id(glyph_ch) {
+                    return Some((fref, tf, gid));
+                }
+            }
+        }
+        // Final fallback for single-TTF test registries.
+        let fb_ref = PdfFontRef::Fallback {
+            bold: stack.primary.bold,
+        };
+        if let Some(fb) = self.get(fb_ref) {
+            if let Some(gid) = fb.glyph_id(glyph_ch) {
+                return Some((fb_ref, fb, gid));
+            }
+        }
+        None
+    }
+
+    /// Resolve the first available primary/fallback face for `stack` (used for `.notdef`
+    /// fallback width and WinAnsi check).
+    fn first_available_face(&self, stack: FontStack) -> Option<(PdfFontRef, &TtfFont)> {
+        let primary_ref = PdfFontRef::Primary(stack.primary);
+        if let Some(tf) = self.get(primary_ref) {
+            return Some((primary_ref, tf));
+        }
+        for fam in stack.fallbacks.into_iter().flatten() {
+            let fref = PdfFontRef::Primary(FontKey {
+                family: fam,
+                bold: stack.primary.bold,
+                italic: stack.primary.italic,
+            });
+            if let Some(tf) = self.get(fref) {
+                return Some((fref, tf));
+            }
+        }
+        None
     }
 
     /// True if at least the default sans face is backed by a real TTF font.
@@ -938,62 +1113,86 @@ impl FontRegistry {
         primary.kern_1000(lg, rg) * size_pt / 1000.0
     }
 
-    /// Measure a Unicode string at `size_pt`, using exact TTF metrics when
-    /// available (including Unicode fallback glyphs) and WinAnsi metrics otherwise.
-    pub fn text_width(&self, key: FontKey, text: &str, size_pt: f64) -> f64 {
-        let Some(primary) = self.get(PdfFontRef::Primary(key)) else {
-            return key.text_width(text, size_pt);
+    /// Measure a Unicode string at `size_pt` using per-glyph multi-font fallback
+    /// across `stack` (logical order for Arabic contextual shaping when `visual_rtl` is false,
+    /// visual left-to-right order when `visual_rtl` is true).
+    pub fn text_width_stack_dir(
+        &self,
+        stack: FontStack,
+        text: &str,
+        size_pt: f64,
+        visual_rtl: bool,
+    ) -> f64 {
+        let Some((_, base_face)) = self.first_available_face(stack) else {
+            return stack.primary.text_width(text, size_pt);
         };
-        let mut fallback: Option<Option<&TtfFont>> = None;
+        let has_arabic = crate::bidi::has_arabic_letters(text);
+        let chars: Vec<char> = if has_arabic {
+            text.chars().collect()
+        } else {
+            Vec::new()
+        };
         let mut units = 0.0f64;
-        let mut prev_primary_gid: Option<u16> = None;
-        let mut prev_fb_gid: Option<u16> = None;
-        for ch in text.chars() {
-            if let Some(gid) = primary.glyph_id(ch) {
-                if let Some(pg) = prev_primary_gid {
-                    units += primary.kern_1000(pg, gid);
-                }
-                units += primary.width_exact(gid);
-                prev_primary_gid = Some(gid);
-                prev_fb_gid = None;
+        let mut prev: Option<(PdfFontRef, &TtfFont, u16)> = None;
+        for (idx, ch) in text.chars().enumerate() {
+            let shaped_ch = if has_arabic {
+                crate::bidi::arabic_display_char(&chars, idx, visual_rtl)
             } else {
-                prev_primary_gid = None;
-                let fb = *fallback
-                    .get_or_insert_with(|| self.get(PdfFontRef::Fallback { bold: key.bold }));
-                if let Some(fb) = fb {
-                    if let Some(gid) = fb.glyph_id(ch) {
-                        if let Some(pg) = prev_fb_gid {
-                            units += fb.kern_1000(pg, gid);
-                        }
-                        units += fb.width_exact(gid);
-                        prev_fb_gid = Some(gid);
-                    } else {
-                        units += primary.width_exact(0);
-                        prev_fb_gid = None;
-                    }
+                ch
+            };
+            let resolved = self.resolve_glyph_in_stack(stack, shaped_ch).or_else(|| {
+                if shaped_ch != ch {
+                    self.resolve_glyph_in_stack(stack, ch)
                 } else {
-                    units += primary.width_exact(0);
-                    prev_fb_gid = None;
+                    None
                 }
+            });
+            if let Some((fref, tf, gid)) = resolved {
+                if let Some((prev_ref, prev_tf, prev_gid)) = prev {
+                    if prev_ref == fref {
+                        units += prev_tf.kern_1000(prev_gid, gid);
+                    }
+                }
+                units += tf.width_exact(gid);
+                prev = Some((fref, tf, gid));
+            } else {
+                units += base_face.width_exact(0);
+                prev = None;
             }
         }
         units * size_pt / 1000.0
     }
 
+    /// Measure a Unicode string at `size_pt` across an ordered CSS `FontStack` (logical order).
+    pub fn text_width_stack(&self, stack: FontStack, text: &str, size_pt: f64) -> f64 {
+        self.text_width_stack_dir(stack, text, size_pt, false)
+    }
+
+    /// Measure a Unicode string at `size_pt` in visual left-to-right order across `stack`.
+    pub fn text_width_stack_visual(&self, stack: FontStack, text: &str, size_pt: f64) -> f64 {
+        self.text_width_stack_dir(stack, text, size_pt, true)
+    }
+
+    /// Measure a Unicode string at `size_pt`, using exact TTF metrics when
+    /// available (including multi-tier Unicode fallback glyphs) and WinAnsi metrics otherwise.
+    pub fn text_width(&self, key: FontKey, text: &str, size_pt: f64) -> f64 {
+        self.text_width_stack(FontStack::single(key), text, size_pt)
+    }
+
+    /// Measure a single character at `size_pt` using per-glyph fallback across `stack`.
+    pub fn char_width_stack(&self, stack: FontStack, ch: char, size_pt: f64) -> f64 {
+        let Some((_, base_face)) = self.first_available_face(stack) else {
+            return stack.primary.byte_width(fonts::encode_char(ch), size_pt);
+        };
+        if let Some((_, tf, gid)) = self.resolve_glyph_in_stack(stack, ch) {
+            return tf.width_exact(gid) * size_pt / 1000.0;
+        }
+        base_face.width_exact(0) * size_pt / 1000.0
+    }
+
     /// Measure a single ASCII/space character at `size_pt`.
     pub fn char_width(&self, key: FontKey, ch: char, size_pt: f64) -> f64 {
-        let Some(primary) = self.get(PdfFontRef::Primary(key)) else {
-            return key.byte_width(fonts::encode_char(ch), size_pt);
-        };
-        if let Some(gid) = primary.glyph_id(ch) {
-            return primary.width_exact(gid) * size_pt / 1000.0;
-        }
-        if let Some(fb) = self.get(PdfFontRef::Fallback { bold: key.bold }) {
-            if let Some(gid) = fb.glyph_id(ch) {
-                return fb.width_exact(gid) * size_pt / 1000.0;
-            }
-        }
-        primary.width_exact(0) * size_pt / 1000.0
+        self.char_width_stack(FontStack::single(key), ch, size_pt)
     }
 
     /// Line metrics matching Blink/Chromium for `key` at `size_pt`.
@@ -1005,13 +1204,15 @@ impl FontRegistry {
         }
     }
 
-    /// Shape a text string into one or more contiguous runs, splitting onto the
-    /// Unicode fallback face only for characters missing from the primary TTF.
-    pub fn shape_runs(&self, key: FontKey, text: &str, size_pt: f64) -> Vec<ShapedRun> {
-        let primary_ref = PdfFontRef::Primary(key);
-        let Some(primary) = self.get(primary_ref) else {
+    /// Shape a visual left-to-right text string into one or more contiguous runs,
+    /// falling back per glyph across the CSS `FontStack` and system Unicode fallback
+    /// chain (and applying Arabic contextual Presentation Forms-B while preserving
+    /// base Unicode scalars for `/ToUnicode` extraction).
+    pub fn shape_runs_stack(&self, stack: FontStack, text: &str, size_pt: f64) -> Vec<ShapedRun> {
+        let primary_ref = PdfFontRef::Primary(stack.primary);
+        let Some((base_ref, base_face)) = self.first_available_face(stack) else {
             let bytes = fonts::encode(text);
-            let adv = key.text_width(text, size_pt);
+            let adv = stack.primary.text_width(text, size_pt);
             return vec![ShapedRun {
                 font_ref: primary_ref,
                 payload: ShapedPayload::WinAnsi(bytes),
@@ -1019,27 +1220,34 @@ impl FontRegistry {
             }];
         };
 
-        let fb_ref = PdfFontRef::Fallback { bold: key.bold };
-        let mut fallback: Option<Option<&TtfFont>> = None;
+        let has_arabic = crate::bidi::has_arabic_letters(text);
+        let chars: Vec<char> = if has_arabic {
+            text.chars().collect()
+        } else {
+            Vec::new()
+        };
+
         let mut runs: Vec<ShapedRun> = Vec::new();
-        let mut cur_ref = primary_ref;
+        let mut cur_ref = base_ref;
         let mut cur_gids: Vec<(u16, char)> = Vec::new();
         let mut cur_units = 0.0f64;
 
-        for ch in text.chars() {
-            let (target_ref, gid, width_u) = if let Some(g) = primary.glyph_id(ch) {
-                (primary_ref, g, primary.width_exact(g))
+        for (idx, ch) in text.chars().enumerate() {
+            let shaped_ch = if has_arabic {
+                crate::bidi::arabic_display_char(&chars, idx, true)
             } else {
-                let fb = *fallback.get_or_insert_with(|| self.get(fb_ref));
-                if let Some(fb) = fb {
-                    if let Some(g) = fb.glyph_id(ch) {
-                        (fb_ref, g, fb.width_exact(g))
-                    } else {
-                        (primary_ref, 0, primary.width_exact(0))
-                    }
+                ch
+            };
+            let resolved = self.resolve_glyph_in_stack(stack, shaped_ch).or_else(|| {
+                if shaped_ch != ch {
+                    self.resolve_glyph_in_stack(stack, ch)
                 } else {
-                    (primary_ref, 0, primary.width_exact(0))
+                    None
                 }
+            });
+            let (target_ref, target_tf, gid, width_u) = match resolved {
+                Some((fref, tf, g)) => (fref, tf, g, tf.width_exact(g)),
+                None => (base_ref, base_face, 0, base_face.width_exact(0)),
             };
 
             if !cur_gids.is_empty() && target_ref != cur_ref {
@@ -1051,14 +1259,7 @@ impl FontRegistry {
                 cur_units = 0.0;
             }
             if let Some(&(prev_gid, _)) = cur_gids.last() {
-                let kern = if target_ref == primary_ref {
-                    primary.kern_1000(prev_gid, gid)
-                } else if let Some(Some(fb)) = fallback {
-                    fb.kern_1000(prev_gid, gid)
-                } else {
-                    0.0
-                };
-                cur_units += kern;
+                cur_units += target_tf.kern_1000(prev_gid, gid);
             }
             cur_ref = target_ref;
             cur_gids.push((gid, ch));
@@ -1075,6 +1276,12 @@ impl FontRegistry {
 
         runs
     }
+
+    /// Shape a text string into one or more contiguous runs using a single `FontKey`
+    /// plus automatic multi-tier Unicode fallback.
+    pub fn shape_runs(&self, key: FontKey, text: &str, size_pt: f64) -> Vec<ShapedRun> {
+        self.shape_runs_stack(FontStack::single(key), text, size_pt)
+    }
 }
 
 const SYSTEM_FONT_DIRS: &[&str] = &[
@@ -1089,6 +1296,7 @@ const SYSTEM_FONT_DIRS: &[&str] = &[
     "/usr/share/fonts/truetype/noto",
     "/usr/share/fonts/noto",
     "/usr/share/fonts/truetype/freefont",
+    "/usr/share/fonts/truetype/droid",
     "/usr/local/share/fonts",
     "/System/Library/Fonts/Supplemental",
     "/System/Library/Fonts",
@@ -1097,28 +1305,28 @@ const SYSTEM_FONT_DIRS: &[&str] = &[
 
 fn candidate_filenames(key: FontKey) -> &'static [&'static str] {
     match (key.family, key.bold, key.italic) {
-        (Family::Sans | Family::Custom(_), false, false) => &[
+        (Family::Sans | Family::Custom(_) | Family::System(_), false, false) => &[
             "LiberationSans-Regular.ttf",
             "DejaVuSans.ttf",
             "NotoSans-Regular.ttf",
             "FreeSans.ttf",
             "Arial.ttf",
         ],
-        (Family::Sans | Family::Custom(_), true, false) => &[
+        (Family::Sans | Family::Custom(_) | Family::System(_), true, false) => &[
             "LiberationSans-Bold.ttf",
             "DejaVuSans-Bold.ttf",
             "NotoSans-Bold.ttf",
             "FreeSansBold.ttf",
             "Arial Bold.ttf",
         ],
-        (Family::Sans | Family::Custom(_), false, true) => &[
+        (Family::Sans | Family::Custom(_) | Family::System(_), false, true) => &[
             "LiberationSans-Italic.ttf",
             "DejaVuSans-Oblique.ttf",
             "NotoSans-Italic.ttf",
             "FreeSansOblique.ttf",
             "Arial Italic.ttf",
         ],
-        (Family::Sans | Family::Custom(_), true, true) => &[
+        (Family::Sans | Family::Custom(_) | Family::System(_), true, true) => &[
             "LiberationSans-BoldItalic.ttf",
             "DejaVuSans-BoldOblique.ttf",
             "NotoSans-BoldItalic.ttf",

@@ -1,0 +1,16 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html dir=\"rtl\" lang=\"ar\"><head><meta charset=\"utf-8\"><title>كشف حساب مالي</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; direction: rtl; }\n.banner { background: #0f172a; color: #ffffff; padding: 12pt 14pt; border-radius: 4pt; margin-block-end: 12pt; display: flex; justify-content: space-between; align-items: center; }\n.banner h1 { margin: 0; font-size: 14pt; }\n.kpi-row { display: flex; gap: 10pt; margin-block-end: 12pt; }\n.kpi { flex: 1; background: #f8fafc; border: 1px solid #cbd5e1; border-inline-start: 3.5pt solid #0284c7; padding: 8pt 10pt; border-radius: 3pt; }\n.kpi-lbl { font-size: 8pt; color: #475569; margin-block-end: 3pt; }\n.kpi-val { font-size: 12pt; font-weight: bold; color: #0f172a; }\ntable { width: 100%; border-collapse: collapse; margin-block-end: 12pt; }\nth { background: #1e293b; color: #ffffff; padding: 6pt 8pt; text-align: start; font-size: 8.6pt; }\ntd { border-bottom: 1px solid #e2e8f0; padding: 6pt 8pt; text-align: start; font-size: 8.8pt; }\n.num { text-align: end; }\nol { margin-block: 6pt; }\nli { margin-block-end: 4pt; }\n</style></head><body>\n<div class=\"banner\">\n  <div>\n    <h1>كشف حساب مالي شهري</h1>\n    <div style=\"font-size:8.4pt;color:#cbd5e1;margin-block-start:3pt;\">شركة الأفق للخدمات السحابية · Account Statement</div>\n  </div>\n  <div style=\"text-align:end;font-size:8.6pt;\">\n    <div>Account: ACC-90412</div>\n    <div>Period: 2026-Q4</div>\n  </div>\n</div>\n\n<div class=\"kpi-row\">\n  <div class=\"kpi\"><div class=\"kpi-lbl\">الرصيد الافتتاحي / Opening</div><div class=\"kpi-val\">2,230.50 USD</div></div>\n  <div class=\"kpi\"><div class=\"kpi-lbl\">إجمالي الفواتير / Billed</div><div class=\"kpi-val\">1,250.00 EUR</div></div>\n  <div class=\"kpi\"><div class=\"kpi-lbl\">الرصيد الختامي / Closing</div><div class=\"kpi-val\">3,480.50 USD</div></div>\n</div>\n\n<table>\n  <thead>\n    <tr>\n      <th>التاريخ</th>\n      <th>المرجع</th>\n      <th>البيان</th>\n      <th class=\"num\">المبلغ</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <td>2026-11-01</td>\n      <td>INV-7701</td>\n      <td>اشتراك البنية السحابية الشهرية</td>\n      <td class=\"num\">1,250.00 EUR</td>\n    </tr>\n    <tr>\n      <td>2026-11-15</td>\n      <td>PAY-8812</td>\n      <td>دفعة تحويل بنكي معتمدة</td>\n      <td class=\"num\">950.00 USD</td>\n    </tr>\n    <tr>\n      <td>2026-12-01</td>\n      <td>INV-7749</td>\n      <td>خدمات الدعم الفني والتكامل</td>\n      <td class=\"num\">1,280.50 USD</td>\n    </tr>\n  </tbody>\n</table>\n\n<div style=\"border-inline-start: 3pt solid #059669; background: #ecfdf5; padding: 8pt 10pt;\">\n  <strong>ملاحظات التسوية:</strong>\n  <ol>\n    <li>فاتورة رقم 7701 المبلغ 1,250.00 EUR مسددة بالكامل.</li>\n    <li>للاستفسار المالي يرجى التواصل عبر البريد billing@example.org.</li>\n  </ol>\n</div>\n</body></html>",
+  "expected_text_snippets": [
+    "ACC-90412",
+    "1,250.00",
+    "EUR",
+    "3,480.50",
+    "USD",
+    "billing@example.org"
+  ]
+}

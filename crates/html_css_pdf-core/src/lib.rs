@@ -9,12 +9,14 @@
 //! 4. [`layout::LayoutEngine`] lays out blocks, inline runs, Flexbox, and Tables into paginated slices (repeating `<thead>`, `break-inside: avoid`, explicit page breaks).
 //! 5. [`pdf::write_pdf`] emits deterministic ISO 32000-1 (PDF 1.7) bytes with WinAnsi-encoded Type1 fonts and vector graphics.
 
+pub mod bidi;
 pub mod css;
 pub mod dom;
 pub mod entities;
 pub mod fonts;
 pub mod images;
 pub mod layout;
+pub mod merge;
 pub mod metrics_data;
 pub mod pdf;
 pub mod resources;
@@ -32,6 +34,7 @@ use thiserror::Error;
 use crate::css::{Declaration, PageRule, Stylesheet};
 use crate::fonts::{Family, FontKey};
 use crate::layout::{Item, LayoutEngine};
+pub use crate::merge::merge_pdfs;
 use crate::pdf::PageGeometry;
 pub use crate::pdf::{Attachment, PdfInfo, PdfMetadata};
 pub use crate::resources::FileAccess;
@@ -988,6 +991,7 @@ fn build_margin_box_items_for_page(
             x,
             y: y.max(spec.size),
             font: spec.font,
+            fallbacks: [None; 3],
             size: spec.size,
             color: spec.color,
             text,
@@ -1851,6 +1855,7 @@ mod tests {
                 x: 0.0,
                 y: 12.0,
                 font: key,
+                fallbacks: [None; 3],
                 size: 10.0,
                 color: Color::BLACK,
                 text: "No TTF".to_string(),
@@ -3576,6 +3581,290 @@ Line two</textarea>
                     prop_assert_eq!(i.has_acroform, interactive);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn css_logical_properties_rtl_flex_table_and_bidi_visual_ordering() {
+        let html = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+            @page { size: A4; margin: 12mm; }
+            body { margin: 0; font-family: Helvetica, Arial, sans-serif; font-size: 10pt; }
+            .card {
+                margin-inline-start: 24pt;
+                margin-inline-end: 6pt;
+                margin-block: 8pt 12pt;
+                padding-inline: 14pt 4pt;
+                padding-block: 6pt;
+                border-inline-start: 4pt solid #1d4ed8;
+                text-align: start;
+            }
+            .end-align { text-align: end; }
+            .row { display: flex; gap: 10pt; }
+            .col { width: 80pt; }
+            table { width: 300pt; border-collapse: collapse; }
+            td { border: 1px solid #cbd5e1; padding: 4pt; }
+        </style></head><body>
+            <div id="ltr-card" class="card" dir="ltr">LTR_START</div>
+            <div id="rtl-card" class="card" dir="rtl">RTL_START</div>
+            <div dir="rtl">
+                <p>חשבונית מס 2026-0042 סכום 1,250.00 EUR</p>
+                <p>فاتورة رقم 2026-0042 المبلغ 1,250.00 EUR</p>
+                <div class="row">
+                    <div class="col">FLEX_FIRST</div>
+                    <div class="col">FLEX_SECOND</div>
+                </div>
+                <table>
+                    <tr><td>TBL_COL_1</td><td>TBL_COL_2</td></tr>
+                </table>
+            </div>
+        </body></html>"#;
+
+        let doc = dom::parse(html);
+        let sheet = css::parse_stylesheet(&doc.styles.join("\n"));
+        let styles = style::compute_all(&doc, &sheet);
+
+        let find_id = |target: &str| -> usize {
+            (0..doc.nodes.len())
+                .find(|&id| doc.attr(id, "id") == Some(target))
+                .expect("element id present")
+        };
+        let ltr_s = &styles[find_id("ltr-card")];
+        let rtl_s = &styles[find_id("rtl-card")];
+        assert_eq!(ltr_s.direction, style::Direction::Ltr);
+        assert_eq!(rtl_s.direction, style::Direction::Rtl);
+        // LTR: inline-start -> left (index 3), inline-end -> right (index 1)
+        assert_eq!(ltr_s.margin[3], Len::Pt(24.0));
+        assert_eq!(ltr_s.margin[1], Len::Pt(6.0));
+        assert_eq!(ltr_s.padding[3], Len::Pt(14.0));
+        assert_eq!(ltr_s.padding[1], Len::Pt(4.0));
+        assert!(ltr_s.border_width[3] > 3.0);
+        assert_eq!(ltr_s.border_width[1], 0.0);
+        assert_eq!(ltr_s.resolved_text_align(), style::TextAlign::Left);
+        // RTL: inline-start -> right (index 1), inline-end -> left (index 3)
+        assert_eq!(rtl_s.margin[1], Len::Pt(24.0));
+        assert_eq!(rtl_s.margin[3], Len::Pt(6.0));
+        assert_eq!(rtl_s.padding[1], Len::Pt(14.0));
+        assert_eq!(rtl_s.padding[3], Len::Pt(4.0));
+        assert!(rtl_s.border_width[1] > 3.0);
+        assert_eq!(rtl_s.border_width[3], 0.0);
+        assert_eq!(rtl_s.resolved_text_align(), style::TextAlign::Right);
+
+        // Verify layout coordinates: RTL flex item 1 is to the RIGHT of flex item 2,
+        // and RTL table col 1 is to the RIGHT of table col 2.
+        let fonts = FontRegistry::system_default();
+        let mut eng = LayoutEngine::new(&doc, &styles, &fonts, None);
+        let slices = eng.layout_root_sized(520.0, 760.0);
+        let laid = eng.paginate(&slices, 760.0);
+        let find_x = |needle: &str| -> f64 {
+            laid.pages[0]
+                .iter()
+                .find_map(|it| match it {
+                    Item::Text { x, text, .. } if text.contains(needle) => Some(*x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing text '{needle}'"))
+        };
+        assert!(
+            find_x("FLEX_FIRST") > find_x("FLEX_SECOND"),
+            "RTL flex item 1 must sit to the right of item 2"
+        );
+        assert!(
+            find_x("TBL_COL_1") > find_x("TBL_COL_2"),
+            "RTL table col 1 must sit to the right of col 2"
+        );
+        assert!(
+            find_x("RTL_START") > find_x("LTR_START"),
+            "RTL text-align: start must align to the right edge"
+        );
+
+        let art = render_html_to_pdf(html, &RenderOptions::default()).expect("render rtl");
+        let info = inspect_pdf(&art.bytes).expect("valid rtl pdf");
+        assert_eq!(info.page_count, 1);
+    }
+
+    #[test]
+    fn per_glyph_multi_font_fallback_eliminates_notdef_across_scripts_and_symbols() {
+        let reg = FontRegistry::system_default();
+        let key = FontKey {
+            family: Family::Sans,
+            bold: false,
+            italic: false,
+        };
+        if !reg.has_ttf(key) {
+            return;
+        }
+        // Explicitly test a CSS multi-font fallback stack + rich symbols/scripts.
+        let sample = "Math: ∑ ± ≈ ≤ ≥ → ← ↔ ≠ ∞ | Check: ✓ ✗ | Box: ┌─┐ │ └─┘ | Curr: € £ ¥ ₹ ₽ | Cyrl: Привет | Grk: Ω α β | Heb: שלום | Arab: فاتورة | Lat: É Łódź";
+        let stack = fonts::FontStack::new(
+            key,
+            [
+                Some(Family::System(0)),
+                Some(Family::System(2)),
+                Some(Family::Serif),
+            ],
+        );
+        let runs = reg.shape_runs_stack(stack, sample, 11.0);
+        assert!(
+            runs.len() >= 2,
+            "expected per-glyph fallback to split into multiple font runs, got {}",
+            runs.len()
+        );
+        for run in &runs {
+            if let ttf::ShapedPayload::Glyphs(gids) = &run.payload {
+                for &(gid, ch) in gids {
+                    assert!(
+                        gid != 0,
+                        "per-glyph fallback emitted .notdef (GID 0) for '{ch}' (U+{:04X})",
+                        ch as u32
+                    );
+                }
+            }
+        }
+        // Width measurement must agree with sum of shaped run advances.
+        let sum_adv: f64 = runs.iter().map(|r| r.advance_pt).sum();
+        let measured = reg.text_width_stack_visual(stack, sample, 11.0);
+        assert!(
+            (sum_adv - measured).abs() < 1e-6,
+            "advance mismatch: shaped={sum_adv}, measured={measured}"
+        );
+
+        // Render full HTML exercising CSS font-family chain with zero .notdef.
+        let html = format!(
+            r#"<!doctype html><html><head><meta charset="utf-8"><style>
+                body {{ font-family: "Liberation Sans", "DejaVu Sans", "FreeSans", sans-serif; font-size: 11pt; }}
+            </style></head><body><p>{sample}</p></body></html>"#
+        );
+        let art =
+            render_html_to_pdf(&html, &RenderOptions::default()).expect("render multi-script");
+        let info = inspect_pdf(&art.bytes).expect("inspect multi-script pdf");
+        assert_eq!(info.page_count, 1);
+        assert!(
+            info.font_count >= 2,
+            "expected multiple subsetted fonts embedded"
+        );
+    }
+
+    #[test]
+    fn native_pdf_merger_combines_mixed_orientations_links_and_outlines_deterministically() {
+        let doc1 = render_html_to_pdf(
+            r#"<!doctype html><html><head><title>Cover Packet</title><style>
+                @page { size: A4; margin: 14mm; }
+                body { font-family: Helvetica, Arial, sans-serif; }
+            </style></head><body>
+                <h1>Chapter 1 — Portrait Cover</h1>
+                <p>Portrait executive summary with <a href="https://example.org/spec">external link</a> and €1,250.00.</p>
+            </body></html>"#,
+            &RenderOptions::default(),
+        )
+        .expect("render doc1");
+
+        let doc2 = render_html_to_pdf(
+            r#"<!doctype html><html><head><title>Landscape Matrix</title><style>
+                @page { size: A4 landscape; margin: 12mm; }
+                body { font-family: Georgia, serif; }
+            </style></head><body>
+                <h1>Chapter 2 — Landscape Financial Table</h1>
+                <p>Wide quarterly schedule on A4 landscape sheet.</p>
+            </body></html>"#,
+            &RenderOptions::default(),
+        )
+        .expect("render doc2");
+
+        let doc3 = render_html_to_pdf(
+            r#"<!doctype html><html><head><title>Letter Appendix</title><style>
+                @page { size: Letter; margin: 15mm; }
+                body { font-family: "Courier New", monospace; }
+            </style></head><body>
+                <h1>Chapter 3 — US Letter Appendix</h1>
+                <h2>3.1 Audit Verification</h2>
+                <p>Final verification page on US Letter.</p>
+            </body></html>"#,
+            &RenderOptions::default(),
+        )
+        .expect("render doc3");
+
+        let merged_a = merge_pdfs(&[&doc1.bytes, &doc2.bytes, &doc3.bytes]).expect("merge 3 pdfs");
+        let merged_b =
+            merge_pdfs(&[&doc1.bytes, &doc2.bytes, &doc3.bytes]).expect("merge deterministic");
+        assert_eq!(
+            merged_a.bytes, merged_b.bytes,
+            "merge_pdfs must be byte-deterministic"
+        );
+        assert_eq!(merged_a.page_count, 3);
+
+        let info = inspect_pdf(&merged_a.bytes).expect("inspect merged pdf");
+        assert_eq!(info.page_count, 3);
+        assert!(info.has_xref && info.has_eof);
+        assert!(info.has_outlines, "merged PDF should preserve /Outlines");
+        assert_eq!(
+            info.outline_count, 4,
+            "expected 3 h1 + 1 h2 merged outlines"
+        );
+        assert_eq!(info.link_count, 1, "expected /Link annotation preserved");
+        // Page 1: A4 portrait (~595.28 x 841.89)
+        assert!((info.media_boxes[0][2] - 595.28).abs() < 0.5);
+        assert!((info.media_boxes[0][3] - 841.89).abs() < 0.5);
+        // Page 2: A4 landscape (~841.89 x 595.28)
+        assert!((info.media_boxes[1][2] - 841.89).abs() < 0.5);
+        assert!((info.media_boxes[1][3] - 595.28).abs() < 0.5);
+        // Page 3: US Letter portrait (612 x 792)
+        assert!((info.media_boxes[2][2] - 612.0).abs() < 0.5);
+        assert!((info.media_boxes[2][3] - 792.0).abs() < 0.5);
+
+        // Reject empty and corrupt inputs cleanly.
+        assert!(merge_pdfs(&[]).is_err());
+        assert!(merge_pdfs(&[b"not a pdf"]).is_err());
+        assert!(merge_pdfs(&[
+            b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Encrypt 9 0 R /Root 1 0 R >>"
+        ])
+        .is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_pass10_rtl_logical_props_and_multifont_fallback_never_panic(
+            dir in prop_oneof!["ltr", "rtl", "auto", "invalid"],
+            ta in prop_oneof!["start", "end", "left", "right", "center", "justify"],
+            mi in 0u32..40u32,
+            pi in 0u32..30u32,
+            bw in 0u32..8u32,
+            text in "[a-zA-Z0-9.,€£¥₹✓✗∑±≤≥→()\\[\\] שלוםفاتورةПриветΩ]{0,48}",
+        ) {
+            let html = format!(
+                r#"<!doctype html><html><head><meta charset="utf-8"><style>
+                body {{ direction: {dir}; font-family: "Liberation Sans", "DejaVu Sans", "FreeSans", sans-serif; }}
+                .box {{
+                    margin-inline: {mi}pt;
+                    margin-block: 4pt;
+                    padding-inline-start: {pi}pt;
+                    padding-block: 4pt;
+                    border-inline-start: {bw}pt solid #1e3a8a;
+                    text-align: {ta};
+                }}
+                .fl {{ display: flex; gap: 4pt; }}
+                table {{ width: 100%; border-collapse: collapse; }}
+                </style></head><body>
+                <div class="box" dir="{dir}">{text}</div>
+                <div class="fl"><div>A {text}</div><div>B 1,250.00 EUR</div></div>
+                <table><tr><td>{text}</td><td>100.00 EUR</td></tr></table>
+                </body></html>"#
+            );
+            let res = render_html_to_pdf(&html, &RenderOptions::default());
+            prop_assert!(res.is_ok());
+            if let Ok(art) = res {
+                prop_assert!(inspect_pdf(&art.bytes).is_ok());
+            }
+        }
+
+        #[test]
+        fn fuzz_pass10_merge_pdfs_malformed_bytes_never_panic(
+            a in proptest::collection::vec(proptest::num::u8::ANY, 0..512),
+            b in proptest::collection::vec(proptest::num::u8::ANY, 0..512),
+        ) {
+            let _ = merge_pdfs(&[&a, &b]);
+            let mut prefixed = b"%PDF-1.7\n".to_vec();
+            prefixed.extend_from_slice(&a);
+            let _ = merge_pdfs(&[&prefixed]);
         }
     }
 }

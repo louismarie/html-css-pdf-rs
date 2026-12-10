@@ -682,6 +682,86 @@
       "id": "136_comprehensive_pass9_enterprise_packet",
       "description": "Comprehensive Pass 9 enterprise packet combining interactive /AcroForm widgets, nested counters(section, '.'), writing-mode: vertical-rl sidebar, column-span: all multi-column summary, orphans/widows, and break-before: page",
       "fixture": "fixtures/136_comprehensive_pass9_enterprise_packet.json"
+    },
+    {
+      "id": "137_css_logical_properties_ltr_vs_rtl",
+      "description": "Side-by-side CSS logical properties (margin-inline, margin-block, padding-inline, padding-block, border-inline-start/end, text-align: start/end) resolving dynamically in dir='ltr' vs dir='rtl'",
+      "fixture": "fixtures/137_css_logical_properties_ltr_vs_rtl.json"
+    },
+    {
+      "id": "138_rtl_hebrew_bilingual_invoice",
+      "description": "RTL bilingual Hebrew/English commercial tax invoice (dir='rtl') with RTL flex header, RTL table column order, Hebrew text + LTR invoice numbers and 1,250.00 EUR amounts",
+      "fixture": "fixtures/138_rtl_hebrew_bilingual_invoice.json"
+    },
+    {
+      "id": "139_rtl_arabic_bilingual_statement",
+      "description": "RTL Arabic/English bilingual account statement (dir='rtl') exercising Arabic contextual shaping, RTL tables, RTL lists, and mixed LTR ISO currency figures",
+      "fixture": "fixtures/139_rtl_arabic_bilingual_statement.json"
+    },
+    {
+      "id": "140_rtl_bidi_mixed_inline_technical_notes",
+      "description": "Mixed LTR/RTL Unicode BiDi technical notes verifying inline Hebrew/Arabic phrases inside LTR prose, bracket mirroring, and numeric/currency runs inside RTL prose",
+      "fixture": "fixtures/140_rtl_bidi_mixed_inline_technical_notes.json"
+    },
+    {
+      "id": "141_multiscript_unicode_scientific_report",
+      "description": "Multi-script Unicode scientific report exercising per-glyph multi-font fallback chains across math operators, checkmarks, box-drawing, currencies, Cyrillic, Greek, Hebrew, Arabic, and accented Latin with zero .notdef",
+      "fixture": "fixtures/141_multiscript_unicode_scientific_report.json"
+    },
+    {
+      "id": "142_multifont_fallback_code_and_box_drawing",
+      "description": "Developer CLI architecture card combining monospace font chain with Unicode box-drawing diagrams, arrows, checkmarks, and complexity bounds",
+      "fixture": "fixtures/142_multifont_fallback_code_and_box_drawing.json"
+    },
+    {
+      "id": "143_saas_soc2_compliance_audit_report",
+      "description": "Multi-page SaaS SOC2 Type II compliance audit report with trust services criteria matrix, pass/exception indicators, logical callouts, and auditor attestation",
+      "fixture": "fixtures/143_saas_soc2_compliance_audit_report.json"
+    },
+    {
+      "id": "144_logistics_ocean_bill_of_lading",
+      "description": "International ocean logistics Bill of Lading with shipper/consignee CSS Grid, container seal manifest table, Incoterms badges, and inline SVG barcode",
+      "fixture": "fixtures/144_logistics_ocean_bill_of_lading.json"
+    },
+    {
+      "id": "145_university_official_academic_transcript",
+      "description": "Official university academic transcript with SVG university seal crest, semester course tables, Greek/math honors notation, GPA summary KPI grid, and registrar certification",
+      "fixture": "fixtures/145_university_official_academic_transcript.json"
+    },
+    {
+      "id": "146_multicolumn_financial_fund_prospectus",
+      "description": "Multi-page multi-column financial fund prospectus combining 2-column CSS editorial flow with column-span: all banners, inline SVG asset allocation chart, and multi-currency fee schedule",
+      "fixture": "fixtures/146_multicolumn_financial_fund_prospectus.json"
+    },
+    {
+      "id": "147_software_architecture_diagram_svg_grid_links",
+      "description": "Software architecture design spec combining rich inline SVG microservices topology diagram, CSS Grid service SLA cards, and clickable PDF /Link annotations",
+      "fixture": "fixtures/147_software_architecture_diagram_svg_grid_links.json"
+    },
+    {
+      "id": "148_international_customs_commercial_invoice",
+      "description": "International customs commercial invoice with HS codes, multi-currency figures (€ £ ¥ ₹), accented European/Cyrillic/Greek addresses, and CSS logical spacing",
+      "fixture": "fixtures/148_international_customs_commercial_invoice.json"
+    },
+    {
+      "id": "149_rtl_flexbox_grid_and_table_showcase",
+      "description": "Comprehensive RTL layout showcase exercising dir='rtl' Flexbox (space-between & row-reverse), RTL CSS Grid track order, RTL collapsed-border tables with colspan, and RTL lists",
+      "fixture": "fixtures/149_rtl_flexbox_grid_and_table_showcase.json"
+    },
+    {
+      "id": "150_clinical_trial_biostatistics_report",
+      "description": "Clinical trial biostatistics efficacy report packed with Unicode math/Greek statistical notation (α, β, σ, μ, χ², ≥, ≈, ∑, ±), SVG survival curve chart, and endpoint checkmarks",
+      "fixture": "fixtures/150_clinical_trial_biostatistics_report.json"
+    },
+    {
+      "id": "151_enterprise_cloud_sla_and_architecture_brief",
+      "description": "Enterprise cloud SLA and disaster recovery brief with multi-region failover SVG topology, CSS Grid availability tiers, clickable /Link references, and logical accent borders",
+      "fixture": "fixtures/151_enterprise_cloud_sla_and_architecture_brief.json"
+    },
+    {
+      "id": "152_comprehensive_pass10_global_enterprise_dossier",
+      "description": "Comprehensive Pass 10 global enterprise dossier unifying CSS logical properties, LTR + RTL Hebrew/Arabic BiDi with 1,250.00 EUR amounts, per-glyph multi-font fallback, SVG architecture, CSS Grid, and /Link annotations",
+      "fixture": "fixtures/152_comprehensive_pass10_global_enterprise_dossier.json"
     }
   ]
 }

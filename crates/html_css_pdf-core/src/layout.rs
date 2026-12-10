@@ -16,15 +16,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::dom::{Document, NodeData, NodeId};
-use crate::fonts::{Family, FontKey};
+use crate::fonts::{Family, FontKey, FontStack};
 use crate::images::{self, DecodedImage};
 use crate::resources::{FileAccess, ResourceLoader};
 use crate::style::{
     Align, BackgroundRepeat, BackgroundSize, BorderStyle, BoxShadow, CaptionSide, Clear,
-    ComputedStyle, CssGradient, Display, Float, GradientStop, GridLinePlacement, GridTrack,
-    Justify, LineHeight, LinearDirection, ListStyle, OverflowWrap, Position, PseudoStyles,
-    RadialShape, RadialSize, TextAlign, TextTransform, TransformOp, TransformOrigin, VAlign,
-    WhiteSpace, WordBreak, WritingMode,
+    ComputedStyle, CssGradient, Direction, Display, Float, GradientStop, GridLinePlacement,
+    GridTrack, Justify, LineHeight, LinearDirection, ListStyle, OverflowWrap, Position,
+    PseudoStyles, RadialShape, RadialSize, TextAlign, TextTransform, TransformOp, TransformOrigin,
+    VAlign, WhiteSpace, WordBreak, WritingMode,
 };
 use crate::svg;
 use crate::ttf::FontRegistry;
@@ -217,6 +217,7 @@ pub enum Item {
         x: f64,
         y: f64,
         font: FontKey,
+        fallbacks: [Option<Family>; 3],
         size: f64,
         color: Color,
         text: String,
@@ -1826,6 +1827,7 @@ impl<'a> Pager<'a> {
 #[derive(Debug, Clone, PartialEq)]
 struct RunStyle {
     font: FontKey,
+    fallbacks: [Option<Family>; 3],
     size: f64,
     color: Color,
     underline: bool,
@@ -1871,6 +1873,7 @@ impl RunStyle {
             && (s.overflow_wrap == OverflowWrap::Anywhere || s.word_break == WordBreak::BreakAll);
         RunStyle {
             font: s.font(),
+            fallbacks: s.family_fallbacks,
             size: s.font_size,
             color: s.color,
             underline: s.underline,
@@ -1887,6 +1890,11 @@ impl RunStyle {
             min_break_chars,
             href,
         }
+    }
+
+    /// Ordered CSS font-family stack for per-glyph multi-font fallback.
+    fn font_stack(&self) -> FontStack {
+        FontStack::new(self.font, self.fallbacks)
     }
 
     /// (above baseline, below baseline) of this run's inline box.
@@ -1983,6 +1991,7 @@ impl Inline {
             return;
         };
         let font = rs.font;
+        let stack = rs.font_stack();
         let size = rs.size;
         let ls = rs.letter_spacing;
         // Include inter-word space kerning when two words in the same run style will be
@@ -2014,7 +2023,7 @@ impl Inline {
             }
         }
         if !wraps {
-            let w = fonts.text_width(font, word, size) + (word.chars().count() as f64) * ls;
+            let w = fonts.text_width_stack(stack, word, size) + (word.chars().count() as f64) * ls;
             self.pieces.push(Piece::Word {
                 text: word.to_string(),
                 w,
@@ -2033,7 +2042,8 @@ impl Inline {
                 && chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
             if is_break {
                 let part: String = chars.get(start..=i).unwrap_or(&[]).iter().collect();
-                let w = fonts.text_width(font, &part, size) + (part.chars().count() as f64) * ls;
+                let w =
+                    fonts.text_width_stack(stack, &part, size) + (part.chars().count() as f64) * ls;
                 self.pieces.push(Piece::Word { text: part, w, st });
                 self.pieces.push(Piece::Opportunity);
                 start = i + 1;
@@ -2041,7 +2051,7 @@ impl Inline {
         }
         let part: String = chars.get(start..).unwrap_or(&[]).iter().collect();
         if !part.is_empty() {
-            let w = fonts.text_width(font, &part, size) + (part.chars().count() as f64) * ls;
+            let w = fonts.text_width_stack(stack, &part, size) + (part.chars().count() as f64) * ls;
             self.pieces.push(Piece::Word { text: part, w, st });
         }
         self.last_space = false;
@@ -2132,6 +2142,7 @@ struct Marker {
     text: String,
     style: ListStyle,
     run: RunStyle,
+    rtl: bool,
 }
 
 // ---------------------------------------------------------------- table
@@ -3247,6 +3258,7 @@ impl<'a> LayoutEngine<'a> {
                                 x: tx,
                                 y: ty,
                                 font,
+                                fallbacks: cs.family_fallbacks,
                                 size: cs.font_size,
                                 color: cs.color,
                                 text: label,
@@ -3279,8 +3291,22 @@ impl<'a> LayoutEngine<'a> {
                         out.push(Item::PushClip { x, y, w, h, r: 0.0 });
                         if !display_txt.is_empty() {
                             let avail_txt_w = (w - icon_reserve).max(0.0);
-                            let tw = self.fonts.text_width(font, &display_txt, cs.font_size);
-                            let tx = match cs.text_align {
+                            let vis_txt = if cs.direction == Direction::Rtl
+                                || crate::bidi::has_rtl_chars(&display_txt)
+                            {
+                                crate::bidi::reorder_visual_str(
+                                    &display_txt,
+                                    cs.direction == Direction::Rtl,
+                                )
+                            } else {
+                                display_txt
+                            };
+                            let tw = self.fonts.text_width_stack_visual(
+                                cs.font_stack(),
+                                &vis_txt,
+                                cs.font_size,
+                            );
+                            let tx = match cs.resolved_text_align() {
                                 TextAlign::Center => x + ((avail_txt_w - tw) * 0.5).max(0.0),
                                 TextAlign::Right => x + (avail_txt_w - tw).max(0.0),
                                 _ => x,
@@ -3290,9 +3316,10 @@ impl<'a> LayoutEngine<'a> {
                                 x: tx,
                                 y: ty,
                                 font,
+                                fallbacks: cs.family_fallbacks,
                                 size: cs.font_size,
                                 color: txt_color,
-                                text: display_txt,
+                                text: vis_txt,
                                 letter_spacing: cs.letter_spacing,
                             });
                         }
@@ -3358,6 +3385,7 @@ impl<'a> LayoutEngine<'a> {
                         x,
                         y: ty,
                         font,
+                        fallbacks: cs.family_fallbacks,
                         size: cs.font_size,
                         color: cs.color,
                         text: txt,
@@ -3447,6 +3475,7 @@ impl<'a> LayoutEngine<'a> {
                                 x,
                                 y: ly,
                                 font,
+                                fallbacks: cs.family_fallbacks,
                                 size: cs.font_size,
                                 color: txt_color,
                                 text: line,
@@ -4532,6 +4561,7 @@ impl<'a> LayoutEngine<'a> {
             text,
             style: s.list_style,
             run: RunStyle::from_style(s, self.fonts),
+            rtl: s.direction == Direction::Rtl,
         })
     }
 
@@ -4644,9 +4674,13 @@ impl<'a> LayoutEngine<'a> {
             let mr_auto = s.margin.get(1).is_some_and(|m| m.is_auto());
             let free = avail_w - box_w - ml - mr;
             if free > 0.0 {
+                let parent_rtl = self
+                    .doc
+                    .parent(node)
+                    .is_some_and(|p| self.style(p).direction == Direction::Rtl);
                 if ml_auto && mr_auto {
                     ml = (avail_w - box_w) / 2.0;
-                } else if ml_auto {
+                } else if ml_auto || (!mr_auto && parent_rtl) {
                     ml = avail_w - box_w - mr;
                 }
             }
@@ -4817,7 +4851,7 @@ impl<'a> LayoutEngine<'a> {
             if let Some(m) = self.marker.take() {
                 let lh = m.run.line_height;
                 let (above, _) = m.run.extent(self.fonts);
-                let items = self.marker_items(&m, content_x, above.max(0.0));
+                let items = self.marker_items(&m, content_x, content_w, above.max(0.0));
                 flow.content(lh, items, None);
             }
             self.marker = saved_marker;
@@ -4942,9 +4976,13 @@ impl<'a> LayoutEngine<'a> {
             let mr_auto = s.margin.get(1).is_some_and(|m| m.is_auto());
             let free = avail_w - box_w - ml - mr;
             if free > 0.0 {
+                let parent_rtl = self
+                    .doc
+                    .parent(node)
+                    .is_some_and(|p| self.style(p).direction == Direction::Rtl);
                 if ml_auto && mr_auto {
                     ml = (avail_w - box_w) / 2.0;
-                } else if ml_auto {
+                } else if ml_auto || (!mr_auto && parent_rtl) {
                     ml = avail_w - box_w - mr;
                 }
             }
@@ -5030,13 +5068,17 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    fn marker_items(&self, m: &Marker, content_x: f64, baseline: f64) -> Vec<Item> {
+    fn marker_items(&self, m: &Marker, content_x: f64, content_w: f64, baseline: f64) -> Vec<Item> {
         let mut items = Vec::new();
         match m.style {
             ListStyle::Circle | ListStyle::Square => {
                 let space = self.fonts.char_width(m.run.font, ' ', m.run.size);
                 let d = m.run.size * 0.36;
-                let cx = content_x - space - d / 2.0 - m.run.size * 0.12;
+                let cx = if m.rtl {
+                    content_x + content_w + space + d / 2.0 + m.run.size * 0.12
+                } else {
+                    content_x - space - d / 2.0 - m.run.size * 0.12
+                };
                 let cy = baseline - m.run.size * 0.27;
                 if m.style == ListStyle::Square {
                     items.push(Item::Rect {
@@ -5066,16 +5108,37 @@ impl<'a> LayoutEngine<'a> {
                 } else {
                     m.run.font
                 };
-                let w = self.fonts.text_width(font, &m.text, m.run.size);
-                items.push(Item::Text {
-                    x: content_x - w,
-                    y: baseline,
-                    font,
-                    size: m.run.size,
-                    color: m.run.color,
-                    text: m.text.trim_end().to_string(),
-                    letter_spacing: 0.0,
-                });
+                if m.rtl {
+                    let trimmed = m.text.trim_end();
+                    let vis_marker = if let Some(num) = trimmed.strip_suffix('.') {
+                        format!(".{num}")
+                    } else {
+                        trimmed.to_string()
+                    };
+                    let space = self.fonts.char_width(font, ' ', m.run.size);
+                    items.push(Item::Text {
+                        x: content_x + content_w + space,
+                        y: baseline,
+                        font,
+                        fallbacks: m.run.fallbacks,
+                        size: m.run.size,
+                        color: m.run.color,
+                        text: vis_marker,
+                        letter_spacing: 0.0,
+                    });
+                } else {
+                    let w = self.fonts.text_width(font, &m.text, m.run.size);
+                    items.push(Item::Text {
+                        x: content_x - w,
+                        y: baseline,
+                        font,
+                        fallbacks: m.run.fallbacks,
+                        size: m.run.size,
+                        color: m.run.color,
+                        text: m.text.trim_end().to_string(),
+                        letter_spacing: 0.0,
+                    });
+                }
             }
         }
         items
@@ -5991,11 +6054,32 @@ impl<'a> LayoutEngine<'a> {
                     below = below.max(d);
                 }
             }
+            // UAX #9 Unicode BiDi visual run reordering when base direction is RTL or
+            // the line contains strong RTL characters (Hebrew/Arabic + LTR numbers/ISO currency).
+            let base_rtl = ps.direction == Direction::Rtl;
+            let needs_bidi = base_rtl
+                || pieces.iter().any(|p| match p {
+                    Piece::Word { text, .. } => crate::bidi::has_rtl_chars(text),
+                    _ => false,
+                });
+            let mut bidi_next_open_boxes: Option<Vec<usize>> = None;
+            if needs_bidi {
+                let (reordered, next_open) = Self::reorder_line_pieces_bidi(
+                    &pieces,
+                    &open_boxes,
+                    &inl,
+                    base_rtl,
+                    self.fonts,
+                );
+                pieces = reordered;
+                bidi_next_open_boxes = Some(next_open);
+            }
             let line_h = (above + below).max(0.0);
             let baseline = above;
             let line_w: f64 = pieces.iter().map(|p| inl.piece_width(p)).sum::<f64>() + indent_here;
             let free = w - line_w;
-            let justify = ps.text_align == TextAlign::Justify && !is_last && !forced;
+            let resolved_align = ps.resolved_text_align();
+            let justify = resolved_align == TextAlign::Justify && !is_last && !forced;
             let n_spaces = pieces
                 .iter()
                 .filter(|p| matches!(p, Piece::Space { .. }))
@@ -6005,17 +6089,23 @@ impl<'a> LayoutEngine<'a> {
             } else {
                 0.0
             };
-            let offset = match ps.text_align {
+            let offset = match resolved_align {
                 TextAlign::Center if free > 0.0 => free / 2.0,
                 TextAlign::Right if free > 0.0 => free,
                 _ => 0.0,
             };
-            let mut cx = x + offset + indent_here;
+            let mut cx = if base_rtl {
+                x + offset
+            } else {
+                x + offset + indent_here
+            };
             let mut bg_items: Vec<Item> = Vec::new();
             let mut fg_items: Vec<Item> = Vec::new();
             let mut box_start: BTreeMap<usize, (f64, bool)> = BTreeMap::new();
-            for b in &open_boxes {
-                box_start.insert(*b, (cx, false));
+            if bidi_next_open_boxes.is_none() {
+                for b in &open_boxes {
+                    box_start.insert(*b, (cx, false));
+                }
             }
             // Current text run being merged: (st, start_x, text)
             let mut cur: Option<(usize, f64, String, f64)> = None;
@@ -6030,6 +6120,7 @@ impl<'a> LayoutEngine<'a> {
                                     x: sx,
                                     y: baseline + rs.shift,
                                     font: rs.font,
+                                    fallbacks: rs.fallbacks,
                                     size: rs.size,
                                     color: rs.color,
                                     text: t,
@@ -6215,11 +6306,14 @@ impl<'a> LayoutEngine<'a> {
                     );
                 }
             }
+            if let Some(next_open) = bidi_next_open_boxes {
+                open_boxes = next_open;
+            }
             let mut items = bg_items;
             items.extend(fg_items);
             if li == 0 {
                 if let Some(m) = self.marker.take() {
-                    let mut mi = self.marker_items(&m, x, baseline);
+                    let mut mi = self.marker_items(&m, x, w, baseline);
                     mi.extend(items);
                     items = mi;
                 }
@@ -6227,6 +6321,191 @@ impl<'a> LayoutEngine<'a> {
             out.push((line_h, items));
         }
         out
+    }
+
+    /// Reorder one wrapped line of logical inline pieces into visual left-to-right order
+    /// using UAX #9 Unicode BiDi levels + bracket mirroring, preserving inline box spans
+    /// (`Piece::Open`/`Piece::Close`) and atomic inline-blocks (`Piece::Atomic`).
+    fn reorder_line_pieces_bidi(
+        pieces: &[Piece],
+        initial_open_boxes: &[usize],
+        inl: &Inline,
+        base_rtl: bool,
+        fonts: &FontRegistry,
+    ) -> (Vec<Piece>, Vec<usize>) {
+        enum AtomKind {
+            Char {
+                ch: char,
+                st: usize,
+            },
+            Space {
+                w: f64,
+                st: usize,
+                breakable: bool,
+                collapsible: bool,
+            },
+            Atomic(Piece),
+        }
+        struct Atom {
+            bidi_ch: char,
+            kind: AtomKind,
+            boxes: Vec<usize>,
+        }
+
+        let mut active_boxes: Vec<usize> = initial_open_boxes.to_vec();
+        let mut atoms: Vec<Atom> = Vec::new();
+        for p in pieces {
+            match p {
+                Piece::Open(b) => {
+                    if !active_boxes.contains(b) {
+                        active_boxes.push(*b);
+                    }
+                }
+                Piece::Close(b) => {
+                    active_boxes.retain(|o| o != b);
+                }
+                Piece::Word { text, st, .. } => {
+                    for ch in text.chars() {
+                        atoms.push(Atom {
+                            bidi_ch: ch,
+                            kind: AtomKind::Char { ch, st: *st },
+                            boxes: active_boxes.clone(),
+                        });
+                    }
+                }
+                Piece::Space {
+                    w,
+                    st,
+                    breakable,
+                    collapsible,
+                } => {
+                    atoms.push(Atom {
+                        bidi_ch: ' ',
+                        kind: AtomKind::Space {
+                            w: *w,
+                            st: *st,
+                            breakable: *breakable,
+                            collapsible: *collapsible,
+                        },
+                        boxes: active_boxes.clone(),
+                    });
+                }
+                Piece::Atomic { .. } => {
+                    atoms.push(Atom {
+                        bidi_ch: '\u{FFFC}',
+                        kind: AtomKind::Atomic(p.clone()),
+                        boxes: active_boxes.clone(),
+                    });
+                }
+                Piece::Opportunity | Piece::Break => {}
+            }
+        }
+        let next_open_boxes = active_boxes;
+        if atoms.is_empty() {
+            return (Vec::new(), next_open_boxes);
+        }
+
+        let bidi_chars: Vec<char> = atoms.iter().map(|a| a.bidi_ch).collect();
+        let levels = crate::bidi::resolve_bidi_levels(&bidi_chars, base_rtl);
+        let order = crate::bidi::visual_order(&levels);
+
+        let mut out: Vec<Piece> = Vec::new();
+        let mut cur_boxes: Vec<usize> = Vec::new();
+        let mut cur_word_st: Option<usize> = None;
+        let mut cur_word_text = String::new();
+
+        let flush_word =
+            |out: &mut Vec<Piece>, word_st: &mut Option<usize>, word_text: &mut String| {
+                if let Some(st) = word_st.take() {
+                    if !word_text.is_empty() {
+                        let txt = std::mem::take(word_text);
+                        let w = inl.runs.get(st).map_or(0.0, |rs| {
+                            fonts.text_width_stack_visual(rs.font_stack(), &txt, rs.size)
+                                + (txt.chars().count() as f64) * rs.letter_spacing
+                        });
+                        out.push(Piece::Word { text: txt, w, st });
+                    }
+                }
+            };
+
+        let sync_boxes = |out: &mut Vec<Piece>,
+                          cur_boxes: &mut Vec<usize>,
+                          target_boxes: &[usize],
+                          word_st: &mut Option<usize>,
+                          word_text: &mut String| {
+            if cur_boxes.as_slice() == target_boxes {
+                return;
+            }
+            flush_word(out, word_st, word_text);
+            let mut common = 0usize;
+            while common < cur_boxes.len()
+                && common < target_boxes.len()
+                && cur_boxes.get(common) == target_boxes.get(common)
+            {
+                common += 1;
+            }
+            while cur_boxes.len() > common {
+                if let Some(b) = cur_boxes.pop() {
+                    out.push(Piece::Close(b));
+                }
+            }
+            for &b in target_boxes.get(common..).unwrap_or(&[]) {
+                out.push(Piece::Open(b));
+                cur_boxes.push(b);
+            }
+        };
+
+        for orig_idx in order {
+            let Some(atom) = atoms.get(orig_idx) else {
+                continue;
+            };
+            let lvl = levels.get(orig_idx).copied().unwrap_or(0);
+            sync_boxes(
+                &mut out,
+                &mut cur_boxes,
+                &atom.boxes,
+                &mut cur_word_st,
+                &mut cur_word_text,
+            );
+            match &atom.kind {
+                AtomKind::Char { ch, st } => {
+                    let vis_ch = if lvl & 1 == 1 {
+                        crate::bidi::mirror_char(*ch)
+                    } else {
+                        *ch
+                    };
+                    if cur_word_st != Some(*st) {
+                        flush_word(&mut out, &mut cur_word_st, &mut cur_word_text);
+                        cur_word_st = Some(*st);
+                    }
+                    cur_word_text.push(vis_ch);
+                }
+                AtomKind::Space {
+                    w,
+                    st,
+                    breakable,
+                    collapsible,
+                } => {
+                    flush_word(&mut out, &mut cur_word_st, &mut cur_word_text);
+                    out.push(Piece::Space {
+                        w: *w,
+                        st: *st,
+                        breakable: *breakable,
+                        collapsible: *collapsible,
+                    });
+                }
+                AtomKind::Atomic(piece) => {
+                    flush_word(&mut out, &mut cur_word_st, &mut cur_word_text);
+                    out.push(piece.clone());
+                }
+            }
+        }
+        flush_word(&mut out, &mut cur_word_st, &mut cur_word_text);
+        while let Some(b) = cur_boxes.pop() {
+            out.push(Piece::Close(b));
+        }
+
+        (out, next_open_boxes)
     }
 
     // ------------------------------------------------------------ multi-column
@@ -7078,21 +7357,42 @@ impl<'a> LayoutEngine<'a> {
         }
 
         // Compute column X positions (collapsed auto-fit columns take 0 width and 0 gap).
+        // In RTL direction, column 0 starts at the right edge and columns flow right-to-left.
+        let grid_rtl = s.direction == Direction::Rtl;
         let mut col_x = vec![x; ncols];
-        let mut cx = x;
-        let mut seen_active = false;
-        for i in 0..ncols {
-            if col_active.get(i).copied().unwrap_or(false) {
-                if seen_active {
-                    cx += col_gap;
-                }
-                if let Some(slot) = col_x.get_mut(i) {
+        if grid_rtl {
+            let mut cx = x + w;
+            let mut seen_active = false;
+            for i in 0..ncols {
+                if col_active.get(i).copied().unwrap_or(false) {
+                    if seen_active {
+                        cx -= col_gap;
+                    }
+                    cx -= col_w.get(i).copied().unwrap_or(0.0);
+                    if let Some(slot) = col_x.get_mut(i) {
+                        *slot = cx;
+                    }
+                    seen_active = true;
+                } else if let Some(slot) = col_x.get_mut(i) {
                     *slot = cx;
                 }
-                cx += col_w.get(i).copied().unwrap_or(0.0);
-                seen_active = true;
-            } else if let Some(slot) = col_x.get_mut(i) {
-                *slot = cx;
+            }
+        } else {
+            let mut cx = x;
+            let mut seen_active = false;
+            for i in 0..ncols {
+                if col_active.get(i).copied().unwrap_or(false) {
+                    if seen_active {
+                        cx += col_gap;
+                    }
+                    if let Some(slot) = col_x.get_mut(i) {
+                        *slot = cx;
+                    }
+                    cx += col_w.get(i).copied().unwrap_or(0.0);
+                    seen_active = true;
+                } else if let Some(slot) = col_x.get_mut(i) {
+                    *slot = cx;
+                }
             }
         }
 
@@ -7120,7 +7420,11 @@ impl<'a> LayoutEngine<'a> {
         for p in placed {
             nrows = nrows.max(p.row + p.row_span);
             let end_c = (p.col + p.col_span).min(ncols);
-            let cell_x = col_x.get(p.col).copied().unwrap_or(x);
+            let cell_x = if grid_rtl {
+                col_x.get(end_c.saturating_sub(1)).copied().unwrap_or(x)
+            } else {
+                col_x.get(p.col).copied().unwrap_or(x)
+            };
             let active_in_span = (p.col..end_c)
                 .filter(|&c| col_active.get(c).copied().unwrap_or(false))
                 .count();
@@ -7422,8 +7726,11 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn layout_flex(&mut self, node: NodeId, s: &ComputedStyle, x: f64, w: f64, flow: &mut Flow) {
-        let items = self.flex_items(node, true);
+        let mut items = self.flex_items(node, true);
         if s.flex_column {
+            if s.flex_reverse {
+                items.reverse();
+            }
             if items.is_empty() {
                 return;
             }
@@ -7507,10 +7814,23 @@ impl<'a> LayoutEngine<'a> {
                 } else if mr_auto {
                     x + ml
                 } else {
+                    let col_rtl = s.direction == Direction::Rtl;
                     match align {
                         Align::Center => x + ml + free_x * 0.5,
-                        Align::End => x + ml + free_x,
-                        _ => x + ml,
+                        Align::End => {
+                            if col_rtl {
+                                x + ml
+                            } else {
+                                x + ml + free_x
+                            }
+                        }
+                        _ => {
+                            if col_rtl {
+                                x + ml + free_x
+                            } else {
+                                x + ml
+                            }
+                        }
                     }
                 };
                 (ix, bw, cs)
@@ -7956,15 +8276,28 @@ impl<'a> LayoutEngine<'a> {
                 }
             };
             // Lay out each item (pass 1: natural heights).
+            // In RTL (or row-reverse), main-axis items flow right-to-left.
+            let row_rtl = (s.direction == Direction::Rtl) ^ s.flex_reverse;
             let mut placed: Vec<(f64, Vec<Item>, f64)> = Vec::new();
-            let positions: Vec<f64> = line
-                .iter()
-                .map(|f| {
-                    let p = cursor + f.ml;
-                    cursor += f.ml + f.size + f.mr + gap + between;
-                    p
-                })
-                .collect();
+            let positions: Vec<f64> = if row_rtl {
+                let mut rcursor = w - cursor;
+                line.iter()
+                    .map(|f| {
+                        rcursor -= f.mr + f.size;
+                        let p = rcursor;
+                        rcursor -= f.ml + gap + between;
+                        p
+                    })
+                    .collect()
+            } else {
+                line.iter()
+                    .map(|f| {
+                        let p = cursor + f.ml;
+                        cursor += f.ml + f.size + f.mr + gap + between;
+                        p
+                    })
+                    .collect()
+            };
             for (f, px) in line.iter().zip(&positions) {
                 let ix = x + px;
                 let (items, h) = self.layout_flex_item(node, f.el, &f.texts, ix, f.size, None);
@@ -8313,19 +8646,37 @@ impl<'a> LayoutEngine<'a> {
                         e[2] = Edge::win(e[2], Edge::of(&self.style(nrow.node), 0));
                     }
                 }
-                // left (CSS 2.1 §17.6.2.1: on equal width/style, the cell further left wins)
-                if cell.col == 0 {
-                    e[3] = Edge::win(e[3], Edge::of(ts, 3));
-                    e[3] = Edge::win(e[3], Edge::of(&rs, 3));
-                } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
-                    e[3] = Edge::win(Edge::of(&self.style(n), 1), e[3]);
-                }
-                // right
-                if cell.col + cell.span >= ncols {
-                    e[1] = Edge::win(e[1], Edge::of(ts, 1));
-                    e[1] = Edge::win(e[1], Edge::of(&rs, 1));
-                } else if let Some(&n) = owner_grid.get(&(ri, cell.col + cell.span)) {
-                    e[1] = Edge::win(e[1], Edge::of(&self.style(n), 3));
+                // left / right collapsed edges (respecting RTL table column order)
+                if ts.direction == Direction::Rtl {
+                    // Visual right edge corresponds to logical col 0
+                    if cell.col == 0 {
+                        e[1] = Edge::win(e[1], Edge::of(ts, 1));
+                        e[1] = Edge::win(e[1], Edge::of(&rs, 1));
+                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
+                        e[1] = Edge::win(Edge::of(&self.style(n), 3), e[1]);
+                    }
+                    // Visual left edge corresponds to logical col + span == ncols
+                    if cell.col + cell.span >= ncols {
+                        e[3] = Edge::win(e[3], Edge::of(ts, 3));
+                        e[3] = Edge::win(e[3], Edge::of(&rs, 3));
+                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col + cell.span)) {
+                        e[3] = Edge::win(e[3], Edge::of(&self.style(n), 1));
+                    }
+                } else {
+                    // left (CSS 2.1 §17.6.2.1: on equal width/style, the cell further left wins)
+                    if cell.col == 0 {
+                        e[3] = Edge::win(e[3], Edge::of(ts, 3));
+                        e[3] = Edge::win(e[3], Edge::of(&rs, 3));
+                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col - 1)) {
+                        e[3] = Edge::win(Edge::of(&self.style(n), 1), e[3]);
+                    }
+                    // right
+                    if cell.col + cell.span >= ncols {
+                        e[1] = Edge::win(e[1], Edge::of(ts, 1));
+                        e[1] = Edge::win(e[1], Edge::of(&rs, 1));
+                    } else if let Some(&n) = owner_grid.get(&(ri, cell.col + cell.span)) {
+                        e[1] = Edge::win(e[1], Edge::of(&self.style(n), 3));
+                    }
                 }
                 re.push(e);
             }
@@ -8611,12 +8962,17 @@ impl<'a> LayoutEngine<'a> {
                 }
             },
         };
+        let table_rtl = ts.direction == Direction::Rtl;
         let ml_auto = ts.margin.get(3).is_some_and(|m| m.is_auto());
         let mr_auto = ts.margin.get(1).is_some_and(|m| m.is_auto());
         if forced.bw.is_none() && avail_w - table_w - ml - mr > 0.0 {
+            let parent_rtl = self
+                .doc
+                .parent(node)
+                .is_some_and(|p| self.style(p).direction == Direction::Rtl);
             if ml_auto && mr_auto {
                 ml = (avail_w - table_w) / 2.0;
-            } else if ml_auto {
+            } else if ml_auto || (!mr_auto && parent_rtl) {
                 ml = avail_w - table_w - mr;
             }
         }
@@ -8641,12 +8997,22 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         let mut col_x = Vec::with_capacity(n + 1);
-        let mut cx = tx + frame[3] + hs;
-        for w in &widths {
+        if table_rtl {
+            let mut cx = tx + table_w - frame[1] - hs;
+            for w in &widths {
+                cx -= w;
+                col_x.push(cx);
+                cx -= hs;
+            }
             col_x.push(cx);
-            cx += w + hs;
+        } else {
+            let mut cx = tx + frame[3] + hs;
+            for w in &widths {
+                col_x.push(cx);
+                cx += w + hs;
+            }
+            col_x.push(cx);
         }
-        col_x.push(cx);
 
         let tid = self.next_table;
         self.next_table += 1;
@@ -8687,8 +9053,9 @@ impl<'a> LayoutEngine<'a> {
 
         if !has_rowspan {
             for (ri, row) in rows.iter().enumerate() {
-                let (h, items) =
-                    self.layout_row(row, ri, &edges, &col_x, &widths, &col_bgs, hs, collapse);
+                let (h, items) = self.layout_row(
+                    row, ri, &edges, &col_x, &widths, &col_bgs, hs, collapse, table_rtl,
+                );
                 let keep_group_start = ri == 0 && header_count > 0;
                 if keep_group_start {
                     flow.flush();
@@ -8773,8 +9140,9 @@ impl<'a> LayoutEngine<'a> {
                 }
                 let (h, items) = if cluster_end == ri + 1 {
                     match rows.get(ri) {
-                        Some(row) => self
-                            .layout_row(row, ri, &edges, &col_x, &widths, &col_bgs, hs, collapse),
+                        Some(row) => self.layout_row(
+                            row, ri, &edges, &col_x, &widths, &col_bgs, hs, collapse, table_rtl,
+                        ),
                         None => (0.0, Vec::new()),
                     }
                 } else {
@@ -8789,6 +9157,7 @@ impl<'a> LayoutEngine<'a> {
                         hs,
                         vs,
                         collapse,
+                        table_rtl,
                     )
                 };
                 if ri == 0 && header_count > 0 {
@@ -8884,6 +9253,7 @@ impl<'a> LayoutEngine<'a> {
         col_bgs: &[Option<Color>],
         hs: f64,
         collapse: bool,
+        table_rtl: bool,
     ) -> (f64, Vec<Item>) {
         let rs = self.style(row.node);
         struct Laid {
@@ -8917,8 +9287,12 @@ impl<'a> LayoutEngine<'a> {
             } else {
                 [e[0].width, e[1].width, e[2].width, e[3].width]
             };
-            let cx = col_x.get(cell.col).copied().unwrap_or(0.0);
             let end = (cell.col + cell.span).min(widths.len());
+            let cx = if table_rtl {
+                col_x.get(end.saturating_sub(1)).copied().unwrap_or(0.0)
+            } else {
+                col_x.get(cell.col).copied().unwrap_or(0.0)
+            };
             let cw: f64 = widths.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
                 + hs * (cell.span.saturating_sub(1)) as f64;
             let pad = [
@@ -9182,6 +9556,7 @@ impl<'a> LayoutEngine<'a> {
         hs: f64,
         vs: f64,
         collapse: bool,
+        table_rtl: bool,
     ) -> (f64, Vec<Item>) {
         let count = r_end.saturating_sub(r_start);
         if count == 0 {
@@ -9235,8 +9610,12 @@ impl<'a> LayoutEngine<'a> {
                 } else {
                     [e[0].width, e[1].width, e[2].width, e[3].width]
                 };
-                let cx = col_x.get(cell.col).copied().unwrap_or(0.0);
                 let end = (cell.col + cell.span).min(widths.len());
+                let cx = if table_rtl {
+                    col_x.get(end.saturating_sub(1)).copied().unwrap_or(0.0)
+                } else {
+                    col_x.get(cell.col).copied().unwrap_or(0.0)
+                };
                 let cw: f64 = widths.get(cell.col..end).unwrap_or(&[]).iter().sum::<f64>()
                     + hs * (cell.span.saturating_sub(1)) as f64;
                 let pad = [

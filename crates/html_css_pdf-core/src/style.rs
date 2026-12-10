@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use crate::css::{self, Declaration, PseudoElement, Specificity, Stylesheet};
 use crate::dom::{Document, NodeId};
-use crate::fonts::{self, Family, FontKey};
+use crate::fonts::{self, Family, FontKey, FontStack};
 use crate::images::ObjectFit;
 use crate::values::{
     parse_angle_deg, parse_color, parse_color_alpha, parse_length, split_commas, split_components,
@@ -201,8 +201,17 @@ impl Display {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
+    Start,
+    End,
     Left,
     Center,
     Right,
@@ -363,6 +372,7 @@ pub struct ComputedStyle {
     pub opacity: f64,
     pub table_layout_fixed: bool,
     pub family: Family,
+    pub family_fallbacks: [Option<Family>; 3],
     pub font_size: f64,
     pub font_size_explicit: bool,
     pub bold: bool,
@@ -398,6 +408,7 @@ pub struct ComputedStyle {
     pub aspect_ratio: Option<f64>,
     pub border_box: bool,
     pub flex_column: bool,
+    pub flex_reverse: bool,
     pub flex_wrap: bool,
     pub justify_content: Justify,
     pub justify_items: Align,
@@ -439,6 +450,7 @@ pub struct ComputedStyle {
     pub orphans: usize,
     pub widows: usize,
     pub writing_mode: WritingMode,
+    pub direction: Direction,
     pub page_name: Option<String>,
     pub string_set: Vec<(String, String)>,
     pub float: Float,
@@ -479,12 +491,13 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             table_layout_fixed: false,
             family: Family::Serif,
+            family_fallbacks: [None, None, None],
             font_size: 12.0,
             font_size_explicit: false,
             bold: false,
             italic: false,
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             text_transform: TextTransform::None,
             text_indent: Len::Pt(0.0),
             white_space: WhiteSpace::Normal,
@@ -514,6 +527,7 @@ impl Default for ComputedStyle {
             aspect_ratio: None,
             border_box: false,
             flex_column: false,
+            flex_reverse: false,
             flex_wrap: false,
             justify_content: Justify::Start,
             justify_items: Align::Stretch,
@@ -555,6 +569,7 @@ impl Default for ComputedStyle {
             orphans: 2,
             widows: 2,
             writing_mode: WritingMode::HorizontalTb,
+            direction: Direction::Ltr,
             page_name: None,
             string_set: Vec::new(),
             float: Float::None,
@@ -590,6 +605,27 @@ impl ComputedStyle {
             family: self.family,
             bold: self.bold,
             italic: self.italic,
+        }
+    }
+
+    /// Full ordered CSS `font-family` stack for per-glyph multi-font fallback.
+    pub fn font_stack(&self) -> FontStack {
+        FontStack::new(self.font(), self.family_fallbacks)
+    }
+
+    /// Resolve logical `text-align: start | end` into physical `Left | Right`
+    /// based on this element's computed `direction`.
+    pub fn resolved_text_align(&self) -> TextAlign {
+        match self.text_align {
+            TextAlign::Start => match self.direction {
+                Direction::Ltr => TextAlign::Left,
+                Direction::Rtl => TextAlign::Right,
+            },
+            TextAlign::End => match self.direction {
+                Direction::Ltr => TextAlign::Right,
+                Direction::Rtl => TextAlign::Left,
+            },
+            other => other,
         }
     }
 
@@ -660,14 +696,14 @@ h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold }
 h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-weight: bold }
 h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em; font-weight: bold }
 h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold }
-ul, menu { list-style-type: disc; margin-top: 1em; margin-bottom: 1em; padding-left: 40px }
-ol { list-style-type: decimal; margin-top: 1em; margin-bottom: 1em; padding-left: 40px }
+ul, menu { list-style-type: disc; margin-top: 1em; margin-bottom: 1em; padding-inline-start: 40px }
+ol { list-style-type: decimal; margin-top: 1em; margin-bottom: 1em; padding-inline-start: 40px }
 ul ul, ol ul, menu ul { list-style-type: circle }
 ul ul ul, ol ul ul, ul ol ul, ol ol ul { list-style-type: square }
 ul ul, ol ol, ul ol, ol ul { margin-top: 0; margin-bottom: 0 }
 li { display: list-item }
 dl { margin-top: 1em; margin-bottom: 1em }
-dd { margin-left: 40px }
+dd { margin-inline-start: 40px }
 table { display: table; border-collapse: separate; border-spacing: 2px; text-indent: 0 }
 caption { display: table-caption; text-align: center }
 colgroup, col { display: table-column }
@@ -748,11 +784,22 @@ const INHERITED: &[&str] = &[
     "orphans",
     "widows",
     "writing-mode",
+    "direction",
 ];
 
-/// Expand a shorthand declaration into longhands (unknown properties pass
-/// through unchanged).
-fn expand(name: &str, value: &str) -> Vec<(String, String)> {
+/// Expand a shorthand or logical declaration into physical longhands (unknown
+/// properties pass through unchanged), resolving CSS logical properties against `dir`.
+fn expand_for_dir(name: &str, value: &str, dir: Direction) -> Vec<(String, String)> {
+    let inline_start = match dir {
+        Direction::Ltr => "left",
+        Direction::Rtl => "right",
+    };
+    let inline_end = match dir {
+        Direction::Ltr => "right",
+        Direction::Rtl => "left",
+    };
+    let block_start = "top";
+    let block_end = "bottom";
     let sides = ["top", "right", "bottom", "left"];
     let four = |prefix: &str, suffix: &str, v: &str| -> Vec<(String, String)> {
         let parts = split_components(v);
@@ -1093,23 +1140,97 @@ fn expand(name: &str, value: &str) -> Vec<(String, String)> {
             let parts = split_components(value);
             let a = parts.first().cloned().unwrap_or_default();
             let b = parts.get(1).cloned().unwrap_or_else(|| a.clone());
-            vec![(format!("{p}-top"), a), (format!("{p}-bottom"), b)]
+            vec![
+                (format!("{p}-{block_start}"), a),
+                (format!("{p}-{block_end}"), b),
+            ]
         }
         "margin-inline" | "padding-inline" => {
             let p = name.trim_end_matches("-inline");
             let parts = split_components(value);
             let a = parts.first().cloned().unwrap_or_default();
             let b = parts.get(1).cloned().unwrap_or_else(|| a.clone());
-            vec![(format!("{p}-left"), a), (format!("{p}-right"), b)]
+            vec![
+                (format!("{p}-{inline_start}"), a),
+                (format!("{p}-{inline_end}"), b),
+            ]
         }
-        "margin-block-start" => vec![("margin-top".into(), value.into())],
-        "margin-block-end" => vec![("margin-bottom".into(), value.into())],
-        "margin-inline-start" => vec![("margin-left".into(), value.into())],
-        "margin-inline-end" => vec![("margin-right".into(), value.into())],
-        "padding-inline-start" => vec![("padding-left".into(), value.into())],
-        "padding-inline-end" => vec![("padding-right".into(), value.into())],
-        "padding-block-start" => vec![("padding-top".into(), value.into())],
-        "padding-block-end" => vec![("padding-bottom".into(), value.into())],
+        "margin-block-start" => vec![(format!("margin-{block_start}"), value.into())],
+        "margin-block-end" => vec![(format!("margin-{block_end}"), value.into())],
+        "margin-inline-start" => vec![(format!("margin-{inline_start}"), value.into())],
+        "margin-inline-end" => vec![(format!("margin-{inline_end}"), value.into())],
+        "padding-inline-start" => vec![(format!("padding-{inline_start}"), value.into())],
+        "padding-inline-end" => vec![(format!("padding-{inline_end}"), value.into())],
+        "padding-block-start" => vec![(format!("padding-{block_start}"), value.into())],
+        "padding-block-end" => vec![(format!("padding-{block_end}"), value.into())],
+        "border-inline" => {
+            let mut out = expand_for_dir(&format!("border-{inline_start}"), value, dir);
+            out.extend(expand_for_dir(&format!("border-{inline_end}"), value, dir));
+            out
+        }
+        "border-inline-start" => expand_for_dir(&format!("border-{inline_start}"), value, dir),
+        "border-inline-end" => expand_for_dir(&format!("border-{inline_end}"), value, dir),
+        "border-block" => {
+            let mut out = expand_for_dir(&format!("border-{block_start}"), value, dir);
+            out.extend(expand_for_dir(&format!("border-{block_end}"), value, dir));
+            out
+        }
+        "border-block-start" => expand_for_dir(&format!("border-{block_start}"), value, dir),
+        "border-block-end" => expand_for_dir(&format!("border-{block_end}"), value, dir),
+        "border-inline-width" | "border-inline-style" | "border-inline-color" => {
+            let prop = name.trim_start_matches("border-inline-");
+            let parts = split_components(value);
+            let a = parts.first().cloned().unwrap_or_default();
+            let b = parts.get(1).cloned().unwrap_or_else(|| a.clone());
+            vec![
+                (format!("border-{inline_start}-{prop}"), a),
+                (format!("border-{inline_end}-{prop}"), b),
+            ]
+        }
+        "border-block-width" | "border-block-style" | "border-block-color" => {
+            let prop = name.trim_start_matches("border-block-");
+            let parts = split_components(value);
+            let a = parts.first().cloned().unwrap_or_default();
+            let b = parts.get(1).cloned().unwrap_or_else(|| a.clone());
+            vec![
+                (format!("border-{block_start}-{prop}"), a),
+                (format!("border-{block_end}-{prop}"), b),
+            ]
+        }
+        "border-inline-start-width" => vec![(format!("border-{inline_start}-width"), value.into())],
+        "border-inline-start-style" => vec![(format!("border-{inline_start}-style"), value.into())],
+        "border-inline-start-color" => vec![(format!("border-{inline_start}-color"), value.into())],
+        "border-inline-end-width" => vec![(format!("border-{inline_end}-width"), value.into())],
+        "border-inline-end-style" => vec![(format!("border-{inline_end}-style"), value.into())],
+        "border-inline-end-color" => vec![(format!("border-{inline_end}-color"), value.into())],
+        "border-block-start-width" => vec![(format!("border-{block_start}-width"), value.into())],
+        "border-block-start-style" => vec![(format!("border-{block_start}-style"), value.into())],
+        "border-block-start-color" => vec![(format!("border-{block_start}-color"), value.into())],
+        "border-block-end-width" => vec![(format!("border-{block_end}-width"), value.into())],
+        "border-block-end-style" => vec![(format!("border-{block_end}-style"), value.into())],
+        "border-block-end-color" => vec![(format!("border-{block_end}-color"), value.into())],
+        "inset-inline" => {
+            let parts = split_components(value);
+            let a = parts.first().cloned().unwrap_or_default();
+            let b = parts.get(1).cloned().unwrap_or_else(|| a.clone());
+            vec![(inline_start.into(), a), (inline_end.into(), b)]
+        }
+        "inset-inline-start" => vec![(inline_start.into(), value.into())],
+        "inset-inline-end" => vec![(inline_end.into(), value.into())],
+        "inset-block" => {
+            let parts = split_components(value);
+            let a = parts.first().cloned().unwrap_or_default();
+            let b = parts.get(1).cloned().unwrap_or_else(|| a.clone());
+            vec![(block_start.into(), a), (block_end.into(), b)]
+        }
+        "inset-block-start" => vec![(block_start.into(), value.into())],
+        "inset-block-end" => vec![(block_end.into(), value.into())],
+        "inline-size" => vec![("width".into(), value.into())],
+        "block-size" => vec![("height".into(), value.into())],
+        "min-inline-size" => vec![("min-width".into(), value.into())],
+        "max-inline-size" => vec![("max-width".into(), value.into())],
+        "min-block-size" => vec![("min-height".into(), value.into())],
+        "max-block-size" => vec![("max-height".into(), value.into())],
         _ => vec![(name.to_string(), value.to_string())],
     }
 }
@@ -1817,12 +1938,66 @@ pub fn compute_all_with_fonts(
         });
         // Custom properties first (resolved at computed-value time with cycle detection).
         let vars = resolve_element_vars(&parent_style.vars, &entries);
-        // Expand shorthands with var() substitution, last wins.
-        // Apply HTML presentational hints (`col width`, `ol/ul type`) right after UA rules
+        // Pre-resolve CSS `direction` (from parent, HTML `dir` attribute, and cascaded
+        // `direction` declarations) so logical properties map to the right physical sides.
+        let mut resolved_dir = parent_style.direction;
+        let html_dir_hint: Option<&'static str> =
+            doc.attr(id, "dir").map(str::trim).and_then(|d| {
+                match d.to_ascii_lowercase().as_str() {
+                    "rtl" => Some("rtl"),
+                    "ltr" => Some("ltr"),
+                    "auto" => match crate::bidi::first_strong_is_rtl(&doc.text_content(id)) {
+                        Some(true) => Some("rtl"),
+                        _ => Some("ltr"),
+                    },
+                    _ => None,
+                }
+            });
+        let mut dir_hint_applied = false;
+        for e in &entries {
+            if !dir_hint_applied && e.origin > 0 {
+                if let Some(d) = html_dir_hint {
+                    resolved_dir = if d == "rtl" {
+                        Direction::Rtl
+                    } else {
+                        Direction::Ltr
+                    };
+                }
+                dir_hint_applied = true;
+            }
+            if e.decl.name == "direction" {
+                let raw_val = if contains_var_fn(&e.decl.value) {
+                    substitute_vars(&e.decl.value, &vars, 0).unwrap_or_else(|| "unset".into())
+                } else {
+                    e.decl.value.clone()
+                };
+                match raw_val.trim().to_ascii_lowercase().as_str() {
+                    "rtl" => resolved_dir = Direction::Rtl,
+                    "ltr" | "initial" => resolved_dir = Direction::Ltr,
+                    "inherit" | "unset" => resolved_dir = parent_style.direction,
+                    _ => {}
+                }
+            }
+        }
+        if !dir_hint_applied {
+            if let Some(d) = html_dir_hint {
+                resolved_dir = if d == "rtl" {
+                    Direction::Rtl
+                } else {
+                    Direction::Ltr
+                };
+            }
+        }
+
+        // Expand shorthands & logical properties with var() substitution, last wins.
+        // Apply HTML presentational hints (`dir`, `col width`, `ol/ul type`) right after UA rules
         // so author stylesheets and inline styles always take precedence.
         specified.clear();
         let mut hints_applied = false;
         let apply_html_hints = |sp: &mut BTreeMap<String, String>| {
+            if let Some(d) = html_dir_hint {
+                sp.insert("direction".into(), d.into());
+            }
             if matches!(tag, "col" | "colgroup") {
                 if let Some(w) = doc
                     .attr(id, "width")
@@ -1868,20 +2043,20 @@ pub fn compute_all_with_fonts(
                 continue;
             }
             if !contains_var_fn(&e.decl.value) {
-                for (k, val) in expand(&e.decl.name, &e.decl.value) {
+                for (k, val) in expand_for_dir(&e.decl.name, &e.decl.value, resolved_dir) {
                     specified.insert(k, val);
                 }
                 continue;
             }
             match substitute_vars(&e.decl.value, &vars, 0) {
                 Some(v) => {
-                    for (k, val) in expand(&e.decl.name, &v) {
+                    for (k, val) in expand_for_dir(&e.decl.name, &v, resolved_dir) {
                         specified.insert(k, val);
                     }
                 }
                 None => {
                     // Invalid at computed-value time: behaves as `unset`.
-                    for (k, _) in expand(&e.decl.name, "initial") {
+                    for (k, _) in expand_for_dir(&e.decl.name, "initial", resolved_dir) {
                         specified.insert(k, "unset".into());
                     }
                 }
@@ -2617,6 +2792,7 @@ fn compute(
     let mut cs = ComputedStyle {
         color: parent.color,
         family: parent.family,
+        family_fallbacks: parent.family_fallbacks,
         font_size: parent.font_size,
         font_size_explicit: parent.font_size_explicit,
         bold: parent.bold,
@@ -2644,6 +2820,7 @@ fn compute(
         orphans: parent.orphans,
         widows: parent.widows,
         writing_mode: parent.writing_mode,
+        direction: parent.direction,
         ..initial.clone()
     };
     if sp.is_empty() {
@@ -2709,9 +2886,15 @@ fn compute(
     if let Some(v) = get("font-family") {
         match v.as_str() {
             "inherit" => {}
-            "initial" => cs.family = Family::Serif,
+            "initial" => {
+                cs.family = Family::Serif;
+                cs.family_fallbacks = [None, None, None];
+            }
             _ => {
-                cs.family = fonts::resolve_family_with_custom(&v, custom_families);
+                let (primary, fallbacks) =
+                    fonts::resolve_family_chain_with_custom(&v, custom_families);
+                cs.family = primary;
+                cs.family_fallbacks = fallbacks;
                 let t = v
                     .trim()
                     .trim_matches(|c| c == '"' || c == '\'')
@@ -2781,13 +2964,24 @@ fn compute(
             }
         }
     }
+    if let Some(v) = get("direction") {
+        cs.direction = match v.to_ascii_lowercase().as_str() {
+            "inherit" => parent.direction,
+            "initial" | "ltr" => Direction::Ltr,
+            "rtl" => Direction::Rtl,
+            _ => cs.direction,
+        };
+    }
     if let Some(v) = get("text-align") {
         cs.text_align = match v.to_ascii_lowercase().as_str() {
             "inherit" => parent.text_align,
+            "initial" | "start" => TextAlign::Start,
+            "end" => TextAlign::End,
             "center" | "-webkit-center" => TextAlign::Center,
-            "right" | "end" | "-webkit-right" => TextAlign::Right,
+            "right" | "-webkit-right" => TextAlign::Right,
+            "left" | "-webkit-left" => TextAlign::Left,
             "justify" => TextAlign::Justify,
-            _ => TextAlign::Left,
+            _ => cs.text_align,
         };
     }
     if let Some(v) = get("text-transform") {
@@ -3104,7 +3298,9 @@ fn compute(
         cs.border_box = v.eq_ignore_ascii_case("border-box");
     }
     if let Some(v) = get("flex-direction") {
-        cs.flex_column = v.to_ascii_lowercase().starts_with("column");
+        let low = v.to_ascii_lowercase();
+        cs.flex_column = low.starts_with("column");
+        cs.flex_reverse = low.ends_with("-reverse");
     }
     if let Some(v) = get("flex-wrap") {
         cs.flex_wrap = v.to_ascii_lowercase().starts_with("wrap");
@@ -3968,25 +4164,41 @@ fn compute_pseudo_style_for(
         (a.important, a.origin, &a.spec, a.order).cmp(&(b.important, b.origin, &b.spec, b.order))
     });
     let vars = resolve_element_vars(&parent_style.vars, &entries);
+    let mut pseudo_dir = parent_style.direction;
+    for e in &entries {
+        if e.decl.name == "direction" {
+            let raw_val = if contains_var_fn(&e.decl.value) {
+                substitute_vars(&e.decl.value, &vars, 0).unwrap_or_else(|| "unset".into())
+            } else {
+                e.decl.value.clone()
+            };
+            match raw_val.trim().to_ascii_lowercase().as_str() {
+                "rtl" => pseudo_dir = Direction::Rtl,
+                "ltr" | "initial" => pseudo_dir = Direction::Ltr,
+                "inherit" | "unset" => pseudo_dir = parent_style.direction,
+                _ => {}
+            }
+        }
+    }
     let mut specified: BTreeMap<String, String> = BTreeMap::new();
     for e in &entries {
         if e.decl.name.starts_with("--") {
             continue;
         }
         if !contains_var_fn(&e.decl.value) {
-            for (k, val) in expand(&e.decl.name, &e.decl.value) {
+            for (k, val) in expand_for_dir(&e.decl.name, &e.decl.value, pseudo_dir) {
                 specified.insert(k, val);
             }
             continue;
         }
         match substitute_vars(&e.decl.value, &vars, 0) {
             Some(v) => {
-                for (k, val) in expand(&e.decl.name, &v) {
+                for (k, val) in expand_for_dir(&e.decl.name, &v, pseudo_dir) {
                     specified.insert(k, val);
                 }
             }
             None => {
-                for (k, _) in expand(&e.decl.name, "initial") {
+                for (k, _) in expand_for_dir(&e.decl.name, "initial", pseudo_dir) {
                     specified.insert(k, "unset".into());
                 }
             }

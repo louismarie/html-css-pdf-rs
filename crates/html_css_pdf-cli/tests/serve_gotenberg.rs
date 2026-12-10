@@ -362,3 +362,203 @@ fn gotenberg_form_fields_headers_footers_scale_background_and_validation() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn cli_merge_and_gotenberg_pdfengines_merge_three_mixed_docs_poppler_zero_stderr() {
+    let bin = env!("CARGO_BIN_EXE_html-css-pdf-rs");
+    let port = free_port();
+    let tmp = std::env::temp_dir().join(format!("html-css-pdf-merge-test-{port}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+
+    // Render 3 distinct HTML documents: Portrait A4, Landscape A4, Portrait Letter
+    let docs = [
+        (
+            "1_portrait_a4.html",
+            "1_portrait_a4.pdf",
+            r#"<!doctype html><html><head><title>Doc One</title><style>
+                @page { size: A4; margin: 14mm; }
+                body { font-family: Helvetica, Arial, sans-serif; }
+            </style></head><body><h1>MERGE_DOC_ONE_PORTRAIT</h1><p>Executive cover €1,250.00</p></body></html>"#,
+        ),
+        (
+            "2_landscape_a4.html",
+            "2_landscape_a4.pdf",
+            r#"<!doctype html><html><head><title>Doc Two</title><style>
+                @page { size: A4 landscape; margin: 12mm; }
+                body { font-family: Georgia, serif; }
+            </style></head><body><h1>MERGE_DOC_TWO_LANDSCAPE</h1><p>Quarterly wide ledger ✓</p></body></html>"#,
+        ),
+        (
+            "3_letter_rtl.html",
+            "3_letter_rtl.pdf",
+            r#"<!doctype html><html><head><title>Doc Three</title><style>
+                @page { size: Letter; margin: 15mm; }
+                body { font-family: "Liberation Sans", "DejaVu Sans", sans-serif; }
+            </style></head><body dir="rtl"><h1>MERGE_DOC_THREE_LETTER</h1><p>חשבונית 1,250.00 EUR</p></body></html>"#,
+        ),
+    ];
+
+    let mut pdf_paths = Vec::new();
+    let mut pdf_bytes = Vec::new();
+    for (hname, pname, html) in docs {
+        let hp = tmp.join(hname);
+        let pp = tmp.join(pname);
+        std::fs::write(&hp, html).expect("write html");
+        let out = Command::new(bin)
+            .args([
+                "render",
+                hp.to_str().expect("utf8"),
+                "-o",
+                pp.to_str().expect("utf8"),
+            ])
+            .output()
+            .expect("render doc");
+        assert!(
+            out.status.success(),
+            "render failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        pdf_bytes.push((pname, std::fs::read(&pp).expect("read pdf")));
+        pdf_paths.push(pp);
+    }
+
+    // 1. CLI `html-css-pdf-rs merge` end-to-end
+    let cli_merged_path = tmp.join("cli_merged.pdf");
+    let merge_out = Command::new(bin)
+        .args([
+            "merge",
+            pdf_paths[0].to_str().expect("utf8"),
+            pdf_paths[1].to_str().expect("utf8"),
+            pdf_paths[2].to_str().expect("utf8"),
+            "-o",
+            cli_merged_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run cli merge");
+    assert!(
+        merge_out.status.success(),
+        "cli merge failed: {}",
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
+    let cli_merged = std::fs::read(&cli_merged_path).expect("read cli merged");
+    let cli_info = inspect_pdf(&cli_merged).expect("inspect cli merged");
+    assert_eq!(cli_info.page_count, 3);
+    assert!(cli_info.has_outlines);
+    assert_eq!(cli_info.outline_count, 3);
+    assert!((cli_info.media_boxes[0][2] - 595.28).abs() < 0.5);
+    assert!((cli_info.media_boxes[1][2] - 841.89).abs() < 0.5);
+    assert!((cli_info.media_boxes[2][2] - 612.0).abs() < 0.5);
+
+    // Verify Poppler `pdfinfo` + `pdftotext` ZERO stderr on CLI merged PDF
+    if let Ok(pi) = Command::new("pdfinfo").arg(&cli_merged_path).output() {
+        assert!(pi.status.success(), "pdfinfo failed on cli merged pdf");
+        assert!(
+            pi.stderr.is_empty(),
+            "pdfinfo emitted stderr on cli merged pdf: {}",
+            String::from_utf8_lossy(&pi.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&pi.stdout);
+        assert!(
+            stdout.contains("Pages:") && stdout.contains('3'),
+            "{stdout}"
+        );
+    }
+    if let Ok(pt) = Command::new("pdftotext")
+        .arg(&cli_merged_path)
+        .arg("-")
+        .output()
+    {
+        assert!(pt.status.success(), "pdftotext failed on cli merged pdf");
+        assert!(
+            pt.stderr.is_empty(),
+            "pdftotext emitted stderr on cli merged pdf: {}",
+            String::from_utf8_lossy(&pt.stderr)
+        );
+        let txt = String::from_utf8_lossy(&pt.stdout);
+        assert!(txt.contains("MERGE_DOC_ONE_PORTRAIT"), "{txt}");
+        assert!(txt.contains("MERGE_DOC_TWO_LANDSCAPE"), "{txt}");
+        assert!(txt.contains("MERGE_DOC_THREE_LETTER"), "{txt}");
+    }
+
+    // 2. Gotenberg `POST /forms/pdfengines/merge` end-to-end
+    let mut child = Command::new(bin)
+        .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve for merge");
+
+    let mut ready = false;
+    for _ in 0..80 {
+        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = s
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = Vec::new();
+            if s.read_to_end(&mut buf).is_ok()
+                && String::from_utf8_lossy(&buf).contains(r#"{"status":"up"}"#)
+            {
+                ready = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(ready, "serve binary failed to become healthy");
+
+    // Upload in REVERSE order (3, 1, 2) to verify Gotenberg lexicographic filename sorting!
+    let boundary = "----GotenbergMergeBoundary999";
+    let mut mp_body: Vec<u8> = Vec::new();
+    for &idx in &[2usize, 0, 1] {
+        let (fname, ref data) = pdf_bytes[idx];
+        mp_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        mp_body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"files\"; filename=\"{fname}\"\r\nContent-Type: application/pdf\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp_body.extend_from_slice(data);
+        mp_body.extend_from_slice(b"\r\n");
+    }
+    mp_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let mut http_req = format!(
+        "POST /forms/pdfengines/merge HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        mp_body.len()
+    )
+    .into_bytes();
+    http_req.extend_from_slice(&mp_body);
+    let (status, hdrs, http_merged) = http_request(port, &http_req);
+    assert_eq!(status, 200, "merge endpoint returned {status}: {hdrs}");
+    assert!(
+        hdrs.to_ascii_lowercase().contains("x-page-count: 3"),
+        "expected X-Page-Count: 3 in {hdrs}"
+    );
+    assert_eq!(
+        http_merged, cli_merged,
+        "Gotenberg lexicographic merge must match CLI 1,2,3 merge byte-for-byte"
+    );
+
+    // Verify 400 on corrupt PDF upload & non-multipart request
+    let bad_mp = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"bad.pdf\"\r\nContent-Type: application/pdf\r\n\r\nnot-a-pdf\r\n--{boundary}--\r\n"
+    );
+    let bad_req = format!(
+        "POST /forms/pdfengines/merge HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_mp}",
+        bad_mp.len()
+    );
+    let (bad_status, _, _) = http_request(port, bad_req.as_bytes());
+    assert_eq!(bad_status, 400);
+
+    // Verify 413 Payload Too Large still enforced on `/forms/pdfengines/merge`
+    let huge_req = format!(
+        "POST /forms/pdfengines/merge HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n"
+    );
+    let (huge_status, _, _) = http_request(port, huge_req.as_bytes());
+    assert_eq!(huge_status, 413);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

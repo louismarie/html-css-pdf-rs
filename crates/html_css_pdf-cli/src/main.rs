@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use html_css_pdf_core::{
-    inspect_pdf, render_html_to_pdf, Attachment, FileAccess, FontCache, PageSize, RenderOptions,
+    inspect_pdf, merge_pdfs, render_html_to_pdf, Attachment, FileAccess, FontCache, PageSize,
+    RenderOptions,
 };
 
 #[derive(Debug, Parser)]
@@ -103,6 +104,17 @@ enum Command {
         /// Optional TrueType (.ttf) font directory searched before system font dirs
         #[arg(long = "font-dir")]
         font_dir: Option<PathBuf>,
+    },
+
+    /// Merge multiple PDF files into a single multi-page PDF 1.7 document
+    Merge {
+        /// Input PDF files to merge in order
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+
+        /// Output merged PDF path
+        #[arg(short = 'o', long = "output")]
+        output: PathBuf,
     },
 
     /// Inspect a PDF file's structure (version, MediaBox, pages, xref, vector/text ops)
@@ -303,11 +315,37 @@ fn run(cli: Cli) -> Result<(), String> {
             let handle = server::start_server(&bind_addr, cache)
                 .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
             println!(
-                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html)",
+                "html-css-pdf-rs {} listening on http://{} (GET /health, POST /render, POST /forms/chromium/convert/html, POST /forms/pdfengines/merge)",
                 env!("CARGO_PKG_VERSION"),
                 handle.local_addr()
             );
             handle.wait();
+            Ok(())
+        }
+        Some(Command::Merge { inputs, output }) => {
+            let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(inputs.len());
+            for path in &inputs {
+                let data = fs::read(path)
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+                buffers.push(data);
+            }
+            let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
+            let art = merge_pdfs(&slices).map_err(|e| e.to_string())?;
+            if let Some(parent) = output.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+                }
+            }
+            fs::write(&output, &art.bytes)
+                .map_err(|e| format!("failed to write {}: {e}", output.display()))?;
+            println!(
+                "Merged {} PDF(s) -> {} ({} page(s), {} bytes)",
+                inputs.len(),
+                output.display(),
+                art.page_count,
+                art.bytes.len()
+            );
             Ok(())
         }
         Some(Command::Inspect { file, json }) => {

@@ -18,6 +18,30 @@ pub enum Family {
     Mono,
     /// Custom family registered via `@font-face` (index into `FontRegistry::custom_families`).
     Custom(u16),
+    /// Broad-coverage system font family (0=DejaVuSans, 1=DejaVuSerif, 2=FreeSans,
+    /// 3=FreeSerif, 4=FreeMono, 5=DroidSansFallback).
+    System(u8),
+}
+
+/// Ordered CSS `font-family` stack (`primary` + up to 3 explicit fallback families)
+/// used for per-glyph multi-font fallback resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FontStack {
+    pub primary: FontKey,
+    pub fallbacks: [Option<Family>; 3],
+}
+
+impl FontStack {
+    pub const fn single(primary: FontKey) -> Self {
+        Self {
+            primary,
+            fallbacks: [None, None, None],
+        }
+    }
+
+    pub const fn new(primary: FontKey, fallbacks: [Option<Family>; 3]) -> Self {
+        Self { primary, fallbacks }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,9 +55,10 @@ impl FontKey {
     /// Stable index 0..12 used for the 12 built-in font slots.
     pub fn index(self) -> usize {
         let fam = match self.family {
-            Family::Sans | Family::Custom(_) => 0,
-            Family::Serif => 4,
-            Family::Mono => 8,
+            Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5) => 0,
+            Family::Serif | Family::System(1 | 3) => 4,
+            Family::Mono | Family::System(4) => 8,
+            Family::System(_) => 0,
         };
         fam + usize::from(self.bold) + 2 * usize::from(self.italic)
     }
@@ -63,43 +88,70 @@ impl FontKey {
 
     pub fn base_font(self) -> &'static str {
         match (self.family, self.bold, self.italic) {
-            (Family::Sans | Family::Custom(_), false, false) => "Helvetica",
-            (Family::Sans | Family::Custom(_), true, false) => "Helvetica-Bold",
-            (Family::Sans | Family::Custom(_), false, true) => "Helvetica-Oblique",
-            (Family::Sans | Family::Custom(_), true, true) => "Helvetica-BoldOblique",
-            (Family::Serif, false, false) => "Times-Roman",
-            (Family::Serif, true, false) => "Times-Bold",
-            (Family::Serif, false, true) => "Times-Italic",
-            (Family::Serif, true, true) => "Times-BoldItalic",
-            (Family::Mono, false, false) => "Courier",
-            (Family::Mono, true, false) => "Courier-Bold",
-            (Family::Mono, false, true) => "Courier-Oblique",
-            (Family::Mono, true, true) => "Courier-BoldOblique",
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), false, false) => {
+                "Helvetica"
+            }
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), true, false) => {
+                "Helvetica-Bold"
+            }
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), false, true) => {
+                "Helvetica-Oblique"
+            }
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), true, true) => {
+                "Helvetica-BoldOblique"
+            }
+            (Family::Serif | Family::System(1 | 3), false, false) => "Times-Roman",
+            (Family::Serif | Family::System(1 | 3), true, false) => "Times-Bold",
+            (Family::Serif | Family::System(1 | 3), false, true) => "Times-Italic",
+            (Family::Serif | Family::System(1 | 3), true, true) => "Times-BoldItalic",
+            (Family::Mono | Family::System(4), false, false) => "Courier",
+            (Family::Mono | Family::System(4), true, false) => "Courier-Bold",
+            (Family::Mono | Family::System(4), false, true) => "Courier-Oblique",
+            (Family::Mono | Family::System(4), true, true) => "Courier-BoldOblique",
+            (Family::System(_), false, false) => "Helvetica",
+            (Family::System(_), true, false) => "Helvetica-Bold",
+            (Family::System(_), false, true) => "Helvetica-Oblique",
+            (Family::System(_), true, true) => "Helvetica-BoldOblique",
         }
     }
 
     pub fn widths(self) -> &'static [f64; 256] {
         match (self.family, self.bold, self.italic) {
-            (Family::Sans | Family::Custom(_), false, false) => &md::SANS_REGULAR_WIDTHS,
-            (Family::Sans | Family::Custom(_), true, false) => &md::SANS_BOLD_WIDTHS,
-            (Family::Sans | Family::Custom(_), false, true) => &md::SANS_ITALIC_WIDTHS,
-            (Family::Sans | Family::Custom(_), true, true) => &md::SANS_BOLD_ITALIC_WIDTHS,
-            (Family::Serif, false, false) => &md::SERIF_REGULAR_WIDTHS,
-            (Family::Serif, true, false) => &md::SERIF_BOLD_WIDTHS,
-            (Family::Serif, false, true) => &md::SERIF_ITALIC_WIDTHS,
-            (Family::Serif, true, true) => &md::SERIF_BOLD_ITALIC_WIDTHS,
-            (Family::Mono, false, false) => &md::MONO_REGULAR_WIDTHS,
-            (Family::Mono, true, false) => &md::MONO_BOLD_WIDTHS,
-            (Family::Mono, false, true) => &md::MONO_ITALIC_WIDTHS,
-            (Family::Mono, true, true) => &md::MONO_BOLD_ITALIC_WIDTHS,
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), false, false) => {
+                &md::SANS_REGULAR_WIDTHS
+            }
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), true, false) => {
+                &md::SANS_BOLD_WIDTHS
+            }
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), false, true) => {
+                &md::SANS_ITALIC_WIDTHS
+            }
+            (Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5), true, true) => {
+                &md::SANS_BOLD_ITALIC_WIDTHS
+            }
+            (Family::Serif | Family::System(1 | 3), false, false) => &md::SERIF_REGULAR_WIDTHS,
+            (Family::Serif | Family::System(1 | 3), true, false) => &md::SERIF_BOLD_WIDTHS,
+            (Family::Serif | Family::System(1 | 3), false, true) => &md::SERIF_ITALIC_WIDTHS,
+            (Family::Serif | Family::System(1 | 3), true, true) => &md::SERIF_BOLD_ITALIC_WIDTHS,
+            (Family::Mono | Family::System(4), false, false) => &md::MONO_REGULAR_WIDTHS,
+            (Family::Mono | Family::System(4), true, false) => &md::MONO_BOLD_WIDTHS,
+            (Family::Mono | Family::System(4), false, true) => &md::MONO_ITALIC_WIDTHS,
+            (Family::Mono | Family::System(4), true, true) => &md::MONO_BOLD_ITALIC_WIDTHS,
+            (Family::System(_), false, false) => &md::SANS_REGULAR_WIDTHS,
+            (Family::System(_), true, false) => &md::SANS_BOLD_WIDTHS,
+            (Family::System(_), false, true) => &md::SANS_ITALIC_WIDTHS,
+            (Family::System(_), true, true) => &md::SANS_BOLD_ITALIC_WIDTHS,
         }
     }
 
     pub fn vmetrics(self) -> VMetrics {
         match self.family {
-            Family::Sans | Family::Custom(_) => md::SANS_REGULAR_VMETRICS,
-            Family::Serif => md::SERIF_REGULAR_VMETRICS,
-            Family::Mono => md::MONO_REGULAR_VMETRICS,
+            Family::Sans | Family::Custom(_) | Family::System(0 | 2 | 5) => {
+                md::SANS_REGULAR_VMETRICS
+            }
+            Family::Serif | Family::System(1 | 3) => md::SERIF_REGULAR_VMETRICS,
+            Family::Mono | Family::System(4) => md::MONO_REGULAR_VMETRICS,
+            Family::System(_) => md::SANS_REGULAR_VMETRICS,
         }
     }
 
@@ -193,28 +245,60 @@ pub fn encode(s: &str) -> Vec<u8> {
     s.chars().map(encode_char).collect()
 }
 
-/// Resolve a CSS `font-family` list to a built-in or `@font-face` custom family.
-pub fn resolve_family_with_custom(list: &str, custom: &BTreeMap<String, u16>) -> Family {
+fn resolve_single_family(name: &str, custom: &BTreeMap<String, u16>) -> Option<Family> {
+    if let Some(&id) = custom.get(name) {
+        return Some(Family::Custom(id));
+    }
+    match name {
+        "helvetica" | "arial" | "helvetica neue" | "liberation sans" | "sans-serif"
+        | "system-ui" | "-apple-system" | "segoe ui" | "roboto" | "inter" | "verdana"
+        | "tahoma" | "nimbus sans" | "open sans" => Some(Family::Sans),
+        "times" | "times new roman" | "liberation serif" | "serif" | "georgia" | "nimbus roman"
+        | "cambria" => Some(Family::Serif),
+        "courier" | "courier new" | "liberation mono" | "monospace" | "consolas" | "menlo"
+        | "monaco" | "nimbus mono ps" | "dejavu sans mono" => Some(Family::Mono),
+        "dejavu sans" => Some(Family::System(0)),
+        "dejavu serif" => Some(Family::System(1)),
+        "freesans" | "free sans" => Some(Family::System(2)),
+        "freeserif" | "free serif" => Some(Family::System(3)),
+        "freemono" | "free mono" => Some(Family::System(4)),
+        "droid sans fallback" | "noto sans cjk" => Some(Family::System(5)),
+        _ => None,
+    }
+}
+
+/// Resolve a CSS `font-family` list into a primary family plus up to 3 distinct
+/// fallback families in CSS declaration priority order for per-glyph fallback.
+pub fn resolve_family_chain_with_custom(
+    list: &str,
+    custom: &BTreeMap<String, u16>,
+) -> (Family, [Option<Family>; 3]) {
+    let mut chain: [Option<Family>; 4] = [None; 4];
+    let mut len = 0usize;
     for raw in list.split(',') {
+        if len >= 4 {
+            break;
+        }
         let name = raw
             .trim()
             .trim_matches(|c| c == '"' || c == '\'')
             .to_ascii_lowercase();
-        if let Some(&id) = custom.get(&name) {
-            return Family::Custom(id);
-        }
-        match name.as_str() {
-            "helvetica" | "arial" | "helvetica neue" | "liberation sans" | "sans-serif"
-            | "system-ui" | "-apple-system" | "segoe ui" | "roboto" | "inter" | "verdana"
-            | "tahoma" | "nimbus sans" | "open sans" => return Family::Sans,
-            "times" | "times new roman" | "liberation serif" | "serif" | "georgia"
-            | "nimbus roman" | "cambria" => return Family::Serif,
-            "courier" | "courier new" | "liberation mono" | "monospace" | "consolas" | "menlo"
-            | "monaco" | "nimbus mono ps" | "dejavu sans mono" => return Family::Mono,
-            _ => {}
+        if let Some(fam) = resolve_single_family(&name, custom) {
+            if !chain.iter().take(len).any(|&f| f == Some(fam)) {
+                if let Some(slot) = chain.get_mut(len) {
+                    *slot = Some(fam);
+                    len += 1;
+                }
+            }
         }
     }
-    Family::Serif
+    let primary = chain[0].unwrap_or(Family::Serif);
+    (primary, [chain[1], chain[2], chain[3]])
+}
+
+/// Resolve a CSS `font-family` list to a built-in or `@font-face` custom family.
+pub fn resolve_family_with_custom(list: &str, custom: &BTreeMap<String, u16>) -> Family {
+    resolve_family_chain_with_custom(list, custom).0
 }
 
 /// Resolve a CSS `font-family` list to one of the three metric families.

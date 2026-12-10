@@ -1,0 +1,15 @@
+{
+  "page_size": "A4",
+  "expected_width_pt": 595.28,
+  "expected_height_pt": 841.89,
+  "expected_pages": 1,
+  "expect_vector_ops": true,
+  "html": "<!doctype html>\n<html dir=\"rtl\"><head><meta charset=\"utf-8\"><title>RTL Flex, Grid &amp; Table Showcase</title><style>\n@page { size: A4; margin: 14mm; }\n* { box-sizing: border-box; }\nbody { font-family: \"Liberation Sans\", \"DejaVu Sans\", sans-serif; font-size: 9pt; color: #0f172a; margin: 0; direction: rtl; }\nh1 { margin: 0 0 8pt 0; font-size: 14pt; color: #1e3a8a; border-block-end: 2pt solid #1e3a8a; padding-block-end: 4pt; }\nh2 { margin: 10pt 0 5pt 0; font-size: 10pt; color: #0f172a; }\n.flex-rtl { display: flex; justify-content: space-between; gap: 8pt; background: #f8fafc; border: 1px solid #cbd5e1; padding: 8pt; margin-block-end: 8pt; }\n.fitem { background: #dbeafe; border-inline-start: 3pt solid #1d4ed8; padding: 6pt 10pt; font-weight: bold; }\n.grid-rtl { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8pt; margin-block-end: 8pt; }\n.gcell { background: #f0fdf4; border: 1px solid #86efac; border-inline-start: 3pt solid #16a34a; padding: 7pt 9pt; }\ntable { width: 100%; border-collapse: collapse; margin-block-end: 10pt; }\nth { background: #1e293b; color: #ffffff; padding: 6pt 8pt; text-align: start; border: 1px solid #334155; }\ntd { border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: start; }\n</style></head><body>\n<h1>RTL Layout Showcase — Flexbox, CSS Grid, Tables &amp; Lists</h1>\n\n<h2>1. RTL Flexbox Row (First item on RIGHT, Last item on LEFT)</h2>\n<div class=\"flex-rtl\">\n  <div class=\"fitem\">Item 1 (Rightmost)</div>\n  <div class=\"fitem\">Item 2 (Center)</div>\n  <div class=\"fitem\">Item 3 (Leftmost)</div>\n</div>\n\n<h2>2. RTL CSS Grid (2fr 1fr 1fr — Wide 2fr Track on RIGHT)</h2>\n<div class=\"grid-rtl\">\n  <div class=\"gcell\"><strong>Track 1 (2fr Right):</strong> Primary RTL content pane</div>\n  <div class=\"gcell\"><strong>Track 2 (1fr):</strong> Middle metric</div>\n  <div class=\"gcell\"><strong>Track 3 (1fr Left):</strong> End badge</div>\n</div>\n\n<h2>3. RTL Collapsed-Border Table with Colspan</h2>\n<table>\n  <thead>\n    <tr><th>Col 1 (Start/Right)</th><th>Col 2 (Middle)</th><th>Col 3 (End/Left)</th></tr>\n  </thead>\n  <tbody>\n    <tr><td>אזור ראשי</td><td>סטטוס פעיל</td><td>1,250.00 EUR</td></tr>\n    <tr><td colspan=\"2\" style=\"background:#f8fafc;font-weight:bold;\">Spanned Col 1 + Col 2 (Right Two-Thirds)</td><td>100%</td></tr>\n  </tbody>\n</table>\n\n<h2>4. RTL Ordered &amp; Unordered Lists (Right-Side Indentation &amp; Markers)</h2>\n<ol>\n  <li>פריט ראשון ברשימה הממוספרת</li>\n  <li>פריט שני עם קוד REF-102</li>\n</ol>\n<ul>\n  <li>נקודה ראשונה ברשימת תבליטים</li>\n  <li>נקודה שנייה עם אימות RTL</li>\n</ul>\n</body></html>",
+  "expected_text_snippets": [
+    "RTL Layout Showcase",
+    "Item 1 (Rightmost)",
+    "Track 1 (2fr Right)",
+    "Spanned Col 1 + Col 2",
+    "REF-102"
+  ]
+}
