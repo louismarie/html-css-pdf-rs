@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - scripts/benchmark.py
+      - scripts/compare.py
+      - examples/invoice.html
       - .github/workflows/benchmark.yml
 
 permissions:
@@ -21,6 +23,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release --bin html-css-pdf-rs
       - run: python3 scripts/benchmark.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install PDF utilities and font libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y poppler-utils libpango-1.0-0 libpangoft2-1.0-0
+      - run: python3 -m pip install weasyprint==70.0
+      - run: python3 scripts/compare.py
       - uses: actions/upload-artifact@v4
         with:
           name: cli-benchmark
