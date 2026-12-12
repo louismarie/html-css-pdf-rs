@@ -23,6 +23,18 @@ The A4 PDF should show invoice 1042, two line items and a total of €120.
 
 [Example inputs](examples/) · [More commands and examples](REFERENCE.md)
 
+## WeasyPrint vs html-css-pdf-rs on one A4 invoice
+
+[![html-css-pdf-rs 8.79 ms compared with weasyprint 664.62 ms.](benchmarks/comparison.svg)](benchmarks/comparison.json)
+
+Both commands rendered [the same invoice](examples/invoice.html) to one A4 page within one point of the expected dimensions. Poppler extracted the same words, amounts and total in the same order. This check allows different typefaces and spacing.
+
+The median was **8.79 ms** for `html-css-pdf-rs` and **664.62 ms** for WeasyPrint version 70.0. Each command ran once to warm up, then ten times in alternating order on the same Linux runner (AMD EPYC 9V74 80-Core Processor). These times include process startup. A long-running service can behave differently.
+
+[View the run](https://github.com/louismarie/html-css-pdf-rs/actions/runs/49001675153) · [Raw samples](benchmarks/comparison.json) · [Comparison script](scripts/compare.py)
+
+To repeat the comparison, install `weasyprint==70.0` and Poppler (`pdfinfo`, `pdftotext`), build the release binary and run `python3 scripts/compare.py`.
+
 ## Performance benchmark
 
 The input contains one short order record per paragraph. Every run writes a fresh PDF and checks the header, end marker and minimum page count. Fonts and CSS affect layout and timing.

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="176" viewBox="0 0 880 176" font-family="Arial, sans-serif" font-size="18">
+<title>WeasyPrint vs html-css-pdf-rs on one A4 invoice — elapsed time in milliseconds</title>
+<rect width="880" height="176" rx="14" fill="#101c2c"/>
+<text x="24" y="35" fill="#b9c9de">Median CLI time · 10 runs per command · lower is faster</text>
+<text x="24" y="83" fill="#f3f8ff">html-css-pdf-rs</text>
+<rect x="216" y="67" width="500" height="20" rx="3" fill="#24374e"/>
+<rect x="216" y="67" width="6.615" height="20" fill="#63dac1"/>
+<text x="854" y="83" fill="#f3f8ff" text-anchor="end" font-weight="bold">8.79 ms</text>
+<text x="24" y="137" fill="#f3f8ff">weasyprint</text>
+<rect x="216" y="121" width="500" height="20" rx="3" fill="#24374e"/>
+<rect x="216" y="121" width="500.000" height="20" fill="#a8bdf5"/>
+<text x="854" y="137" fill="#f3f8ff" text-anchor="end" font-weight="bold">664.62 ms</text>
+</svg>

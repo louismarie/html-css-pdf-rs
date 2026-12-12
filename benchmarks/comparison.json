@@ -1,0 +1,63 @@
+{
+  "source": "8bc155b672477e27394107539022e8a2f4ba4d0c",
+  "reference": "WeasyPrint version 70.0",
+  "args": {
+    "html-css-pdf-rs": [
+      "render",
+      "invoice.html",
+      "-o",
+      "rust.pdf"
+    ],
+    "weasyprint": [
+      "invoice.html",
+      "reference.pdf"
+    ]
+  },
+  "verified": {
+    "pages": 1,
+    "size": "A4",
+    "tokens": [
+      "Invoice",
+      "1042",
+      "Item",
+      "Amount",
+      "Paper",
+      "\u20ac80",
+      "Binding",
+      "\u20ac40",
+      "Total",
+      "\u20ac120"
+    ]
+  },
+  "warmups": 1,
+  "wall_ns": {
+    "html-css-pdf-rs": [
+      8951556,
+      8365999,
+      8978436,
+      8695293,
+      8972037,
+      8589794,
+      8889773,
+      8425408,
+      8910518,
+      8572808
+    ],
+    "weasyprint": [
+      665960066,
+      663118916,
+      666897349,
+      664397200,
+      664215288,
+      664715191,
+      660599332,
+      667481714,
+      666816006,
+      664527777
+    ]
+  },
+  "median_ms": {
+    "html-css-pdf-rs": 8.792533,
+    "weasyprint": 664.621484
+  }
+}
