@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cargo build --release -p html_css_pdf-cli
-BIN="./target/release/html-css-pdf-rs"
+cargo build --locked --release -p html_css_pdf-cli -p html_css_pdf-parity
+BIN="${CARGO_TARGET_DIR:-target}/release/html-css-pdf-rs"
 
 echo "==> Benchmarking $BIN on parity fixtures"
-START_NS=$(date +%s%N)
 "$BIN" --version
-cargo run --release -p html_css_pdf-parity -- bench
-END_NS=$(date +%s%N)
-ELAPSED_MS=$(( (END_NS - START_NS) / 1000000 ))
-echo "Total harness bench elapsed: ${ELAPSED_MS} ms"
+"${CARGO_TARGET_DIR:-target}/release/html_css_pdf-parity" bench

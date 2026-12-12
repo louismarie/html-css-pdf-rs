@@ -1,0 +1,76 @@
+{
+  "program": "html-css-pdf-rs",
+  "workload": "HTML report to PDF",
+  "unit": "paragraphs",
+  "utc": "2026-12-12T16:53:27+00:00",
+  "source": "d3f59a48cf1a5cab863d2c7b82743870455e8073",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "system": "Linux",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "arch": "x86_64",
+  "kernel": "7.0.0-1020-azure",
+  "runs": 9,
+  "warmups": 1,
+  "results": [
+    {
+      "size": 100,
+      "args": [
+        "render",
+        "report.html",
+        "-o",
+        "report.pdf"
+      ],
+      "wall_ns": [
+        7449359,
+        7907418,
+        7292488,
+        7374059,
+        7227788,
+        7250730,
+        7218821,
+        7091485,
+        7121000
+      ]
+    },
+    {
+      "size": 1000,
+      "args": [
+        "render",
+        "report.html",
+        "-o",
+        "report.pdf"
+      ],
+      "wall_ns": [
+        28122168,
+        27956200,
+        28153105,
+        33695737,
+        30644095,
+        29415527,
+        29336951,
+        28758498,
+        28145351
+      ]
+    },
+    {
+      "size": 5000,
+      "args": [
+        "render",
+        "report.html",
+        "-o",
+        "report.pdf"
+      ],
+      "wall_ns": [
+        127480094,
+        125798497,
+        126026559,
+        127462355,
+        127126932,
+        126237591,
+        126684771,
+        127233650,
+        126686003
+      ]
+    }
+  ]
+}

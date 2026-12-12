@@ -33,3 +33,7 @@ jobs:
         run: cargo run --locked -p html_css_pdf-parity -- verify --strict
       - name: Release build check
         run: cargo build --release --workspace
+      - name: Verify the README example
+        run: |
+          ./target/release/html-css-pdf-rs render examples/invoice.html -o target/invoice.pdf
+          test "$(head -c 5 target/invoice.pdf)" = '%PDF-'
