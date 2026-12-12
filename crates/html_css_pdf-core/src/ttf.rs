@@ -925,9 +925,9 @@ impl FontRegistry {
             (
                 "FreeSerif",
                 [
-                    &["FreeSerif.ttf"],
+                    &["FreeSerif.ttf", "STIXTwoText.ttf"],
                     &["FreeSerifBold.ttf"],
-                    &["FreeSerifItalic.ttf"],
+                    &["FreeSerifItalic.ttf", "STIXTwoText-Italic.ttf"],
                     &["FreeSerifBoldItalic.ttf"],
                 ],
             ),
@@ -943,7 +943,7 @@ impl FontRegistry {
             (
                 "DroidSansFallback",
                 [
-                    &["DroidSansFallbackFull.ttf"],
+                    &["DroidSansFallbackFull.ttf", "Arial Unicode.ttf"],
                     &["DroidSansFallbackFull.ttf"],
                     &["DroidSansFallbackFull.ttf"],
                     &["DroidSansFallbackFull.ttf"],
